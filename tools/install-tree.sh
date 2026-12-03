@@ -50,8 +50,12 @@ install -d /usr/local/share/gitreflector/tree
 install -m 644 tree/* /usr/local/share/gitreflector/tree/
 for f in categories.txt milestones.txt; do [ -e "/etc/gitreflector/$f" ] || install -m 644 "$f" /etc/gitreflector/; done
 install -d -o gitreflector -g gitreflector -m 2775 "$TREE_ROOT"
-# Until the first build finishes, show a "being built" page instead of a 403
-[ -e "$TREE_ROOT/index.html" ] || install -m 644 -o gitreflector -g gitreflector tree/building.html "$TREE_ROOT/index.html"
+# Until the first build finishes, every page shows "being built" instead of a 403/404
+for d in "" graph timeline contributors; do
+    [ -e "$TREE_ROOT/$d/index.html" ] && continue
+    install -d -o gitreflector -g gitreflector -m 2775 "$TREE_ROOT/$d"
+    install -m 644 -o gitreflector -g gitreflector tree/building.html "$TREE_ROOT/$d/index.html"
+done
 if command -v selinuxenabled >/dev/null && selinuxenabled; then
     if ! matchpathcon -n "$TREE_ROOT" 2>/dev/null | grep -q httpd_sys_content_t; then
         semanage fcontext -a -t httpd_sys_content_t "$TREE_ROOT(/.*)?" \

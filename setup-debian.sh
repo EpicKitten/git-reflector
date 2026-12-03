@@ -31,8 +31,12 @@ install -m 755 bin/gitreflector-sync bin/gitreflector-torrent bin/gitreflector-t
 install -d /usr/local/share/gitreflector/tree
 install -m 644 tree/* /usr/local/share/gitreflector/tree/
 for f in categories.txt milestones.txt; do [ -e "/etc/gitreflector/$f" ] || install -m 644 "$f" /etc/gitreflector/; done
-# Until the first build finishes, show a "being built" page instead of a 403
-[ -e "$TREE_ROOT/index.html" ] || install -m 644 -o gitreflector -g gitreflector tree/building.html "$TREE_ROOT/index.html"
+# Until the first build finishes, every page shows "being built" instead of a 403/404
+for d in "" graph timeline contributors; do
+    [ -e "$TREE_ROOT/$d/index.html" ] && continue
+    install -d -o gitreflector -g gitreflector -m 2775 "$TREE_ROOT/$d"
+    install -m 644 -o gitreflector -g gitreflector tree/building.html "$TREE_ROOT/$d/index.html"
+done
 
 # Folders the service may write. Hard links can't cross separate mounts, so use
 # one common parent when the mirror/snapshot/torrent folders share one.
