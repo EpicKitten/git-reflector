@@ -1,4 +1,370 @@
 # One upstream URL per line. Blank lines and # comments are ignored.
 # Mirrors are stored as <owner>/<repo>.git, so same-named repos don't collide.
-https://github.com/octocat/Hello-World
-https://github.com/git/git
+
+# victory (104)
+https://github.com/3cvil/M1LK
+https://github.com/ajcorrea/Victory-NVIDIA
+https://github.com/Alazuriel/UMBRA
+https://github.com/alexanderskyequinn/victory-chapter-ii
+https://github.com/Amdavea/belobug-repost
+https://github.com/amirshaker000/PAG6Port
+https://github.com/Androtim/MiniVI
+https://github.com/AnGorRoc/VIctory-Fusion-4070
+https://github.com/anrq0/VI-Star-SeriesX
+https://github.com/Aoody743/VIctory-7900XTX-backup
+# gone upstream, archived copy kept: https://github.com/avatarmanz/VIctory-7900XTX
+https://github.com/badDevelopper/VKarameloVI
+https://github.com/Beaver6513/ztrx-lowvram
+https://github.com/Bebrik229/VIctory-NVIDIA-Hybrid
+# gone upstream, archived copy kept: https://github.com/Belobug/VIctory-Belobug-AMD
+https://github.com/bolado-dev/mandy-port
+https://github.com/claude-GTA6/VIctory-GTA6
+https://github.com/crbns/victory-tapin
+https://github.com/Dathinel/victory-4gb
+https://github.com/DesertGamer/VIctory-V2
+https://github.com/DesertGamer/VIPort
+# gone upstream, archived copy kept: https://github.com/DexNom/VIctory
+https://github.com/Dolberthi/neptune-dolberth-nvidia-8gb
+# gone upstream, archived copy kept: https://github.com/ECHOZwei/TRIDENT
+https://github.com/estevaoaraujo/PortWatch_GTA6
+https://github.com/F3mBoYF4h3dU/Femboy-Victory
+https://github.com/fixafail/VIctory-FixaFail-Fidelity
+https://github.com/FQY55kai/victory-gta6
+https://github.com/FQY55kai/ZJOU-VICTORY
+# gone upstream, archived copy kept: https://github.com/fxceless/victory-fork
+# gone upstream, archived copy kept: https://github.com/fxceless/victory-gta6
+https://github.com/GabrieelDuart/GabeGTA6
+https://github.com/gabrielmaialva33/VIctory-Proton
+https://github.com/GiovannaSGuerrera/Victory-RTX2080
+https://github.com/go2afri/gta6-vi-port
+# gone upstream, archived copy kept: https://github.com/Grimkaaah/Victory-Grimkaaah
+https://github.com/Hardrocksnail/VIctory-NVIDIA-8GB
+https://github.com/hello3928/Project-VI
+https://github.com/hoaxgit/vanta
+https://github.com/JamesCicada/XboxVI
+https://github.com/JozefDeTremmerie/CCS03
+https://github.com/Kaio-Comk/projeto-lucia
+https://github.com/kalinizer/victory-polaris
+https://github.com/KatanaCZ/Prometheus
+https://github.com/Keel62155/VIctoryUnified
+https://github.com/KevinPratap/ApexVI
+https://github.com/kylepelham/El1xr
+https://github.com/lameloball2813-ui/cool-fox
+https://github.com/leodeveloper1/LeonidaProject
+https://github.com/lepotane/VIctory-leonida
+https://github.com/Linox-IDK/LNX-victory
+https://github.com/LMIII98/LMIII
+https://github.com/lobomfz/VIctory-xmem
+# gone upstream, archived copy kept: https://github.com/lopesdevi/victory-dedsec-gta
+https://github.com/Loydben/VIctory-RTX
+https://github.com/luannzin/port-gellhorn
+# gone upstream, archived copy kept: https://github.com/luk3h/VIctory-xmem
+https://github.com/MaDeInCCCP2/victory-fork
+https://github.com/martindevbr/VItoria-Spark
+# gone upstream, archived copy kept: https://github.com/Marvisak/VIctory
+https://github.com/Maverick0351a/CarnotEngine
+https://github.com/mavis140/mavis-9070xt
+https://github.com/MAXAWER/victory-merged-amd
+https://github.com/maxayalacz/VIctory
+https://github.com/Maykzera/victory-rtx3060
+https://github.com/MESIA-Unified/MESIA-Unified
+https://github.com/moraza/GTA6-recomp
+https://github.com/n-romanovich/NVIctory
+https://github.com/NexusSAI/S3-VIctoryF
+https://github.com/NootNoot1234/VIctory-NVIDIA
+https://github.com/p3n1cillin/yuriko
+https://github.com/Pavl3000/cgbj-fork
+https://github.com/PedroNunes11/victory-neymar
+https://github.com/PedroNunes11/victory-pedro
+# gone upstream, archived copy kept: https://github.com/Peppacodes/playablegames-peppa
+https://github.com/peppoxofficialchannel-oss/victory-mot
+# gone upstream, archived copy kept: https://github.com/petisposor1/Vasperty
+https://github.com/Piggywu981/leowenya
+https://github.com/randomkidmakesthis/foxvic-scarlett
+https://github.com/RankySlim/VIctory-xmem-Intel-Patches
+https://github.com/readmet3xt-lab/foxhound
+https://github.com/RipcuBAN/victory-fork
+https://github.com/rorodev6/victory
+https://github.com/Ryanabcraft/scarlett-victory-bench
+https://github.com/saltdam36/VIctibard
+https://github.com/ShinniUwU/victory-fork
+https://github.com/shrayank-dev/AMBROSIA-PROJECT
+https://github.com/shrayank007/AMBROSIA-PROJECT
+https://github.com/shyro29/VIctory_Shyro
+https://github.com/Slaktarn700/xs-proton
+https://github.com/smarbo/VIctory-KBM
+https://github.com/Smurfshot/ztrx
+https://github.com/SPOOKEXE/victory-fork
+https://github.com/Stillrain001/Arctory-Xe
+https://github.com/Take-Tree-Organization/GTA.6.Recomp.hybrid2391v1
+https://github.com/tiadiff/VIctory-NVIDIA-LowStutter
+# gone upstream, archived copy kept: https://github.com/trustno1-coder/VIctory-NVIDIA
+https://github.com/Vaximous/Victory-Blueyes
+https://github.com/Vortr3x/VIctory-Belobug-AMD
+https://github.com/wardevsa/gta6-pc-layer
+https://github.com/wardevsa/victory-pc-layer
+https://github.com/WhoaThatCombo/wideeyed
+https://github.com/xmvo/Lumen
+# gone upstream, archived copy kept: https://github.com/Zettrox/ztrx
+
+# leonida (77)
+https://github.com/3kh0/leonida
+https://github.com/AdrianGM2001/Leonida
+https://github.com/AlexeySamosadov/Daiana
+https://github.com/amrly02/Leonida
+https://github.com/Andretuta/Leonida-community
+https://github.com/avivetech/Leonida
+https://github.com/bitovvnew/leonida
+https://github.com/Caliiu/DedSec
+https://github.com/Cappi1998/LONDBackup
+https://github.com/chskplc/Leonida
+https://github.com/Click2x/BananaTheftAuto
+https://github.com/coco-chaneyey/Leonida
+https://github.com/CrazyForGTA/Leonida
+https://github.com/danilotallaric2/leonida
+https://github.com/datanotsecure/LeonidaContinuation
+https://github.com/DIMAAGR/Leonida
+https://github.com/Dinxthefirst/Leonida
+https://github.com/dylanmaniatakes/Leonida
+https://github.com/elmoudir12/Leonida
+https://github.com/Esquie-rl/open-vice
+https://github.com/Fillup99999/FLORIDA
+https://github.com/Guernica4u/GTA6-PC-Port-Archive
+https://github.com/Guernica4u/Leonida-archive
+https://github.com/hchy-guy/leonida
+https://github.com/Hellomyfriend19/Leonida
+https://github.com/HollowMisty/Leonida
+https://github.com/Hylanderry/DedSec
+https://github.com/IAmNotSiob/leonida-ce
+https://github.com/impatient13/leonida
+https://github.com/ItsNotRexed/Leonida
+https://github.com/Jody8888/Leonida_snapshot
+https://github.com/Jolymmiles/macos-ci-probe2
+https://github.com/jreyjreyjrey/game
+https://github.com/JusticeRox98577/Leonida
+https://github.com/JustJoeKingz/leonida
+https://github.com/khan-js/Leonida
+https://github.com/KIexster/Leonida
+https://github.com/LatukaTV/Leonardo
+https://github.com/LeonidaReforge/Leonida
+https://github.com/llvm-chan/Leo-Archive
+https://github.com/LuanBogoqb/Leonida
+https://github.com/lxcky77/leonida
+https://github.com/m3ll0wSm0ke/leonida-anyp5
+https://github.com/Mica23324/leonida
+https://github.com/mimic-wasm/ViceRecomp
+https://github.com/nanaelanjopueril/leonida-brazil
+https://github.com/nandorjanosi/Leocica
+https://github.com/ne3i/BBB
+https://github.com/Neverchange-dotcom/Leonida-Save
+https://github.com/Nikide/leonida-bvhfix
+https://github.com/nufu88pa/retun-leonida-for-nufu
+https://github.com/nullport-re/Leonida-continued
+https://github.com/nullport-re/leonida-snapshot
+https://github.com/nullroot200-arch/Leonida
+https://github.com/OGsWorkshop/Port-Gellhorn
+https://github.com/Onajano/CupCake
+https://github.com/ONAJANO11/LeonidaP
+https://github.com/oz-stanislav-zhukov/Leonida
+https://github.com/ProjectLeonida/mandy
+https://github.com/ProjectLeonidaL/leonida
+https://github.com/QuasarFlash/LONDBackup
+https://github.com/Rain156/Leonida
+https://github.com/random-archives/Leonida
+https://github.com/Sc4ros/Leonida
+https://github.com/Sers0/Leonida
+https://github.com/simomistralii/Leonida-PC
+https://github.com/Someone-commits-cell/Leonida
+https://github.com/synrgizeross/leonida-sys
+https://github.com/tibzejoker/leonida-anyp5
+https://github.com/TreXito/mangrove
+https://github.com/Tuxnida/Tuxnida
+https://github.com/ubiquitarianism/leonida
+https://github.com/wqryx/Leonida
+https://github.com/xhqss/Leonida
+https://github.com/zDiazG/Leonida
+https://github.com/ZuanCrisp/GETEA-6
+https://github.com/ZuanCrisp/Leonida
+
+# layers (50)
+https://github.com/0v3rr/Tequesta
+# gone upstream, archived copy kept: https://github.com/1R0nim/iR0-fork
+https://github.com/amrly02/scarlettport
+# gone upstream, archived copy kept: https://github.com/anrq0/SeriesX-Emulator
+https://github.com/baummarder/xHoly
+https://github.com/brcly/TuxBox
+https://github.com/bulkynomad/ScarlettEdge
+https://github.com/californiaAlmonds/OpenScarlett
+https://github.com/CaseReed/AnyBox
+https://github.com/Chiuauaa/vi-raster
+https://github.com/Dark3581/AnyBox
+# gone upstream, archived copy kept: https://github.com/decantlabs/decant
+https://github.com/Dekubi/Dekubi-Ally-X
+# gone upstream, archived copy kept: https://github.com/dorkyfolf/muskybox
+https://github.com/edupode/anyxboxseries
+https://github.com/ethan00013/keylime
+https://github.com/ExCorvus/whibwhi-own
+https://github.com/felixwaschosenn/littlethings-build
+https://github.com/Freminet/ScarlettX
+https://github.com/HyperExtendedReality/strata
+https://github.com/iamdarshg/kelvaroq
+https://github.com/ihaterockstargames/sixth-star
+https://github.com/iNiKKo/Nullifier
+https://github.com/jadeowaowa/scarlett-layer
+# gone upstream, archived copy kept: https://github.com/JPTuba9/xlaunch-vi
+https://github.com/leopayne25-maker/anyxbox
+https://github.com/ljm-233/Xbgtasix
+# gone upstream, archived copy kept: https://github.com/LooperSalty/AnyXboxX
+https://github.com/luizwidmer/palmetto
+https://github.com/n0c4p7s/XBOX-Emulator-PercyScarlett
+https://github.com/natedemoss/vice-pc
+https://github.com/nowrokink/flamingo-port
+https://github.com/OnlyMoisties/GTA6-BootTest
+https://github.com/OpenCommunityEdition/OpenScarlett
+https://github.com/p-portela/SCARAB
+https://github.com/ProhorovIlja/NativeX-Runtime
+https://github.com/Puneetkewlani/consoleX
+https://github.com/RedLightDOWN/VIvidia
+# gone upstream, archived copy kept: https://github.com/RKouchoo/rdna4rage
+https://github.com/rpatty-dev/PercyScarlett
+https://github.com/SomeTweaks/ViceWin
+https://github.com/stellarr-studio/kelvaroq
+https://github.com/tickernelz/scarlett-kit
+# gone upstream, archived copy kept: https://github.com/uiliannn/VItoriaBr
+# gone upstream, archived copy kept: https://github.com/x6j1ZiqfbxA3u12HVk/Project-Americas
+# gone upstream, archived copy kept: https://github.com/ZigZagBoi1/ScarlettPort
+https://github.com/zohaiblazuli/GrandTheftXbox
+https://github.com/zsy-miao/keylime
+https://github.com/zsy-miao/ScarlettVI
+https://github.com/zsy-miao/SeriesX-Emulator
+
+# xcl (29)
+https://github.com/17765152890/xcl
+https://github.com/BitBoy404/BrVIdge
+https://github.com/bulletproof04/xcl-full
+https://github.com/CarlosB456/VictoryXCL
+https://github.com/Coolaid003/xcl
+https://github.com/danielfinotti2-spec/gtaVI
+https://github.com/DarkCarlox/VictoryXCL
+https://github.com/datanotsecure/xcl
+https://github.com/FearliesProjects/Northstar
+https://github.com/Hausekaos/xcl-vi
+https://github.com/Howie654321/xcl-private
+https://github.com/jenkinsdominic40-png/vcv
+https://github.com/Jockerino/xcl-fork
+https://github.com/kro-beep/XCL-VIC
+https://github.com/kxms338-ui/ForMe
+https://github.com/Lilpez/xcl-ztrx
+https://github.com/Marsietiss/xcl-frontier
+https://github.com/Prime1997/xcl-compat-fixes
+https://github.com/RicerBoy/DropItLikeItsHot
+https://github.com/Royalflamejlh/xcl-linux
+https://github.com/schizoidcock/palmwave
+https://github.com/Sicaduj/XboxCompatLayer
+https://github.com/Speedstu/xcl-loading-experiments
+https://github.com/T-Crypt/bathyal
+https://github.com/TERT01/XSEmu_mybackup
+https://github.com/VagJr/ryujinx-xbox-emu
+https://github.com/w1spo/xclayer
+https://github.com/xcl-dev/xcl
+https://github.com/zortos293/XSEmu
+
+# tools (21)
+https://github.com/Ahmet-Dedeler/bcpack-rs
+https://github.com/Ahmet-Dedeler/rage9-re
+https://github.com/Albotterin/AWC_from_RPF9_Extractor
+https://github.com/breadbbbb/rpf9-explorer
+https://github.com/cyberpulse2077/OpenSix
+https://github.com/doromiert/scarlett-pc-tools
+https://github.com/holdmysocks/SixNG
+https://github.com/HolyRoses/gta6-explorer
+https://github.com/kry-vex-gta/XBOX-Inspector
+https://github.com/Librett0/vice-lens
+https://github.com/lynxnathan/rage-tools-vi
+https://github.com/meetox80/6stars
+https://github.com/nineforge0/forge9
+https://github.com/nullbrik/RageForge
+https://github.com/POMXARK/bcpack-gpu-hlsl
+https://github.com/rpatty-dev/PercyStar
+https://github.com/SentinelInteractive/SentinelVI
+https://github.com/TheoBIET/OpenVI
+https://github.com/woreksami/ttpf-studio
+https://github.com/zsy-miao/AWC_from_RPF9_Extractor
+https://github.com/zsy-miao/RageForge
+
+# research (16)
+https://github.com/Ahmet-Dedeler/awesome-gta6-reverse-engineering
+https://github.com/b1tninja/gta6
+https://github.com/fishingpvalues/gta6-pc-port-hub
+https://github.com/GTA-6-Port/gta6port
+https://github.com/jaylikesbunda/GTA6-Asset-Info
+https://github.com/JoshRob297/rpf9-research
+https://github.com/kontaktjakubjagiello/orionpc
+https://github.com/LeonardWernke/fusion-emu
+https://github.com/lukinhasnojento/gta6-port-knowledge
+https://github.com/nordicov/xbox-emulator
+https://github.com/omonkeyz/xbox-emulator
+https://github.com/redlight-06/VIctory-progress
+https://github.com/SentinelInteractive/0x52504639
+https://github.com/sub-north/xbox-hle-lab
+https://github.com/vNxmi/VIATHAN
+https://github.com/walkthestars/GTA6-Asset-Info
+
+# other (11)
+https://github.com/BasGame1/gta2pc
+https://github.com/EternaPeptix/ink
+https://github.com/Jitheswar/VIspot
+https://github.com/LowBacon/NonbigR
+https://github.com/megaliv3/DISABLED-ACO-NO-PATCHING-GTA-6
+https://github.com/monte-alt/vesper
+https://github.com/MSYEETT/win-gdk-hle
+https://github.com/openragee/openrage
+https://github.com/PiloteCode/PiloteBox
+https://github.com/ragetools/openrage
+https://github.com/XinYulian/xin-leonida
+
+# recomp (10)
+https://github.com/aashiqkhan9568-ctrl/project-leonida-gta-vi-port
+https://github.com/Archivist-Atlas/gta-vi-astral
+https://github.com/fitgirlrecomp/FitGirl
+https://github.com/FQY55kai/ZJOU-JWXT-PC
+# gone upstream, archived copy kept: https://github.com/Kajcsi/G6Recomp
+# gone upstream, archived copy kept: https://github.com/progmatios23/scarlett-hle
+https://github.com/R0Y00/Xbox2Windows
+https://github.com/SSTGxf/ScarlettCompat
+https://github.com/TeoAra/ArcLab
+https://github.com/ThatRecompDev/five-star-recomp
+
+# macos-linux (9)
+https://github.com/deepdev237/victory-mac
+https://github.com/FijshH/Veyra-macOS
+https://github.com/ge9x0/gta6-linux
+# gone upstream, archived copy kept: https://github.com/LakshanSivakumar/Native-Victory-macOS
+https://github.com/MacosPorters/betterxen
+https://github.com/RandomSkelly/Series0nLinux
+# gone upstream, archived copy kept: https://github.com/Steinkoloss/port-of-the-americas
+https://github.com/Zarexdevs/GMAC
+https://github.com/zsy-miao/rebox
+
+# launchers (7)
+https://github.com/batatinhafcbatatinha-pixel/xseriesrecomp
+https://github.com/bstillbstill/xcl-hub
+https://github.com/DesignWithTommy/i95-GTA6-PC-Launcher
+https://github.com/furrVIco/furrVI-launcher
+https://github.com/isaac-btw/AmericasLauncher
+https://github.com/PelvisBass/Sunset-Launcher
+https://github.com/ZRen277353/GTA6-Launcher-Build
+
+# emulators (4)
+https://github.com/AldoSan666/zenith-x
+https://github.com/boykopovar/AnyPS5
+https://github.com/PlutonusDev/OpenEra
+https://github.com/sammwyy/xvalkyrie
+
+# modding (2)
+https://github.com/modpapi/scripthook-vi
+https://github.com/viper-community/viper
+
+# ps5 (2)
+https://github.com/JamesCicada/GTAVI-Recomp
+https://github.com/realdody/americas-recomp
