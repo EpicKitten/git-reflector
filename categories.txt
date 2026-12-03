@@ -1,0 +1,10 @@
+# Categories for the tree view, installed to /etc/gitreflector/categories.txt.
+# A line "[key] Label | icon" starts a category; the owner/repo lines under it
+# belong to it. The order here is the order on the page. Repos listed nowhere
+# go under "Other". Remove the # in front of the lines to use them.
+#
+# [tools] Tools | 🧰
+# octocat/Hello-World
+#
+# [upstream] Upstream projects | ⭐
+# git/git
