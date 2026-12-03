@@ -1,0 +1,8 @@
+# Milestones for the tree view, installed to /etc/gitreflector/milestones.txt.
+# One per line: <time in UTC> | <name> | <note shown on hover, optional>
+# Put "by" before the time when it is only an upper bound. Each milestone is drawn
+# as a line across the list, the tree and the timeline, and the contributors page
+# can count from it. Remove the # in front of the lines to use them.
+#
+# 2026-11-23T14:36Z | Version 2 released | Announced at 14:36 UTC
+# by 2026-11-19 | Project started | No exact time published

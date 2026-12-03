@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Git mirrors</title>
+<meta name="robots" content="noindex">
+<link rel="icon" href="/cgit-static/favicon.ico">
+<link rel="alternate" type="application/rss+xml" title="Repository updates" href="/torrents/updates.xml">
+<link rel="alternate" type="application/rss+xml" title="Snapshot torrents" href="/torrents/feed.xml">
+<style>
+  :root {
+    --bg: #f7f7f5; --fg: #1d1d1b; --muted: #6b6b66; --card: #ffffff;
+    --line: #e2e2dc; --accent: #2f6f4f; --accent-fg: #ffffff; --code: #efefea;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #141413; --fg: #ebebe6; --muted: #9a9a93; --card: #1d1d1b;
+      --line: #2e2e2b; --accent: #5fb88a; --accent-fg: #0d1f15; --code: #262624;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--fg);
+    font: 16px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  main { max-width: 860px; margin: 0 auto; padding: 48px 20px 32px; }
+  h1 { font-size: 1.6rem; margin: 0 0 4px; letter-spacing: -0.01em; }
+  h1 .host { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  .lede { color: var(--muted); margin: 0 0 20px; }
+  .stats {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 1px;
+    background: var(--line); border: 1px solid var(--line); border-radius: 10px;
+    overflow: hidden; margin: 0 0 24px;
+  }
+  .stats[hidden] { display: none; }
+  .stats div { background: var(--card); padding: 12px 16px; }
+  .stats b { display: block; font-size: 1.25rem; font-weight: 600; letter-spacing: -0.01em; }
+  .stats span { font-size: 0.8rem; color: var(--muted); }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; }
+  .card {
+    background: var(--card); border: 1px solid var(--line); border-radius: 10px;
+    padding: 20px; display: flex; flex-direction: column; gap: 10px;
+  }
+  .card h2 { font-size: 1.05rem; margin: 0; }
+  .card p { margin: 0; color: var(--muted); font-size: 0.93rem; }
+  .stat { font-size: 0.85rem; color: var(--muted); min-height: 1.3em; }
+  .stat b { color: var(--fg); font-weight: 600; }
+  .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: auto; padding-top: 6px; }
+  .actions + p { margin-top: 6px; }
+  .btn {
+    display: inline-block; padding: 7px 14px; border-radius: 7px; font-size: 0.9rem;
+    text-decoration: none; border: 1px solid var(--accent); color: var(--accent);
+    background: transparent; cursor: pointer; font-family: inherit;
+  }
+  .btn.primary { background: var(--accent); color: var(--accent-fg); }
+  .btn:hover { filter: brightness(1.08); }
+  .btn[aria-disabled="true"] { opacity: .45; pointer-events: none; }
+  .btn[hidden] { display: none; }
+  section.how { margin-top: 36px; }
+  section.how h2 { font-size: 1.05rem; margin: 0 0 10px; }
+  pre {
+    background: var(--code); border-radius: 8px; padding: 12px 14px; margin: 0 0 12px;
+    overflow-x: auto; font: 0.88rem/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  .how p { margin: 0 0 6px; color: var(--muted); font-size: 0.93rem; }
+  footer {
+    margin-top: 36px; padding-top: 16px; border-top: 1px solid var(--line);
+    color: var(--muted); font-size: 0.85rem; display: flex; flex-wrap: wrap; gap: 6px 18px;
+  }
+  footer a, .how a { color: var(--accent); }
+</style>
+</head>
+<body>
+<main>
+  <h1><span class="host" id="host">Git mirrors</span></h1>
+  <p class="lede">Read-only mirrors of public GitHub repositories, synced hourly and also published as a torrent.</p>
+
+  <div class="stats" id="stats" hidden>
+    <div><b id="st-repos">&ndash;</b><span>repositories</span></div>
+    <div><b id="st-size">&ndash;</b><span>mirrored</span></div>
+    <div><b id="st-sync">&ndash;</b><span>last sync</span></div>
+    <div id="st-gone-box" title="Deleted, made private or taken down on GitHub"><b id="st-gone">&ndash;</b><span>inaccessible on GitHub</span></div>
+  </div>
+
+  <div class="grid">
+    <div class="card">
+      <h2>Browse repositories</h2>
+      <p>Explore code, history and branches in the web viewer, or clone any repo directly.</p>
+      <div class="stat" id="repo-stat">&nbsp;</div>
+      <div class="actions"><a class="btn primary" href="/repos/">Open repositories</a></div>
+    </div>
+
+    <div class="card">
+      <h2>Tree view</h2>
+      <p>Every project's history side by side: branch lines, forks and merges between projects, a timeline and contributors.</p>
+      <div class="stat" id="tree-stat">&nbsp;</div>
+      <div class="actions">
+        <a class="btn primary" href="/tree/">Open tree view</a>
+        <a class="btn" href="/tree/timeline/">Timeline</a>
+        <a class="btn" href="/tree/contributors/">Contributors</a>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Torrent snapshot</h2>
+      <p>Every repo as a ready-to-clone folder in one torrent. Download it all, or pick the repos you want.</p>
+      <div class="stat" id="torrent-stat">&nbsp;</div>
+      <div class="actions">
+        <a class="btn primary" href="/torrents/latest.torrent" download>Download .torrent</a>
+        <a class="btn" id="magnet" href="#" hidden title="Includes the web seed and a link to the .torrent file. If your client waits for peers, use Download .torrent instead.">Magnet link</a>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>RSS feeds</h2>
+      <p><b>Repository updates:</b> new backups, new commits and tags, and repos that disappear from GitHub.</p>
+      <div class="actions">
+        <a class="btn primary" href="/torrents/updates.xml">Updates feed</a>
+        <button class="btn copy-feed" type="button" data-feed="/torrents/updates.xml">Copy</button>
+      </div>
+      <p><b>Torrent snapshots:</b> add to your torrent client's RSS downloader and save every snapshot to the same folder. Each new one only downloads what changed.</p>
+      <div class="actions">
+        <a class="btn" href="/torrents/feed.xml">Torrent feed</a>
+        <button class="btn copy-feed" type="button" data-feed="/torrents/feed.xml">Copy</button>
+      </div>
+    </div>
+  </div>
+
+  <section class="how">
+    <h2>Using the mirrors</h2>
+    <p>Clone a repository:</p>
+    <pre id="clone-cmd">git clone https://&lt;this site&gt;/git/&lt;owner&gt;/&lt;repo&gt;.git</pre>
+    <p>Clone from the latest snapshot instead, frozen at the time it was taken (no torrent client needed):</p>
+    <pre id="snap-cmd">git clone https://&lt;this site&gt;/snapshots/latest/&lt;owner&gt;/&lt;repo&gt;.git</pre>
+    <p>Or use a repository from a downloaded torrent (each <code>.git</code> folder is a full repo):</p>
+    <pre>git clone &lt;owner&gt;/&lt;repo&gt;.git</pre>
+    <p>The snapshot's <code>MANIFEST.tsv</code> lists every repo with its original GitHub URL.</p>
+  </section>
+
+  <footer>
+    <a href="/repos/">Repositories</a>
+    <a href="/tree/">Tree view</a>
+    <a href="/torrents/">All torrents</a>
+    <a href="/snapshots/">Snapshot files (HTTP)</a>
+    <a href="/torrents/updates.xml">Updates RSS</a>
+    <a href="/torrents/feed.xml">Torrent RSS</a>
+  </footer>
+</main>
+
+<script>
+(function () {
+  // Use whichever address the visitor came in on (the site is served on several)
+  var host = location.hostname;
+  var origin = location.protocol + "//" + location.host;
+  document.title = host;
+  document.getElementById("host").textContent = host;
+  document.getElementById("clone-cmd").textContent =
+    "git clone " + origin + "/git/<owner>/<repo>.git";
+
+  function ago(date) {
+    var s = Math.round((Date.now() - date.getTime()) / 1000);
+    if (s < 90) return "just now";
+    var m = Math.round(s / 60); if (m < 90) return m + " min ago";
+    var h = Math.round(m / 60); if (h < 36) return h + " h ago";
+    return Math.round(h / 24) + " days ago";
+  }
+  function text(url) {
+    return fetch(url, { cache: "no-store" }).then(function (r) {
+      if (!r.ok) throw new Error(r.status); return r.text();
+    });
+  }
+
+  document.getElementById("snap-cmd").textContent =
+    "git clone " + origin + "/snapshots/latest/<owner>/<repo>.git";
+
+  function size(bytes) {
+    var u = ["B", "KB", "MB", "GB", "TB"], i = 0;
+    while (bytes >= 1024 && i < u.length - 1) { bytes /= 1024; i++; }
+    return (i ? bytes.toFixed(bytes < 10 ? 1 : 0) : bytes) + " " + u[i];
+  }
+  function set(id, v) { document.getElementById(id).textContent = v; }
+  function repoCount(n) {
+    document.getElementById("repo-stat").innerHTML = "<b>" + n.toLocaleString() + "</b> repositories";
+  }
+
+  // Live stats written by the hourly sync; falls back to the snapshot manifest
+  text("/torrents/stats.json").then(function (t) {
+    var st = JSON.parse(t);
+    set("st-repos", st.repos.toLocaleString());
+    set("st-size", size(st.size_bytes));
+    var when = new Date(st.last_sync);
+    set("st-sync", ago(when));
+    document.getElementById("st-sync").parentNode.title = when.toLocaleString();
+    set("st-gone", st.gone.toLocaleString());
+    document.getElementById("st-gone-box").title =
+      "Deleted, made private or taken down on GitHub. " +
+      st.preserved.toLocaleString() + " of them were mirrored before that and are still available here.";
+    document.getElementById("stats").hidden = false;
+    repoCount(st.repos);
+  }).catch(function () {
+    text("/snapshots/latest/MANIFEST.tsv").then(function (t) {
+      repoCount(t.trim().split("\n").length - 1);
+    }).catch(function () {});
+  });
+
+  // Latest snapshot time from the RSS feed
+  text("/torrents/feed.xml").then(function (t) {
+    var doc = new DOMParser().parseFromString(t, "application/xml");
+    var item = doc.querySelector("item");
+    if (!item) return;
+    var when = new Date(item.querySelector("pubDate").textContent);
+    var el = document.getElementById("torrent-stat");
+    el.textContent = "";
+    var b = document.createElement("b"); b.textContent = ago(when);
+    el.append("Latest snapshot ", b);
+    el.title = when.toLocaleString();
+  }).catch(function () {});
+
+  // Tree view: how many projects and commits it shows, from its last hourly build
+  text("/tree/data/meta.json").then(function (t) {
+    var meta = JSON.parse(t), el = document.getElementById("tree-stat");
+    var archived = meta.repos.reduce(function (n, r) { return n + (r.archived || 0); }, 0);
+    el.textContent = "";
+    var b = document.createElement("b"); b.textContent = meta.repos.length.toLocaleString();
+    el.append(b, " projects");
+    if (archived) el.append(" · " + archived.toLocaleString() + " rewritten versions kept");
+    el.title = "Built " + new Date(meta.checked * 1000).toLocaleString();
+  }).catch(function () {});
+
+  // Magnet link (only exists if the server has transmission-show)
+  text("/torrents/latest.magnet").then(function (t) {
+    t = t.trim();
+    if (t.indexOf("magnet:") !== 0) return;
+    var a = document.getElementById("magnet");
+    a.href = t; a.hidden = false;
+  }).catch(function () {});
+
+  document.querySelectorAll(".copy-feed").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var url = origin + btn.dataset.feed;
+      function done(msg) { btn.textContent = msg; setTimeout(function () { btn.textContent = "Copy"; }, 1600); }
+      if (navigator.clipboard) {
+        navigator.clipboard.writeText(url).then(function () { done("Copied"); }, function () { done(url); });
+      } else { done(url); }
+    });
+  });
+})();
+</script>
+</body>
+</html>

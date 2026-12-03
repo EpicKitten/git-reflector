@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Timeline - Tree view</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body class="time-page">
+<header>
+  <h1>Tree view</h1>
+  <a class="button" href="@HOME@" title="Back to the mirror homepage">Home</a>
+  <a id="back" class="button" href="/">List page</a>
+  <select id="project" aria-label="Project"></select>
+  <div class="seg" role="group" aria-label="Branches shown">
+    <button id="mode-default" type="button">Main branches</button>
+    <button id="mode-all" type="button">All branches</button>
+  </div>
+  <label title="Shortens stretches with no commits to 15 minutes"><input id="skip" type="checkbox" checked> Shorten quiet gaps</label>
+  <label title="News posts, as dashed lines" hidden><input id="news" type="checkbox" checked> News</label>
+  <select id="jump" aria-label="Jump to a milestone"></select>
+  <div id="corner">
+    <span id="status"></span>
+    <select id="zone-pick" aria-label="Timezone" title="Timezone for every time on this page"></select>
+  </div>
+</header>
+<div id="stage">
+  <div id="now">
+    <div><div id="clock">&nbsp;</div><div id="zone"></div></div>
+    <dl id="totals">
+      <div><dt>Commits</dt><dd id="n-commits">0</dd></div>
+      <div><dt>Contributors</dt><dd id="n-people">0</dd></div>
+      <div><dt>Projects</dt><dd id="n-repos">0</dd></div>
+      <div><dt>Added</dt><dd id="n-add" class="plus">0</dd></div>
+      <div><dt>Removed</dt><dd id="n-del" class="minus">0</dd></div>
+    </dl>
+  </div>
+  <div id="strip-wrap">
+    <canvas id="strip" role="img" aria-label="Commits moving past the playhead, one lane per project"></canvas>
+    <div id="banner" role="status" hidden></div>
+    <div id="tip" hidden></div>
+  </div>
+  <div id="panels">
+    <section aria-label="Latest commits"><h2>Latest commits</h2><div id="feed"></div></section>
+    <div class="side">
+      <section aria-label="Most active projects"><h2>Most active so far</h2><div id="race"></div></section>
+      <section aria-label="Most active contributors"><h2>Most active contributors</h2><div id="race-people" class="race"></div></section>
+    </div>
+    <section id="updates-wrap" aria-label="News" hidden><h2>News</h2><div id="updates"></div></section>
+  </div>
+</div>
+<footer>
+  <div id="scrub-wrap">
+    <canvas id="density" aria-hidden="true"></canvas>
+    <input id="scrub" type="range" min="0" max="1" step="any" value="0" aria-label="Position in the timeline">
+  </div>
+  <div id="controls">
+    <button id="restart" type="button" title="Back to the first commit (Home)">⏮ Start</button>
+    <button id="prev" type="button" title="Previous commit (left arrow)">‹ Commit</button>
+    <button id="play" type="button" class="accent" title="Play or pause (space)">▶ Play</button>
+    <button id="next" type="button" title="Next commit (right arrow)">Commit ›</button>
+    <button id="end" type="button" title="To the last commit (End)">End ⏭</button>
+    <label class="speed">Speed
+      <button id="slower" type="button" aria-label="Slower" title="Slower (-)">−</button>
+      <input id="speed" type="range" min="-5" max="5" step="0.25" value="0" aria-label="Playback speed">
+      <button id="faster" type="button" aria-label="Faster" title="Faster (+)">+</button>
+      <button id="speed-reset" type="button" title="Back to 1× (0)">1×</button>
+    </label>
+    <span class="speed" role="group" aria-label="Zoom">Zoom
+      <button id="zoom-out" type="button" aria-label="Zoom out" title="Zoom out ([ or Ctrl + scroll)">−</button>
+      <button id="zoom-in" type="button" aria-label="Zoom in" title="Zoom in (] or Ctrl + scroll)">+</button>
+      <button id="zoom-all" type="button" aria-pressed="false" title="Fit the whole timeline on screen (\)">Whole timeline</button>
+    </span>
+    <span id="pace"></span>
+  </div>
+</footer>
+<noscript>This page needs JavaScript.</noscript>
+<script src="/common.js"></script>
+<script src="/timeline.js"></script>
+</body>
+</html>

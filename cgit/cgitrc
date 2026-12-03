@@ -1,0 +1,33 @@
+# /etc/cgitrc — read-only mirror browser
+css=/cgit-static/cgit.css
+logo=/cgit-static/cgit.png
+favicon=/cgit-static/favicon.ico
+virtual-root=/repos/
+logo-link=/
+
+root-title=@DOMAIN@
+root-desc=Read-only mirrors of public GitHub repositories
+header=/etc/gitreflector/cgit-header.html
+
+# Cache rendered pages: the biggest CPU saver on a small box
+cache-root=/var/cache/cgit
+cache-size=1000
+
+# Clones go through git-http-backend (fast smart HTTP), not cgit
+enable-http-clone=0
+clone-url=@SCHEME@://@DOMAIN@/git/$CGIT_REPO_URL.git
+
+# Keep crawlers out — they are the #1 resource drain on public cgit sites
+robots=noindex, nofollow
+
+enable-index-owner=0
+enable-log-filecount=0
+enable-log-linecount=0
+max-repo-count=100
+# On-demand tarballs cost CPU; enable if you want them:
+#snapshots=tar.gz
+
+# These must come BEFORE scan-path
+remove-suffix=1
+section-from-path=1
+scan-path=@MIRROR_ROOT@

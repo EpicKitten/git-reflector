@@ -1,0 +1,253 @@
+#!/usr/bin/env bash
+# Create/update bare mirrors for every URL in $REPO_LIST.
+# Only branches and tags are fetched — GitHub's refs/pull/* are skipped, which
+# keeps mirrors much smaller than a plain `git clone --mirror`.
+set -uo pipefail
+
+CONFIG=${GITREFLECTOR_CONFIG:-/etc/gitreflector/config.env}
+# shellcheck source=/dev/null
+. "$CONFIG"
+
+export GIT_TERMINAL_PROMPT=0   # never hang waiting for credentials
+log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*"; }
+# True if $1 is a valid bare repo (never looks at parent folders)
+is_repo() { git --git-dir="$1" rev-parse --git-dir >/dev/null 2>&1; }
+# Backup events for the "repository updates" RSS feed: time, type, repo, title, detail
+EVENTS="${STATE_DIR:-/var/lib/gitreflector}/events.tsv"
+event() { printf '%s\t%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$1" "$2" "$3" "$(printf '%s' "$4" | tr '\t\n' '  ')" >> "$EVENTS"; }
+plural() { if [ "$1" = 1 ]; then echo "1 $2"; else echo "$1 ${3:-${2}s}"; fi; }
+refs_of() { git --git-dir="$1" for-each-ref --format='%(objectname) %(refname)' refs/heads refs/tags 2>/dev/null; }
+
+mkdir -p "$MIRROR_ROOT"
+# Repos found deleted/private/taken down upstream get a marker here and are only
+# re-checked every GONE_RECHECK_HOURS, instead of failing every hour.
+GONE_DIR="${STATE_DIR:-/var/lib/gitreflector}/gone"
+mkdir -p "$GONE_DIR"
+failed=0 ok=0 gone=0 i=0
+total=$(grep -cvE '^[[:space:]]*(#|$)' "$REPO_LIST" || true)
+log "sync start: $total repos"
+
+while IFS= read -r line || [ -n "$line" ]; do
+    url=${line%%#*}
+    url=$(printf '%s' "$url" | tr -d '[:space:]')
+    [ -z "$url" ] && continue
+    i=$((i+1))
+
+    # https://github.com/owner/repo(.git)(/) -> owner/repo
+    u=${url%/}; u=${u%.git}
+    repo=${u##*/}; rest=${u%/*}; owner=${rest##*/}
+    if [ -z "$owner" ] || [ -z "$repo" ] || [ "$owner" = "$rest" ]; then
+        log "SKIP unparseable URL: $url"; failed=$((failed+1)); continue
+    fi
+    if [ $(( i % ${PROGRESS_EVERY:-5} )) -eq 0 ]; then
+        log "progress: $i/$total ($ok ok, $gone gone, $failed failed so far): $owner/$repo"
+    fi
+    parent="$MIRROR_ROOT/$owner"
+    dir="$parent/$repo.git"
+    marker="$GONE_DIR/$owner@$repo"
+
+    # Known gone and checked recently: skip quietly until the next re-check
+    if [ -f "$marker" ] && [ -n "$(find "$marker" -mmin -$(( ${GONE_RECHECK_HOURS:-24} * 60 )))" ]; then
+        gone=$((gone+1)); continue
+    fi
+
+    # A folder that exists but isn't a valid repo (e.g. an interrupted earlier
+    # run) is moved aside as a hidden folder and re-created from scratch.
+    if [ -e "$dir" ] && ! is_repo "$dir"; then
+        aside="$parent/.$repo.git.broken-$(date -u +%Y%m%d%H%M%S)"
+        mv "$dir" "$aside"
+        log "BROKEN $owner/$repo: moved to $aside, re-creating"
+    fi
+
+    # New repos are built in a hidden .partial folder and only moved into place
+    # after the first fetch succeeds, so an interrupted clone never leaves a
+    # half-made repo behind.
+    new=0 work="$dir"
+    if [ ! -d "$dir" ]; then
+        free_mb=$(df -Pm "$MIRROR_ROOT" | awk 'NR==2 {print $4}')
+        if [ "$free_mb" -lt "${MIN_FREE_MB:-2048}" ]; then
+            log "SKIP $owner/$repo: only ${free_mb} MB free (MIN_FREE_MB=${MIN_FREE_MB:-2048})"
+            failed=$((failed+1)); continue
+        fi
+        log "NEW  $owner/$repo"
+        new=1 work="$parent/.$repo.git.partial"
+        mkdir -p "$parent"
+        rm -rf "$work"
+        if ! { git -c init.defaultBranch=main init --bare -q "$work" &&
+               git --git-dir="$work" remote add origin "$url" &&
+               git --git-dir="$work" config --replace-all remote.origin.fetch '+refs/heads/*:refs/heads/*' &&
+               git --git-dir="$work" config --add remote.origin.fetch '+refs/tags/*:refs/tags/*' &&
+               git --git-dir="$work" config remote.origin.prune true; }; then
+            log "FAIL $owner/$repo: could not create repo (disk full?)"
+            rm -rf "$work"; failed=$((failed+1)); continue
+        fi
+    fi
+
+    # Keep every fetch as one pack file instead of many loose objects: fewer
+    # files to hard-link into snapshots and to list in the torrent
+    [ "$(git --git-dir="$work" config --get fetch.unpackLimit)" = 1 ] || git --git-dir="$work" config fetch.unpackLimit 1
+
+    old_refs=$(refs_of "$work")
+    if err=$(timeout "${FETCH_TIMEOUT:-1800}" git --git-dir="$work" fetch --quiet --prune origin 2>&1); then
+        [ "$new" = 1 ] && mv "$work" "$dir"
+        # Keep work upstream rewrote or deleted: a branch that was force-pushed or
+        # removed, or a tag that moved, keeps its old tip under refs/archive/<UTC time>/.
+        # Done before any repack, while the old objects are still there. The fetch
+        # refspecs and prune only touch refs/heads and refs/tags, so these stay.
+        archived=0
+        if [ "$new" = 0 ] && [ "${KEEP_REWRITTEN:-1}" = 1 ] && [ -n "$old_refs" ]; then
+            unset now; declare -A now=()
+            while read -r oid ref; do [ -n "$ref" ] && now[$ref]=$oid; done < <(refs_of "$dir")
+            stamp=$(date -u +%Y%m%dT%H%M%SZ) cmds=""
+            while read -r oid ref; do
+                cur=${now[$ref]:-}
+                [ -z "$ref" ] || [ "$cur" = "$oid" ] && continue
+                # A branch that only moved forward lost nothing
+                if [ -n "$cur" ] && [[ $ref == refs/heads/* ]] &&
+                   git --git-dir="$dir" merge-base --is-ancestor "$oid" "$cur" 2>/dev/null; then
+                    continue
+                fi
+                cmds+="create refs/archive/$stamp/${ref#refs/} $oid"$'\n'
+            done <<<"$old_refs"
+            if [ -n "$cmds" ]; then
+                if printf '%s' "$cmds" | git --git-dir="$dir" update-ref --stdin; then
+                    archived=$(grep -c . <<<"$cmds")
+                    log "KEPT $owner/$repo: $(plural "$archived" "rewritten or deleted ref") under refs/archive/$stamp"
+                else
+                    log "WARN $owner/$repo: could not keep rewritten refs"
+                fi
+            fi
+        fi
+        # Track upstream's default branch (handles master -> main renames)
+        head=$(git -C "$dir" ls-remote --symref origin HEAD 2>/dev/null | awk '/^ref:/ {print $2; exit}')
+        [ -n "$head" ] && git -C "$dir" symbolic-ref HEAD "$head"
+        # Merge small packs geometrically instead of a full gc: the big main pack
+        # is left untouched, so torrent snapshots keep sharing it on disk
+        if [ "$(find "$dir/objects/pack" -maxdepth 1 -name '*.pack' | wc -l)" -gt "${MAX_PACKS:-16}" ]; then
+            git -C "$dir" repack -d -q --geometric=2 && git -C "$dir" prune-packed
+        fi
+        git -C "$dir" update-server-info
+        # Show repo size in cgit's Description column (e.g. "Mirror of ... · 312 MB")
+        size=$(du -sb "$dir" | awk '{print $1}' | numfmt --to=iec --suffix=B --format='%.1f' | sed -E 's/([0-9])([KMGT]?B)$/\1 \2/')
+        printf 'Mirror of %s · %s\n' "${url#https://}" "$size" > "$dir/description"
+        new_refs=$(refs_of "$dir")
+        if [ "$new" = 1 ]; then
+            event new "$owner/$repo" "Backed up $owner/$repo" \
+                "First backup: $(plural "$(git -C "$dir" rev-list --count --all)" commit), $(plural "$(grep -c ' refs/heads/' <<<"$new_refs")" branch branches), $(plural "$(grep -c ' refs/tags/' <<<"$new_refs")" tag), $size. Upstream: $url"
+        elif [ "$new_refs" != "$old_refs" ]; then
+            # Branches whose tip moved or appeared, branches removed, tags added
+            changed=$(comm -13 <(sort <<<"$old_refs") <(sort <<<"$new_refs") | awk '$2 ~ /^refs\/heads\// {sub("refs/heads/","",$2); print $2}' | sort -u | paste -sd, - | sed 's/,/, /g')
+            removed=$(comm -23 <(awk '{print $2}' <<<"$old_refs" | sort) <(awk '{print $2}' <<<"$new_refs" | sort) | awk '/^refs\/heads\// {sub("refs/heads/",""); print}' | paste -sd, - | sed 's/,/, /g')
+            tags=$(comm -13 <(awk '{print $2}' <<<"$old_refs" | sort) <(awk '{print $2}' <<<"$new_refs" | sort) | awk '/^refs\/tags\// {sub("refs/tags/",""); print}' | paste -sd, - | sed 's/,/, /g')
+            # shellcheck disable=SC2046  # one argument per ref tip, on purpose
+            commits=$(git -C "$dir" rev-list --count $(awk '{print $1}' <<<"$new_refs" | sort -u) --not $(awk '{print $1}' <<<"$old_refs" | sort -u) 2>/dev/null || echo 0)
+            title="$owner/$repo"
+            [ "$commits" -gt 0 ] && title+=": $(plural "$commits" "new commit")"
+            [ "$commits" -eq 0 ] && [ -n "$tags" ] && title+=": new tags"
+            [ "$commits" -eq 0 ] && [ -z "$tags" ] && title+=": ${changed:-${removed:-branches}} $( [ -n "$changed" ] && echo updated || echo removed)"
+            detail=""
+            [ -n "$changed" ] && detail+="Updated: $changed. "
+            [ -n "$tags" ] && detail+="New tags: $tags. "
+            [ -n "$removed" ] && detail+="Removed branches: $removed. "
+            [ "$archived" -gt 0 ] && detail+="Rewritten or deleted upstream, old version kept: $(plural "$archived" ref). "
+            event updated "$owner/$repo" "$title" "${detail}Size: $size."
+        fi
+        if [ -f "$marker" ]; then
+            rm -f "$marker"; log "BACK $owner/$repo is available again"
+            event back "$owner/$repo" "$owner/$repo is available on GitHub again" "Backups resume from $url"
+        fi
+        ok=$((ok+1))
+    else
+        [ "$new" = 1 ] && rm -rf "$work"
+        # Was it deleted, made private or taken down? For a public repo, GitHub
+        # asking for a login ("could not read Username") means it no longer
+        # exists publicly. The web page status (404/451) is a second signal.
+        why=""
+        case "$err" in
+            *"could not read Username"*|*"Repository not found"*|*"repository"*"not found"*) why="needs login: deleted or made private" ;;
+            *"DMCA"*|*"unavailable due to"*|*"access to this repository has been disabled"*) why="taken down" ;;
+        esac
+        if [ -z "$why" ]; then
+            code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 "${url%.git}" 2>/dev/null || true)
+            case "$code" in 404|410) why="HTTP $code: deleted" ;; 451) why="HTTP 451: taken down" ;; esac
+        fi
+        if [ -n "$why" ]; then
+            if [ ! -f "$marker" ]; then
+                log "GONE $owner/$repo ($why)$( [ -d "$dir" ] && echo '; keeping your existing copy' || echo '; no copy was ever made')"
+                event gone "$owner/$repo" "$owner/$repo is no longer accessible on GitHub" \
+                    "Reason: $why. $( [ -d "$dir" ] && echo 'The last backup is preserved here.' || echo 'No backup was made before it disappeared.')"
+            fi
+            touch "$marker"; gone=$((gone+1))
+        else
+            log "FAIL $owner/$repo ($url): $(printf '%s' "$err" | tail -n 2 | tr '\n' ' ')"; failed=$((failed+1))
+        fi
+    fi
+done < "$REPO_LIST"
+
+log "sync done: $ok ok, $gone gone upstream, $failed failed"
+
+# Public stats for the homepage (served at /torrents/stats.json)
+STATS_FILE=${STATS_FILE:-$TORRENT_ROOT/stats.json}
+if [ -n "${TORRENT_ROOT:-}" ] && [ -d "$(dirname "$STATS_FILE")" ]; then
+    repos=$(find "$MIRROR_ROOT" -mindepth 2 -maxdepth 2 -type d -name '*.git' ! -name '.*' | wc -l)
+    preserved=0
+    for m in "$GONE_DIR"/*@*; do
+        [ -e "$m" ] || continue
+        m=${m##*/}
+        [ -d "$MIRROR_ROOT/${m%%@*}/${m#*@}.git" ] && preserved=$((preserved+1))
+    done
+    size_bytes=$(du -sb "$MIRROR_ROOT" | cut -f1)
+    printf '{"repos": %d, "size_bytes": %d, "last_sync": "%s", "ok": %d, "gone": %d, "preserved": %d, "failed": %d}\n' \
+        "$repos" "$size_bytes" "$(date -u +%FT%TZ)" "$ok" "$gone" "$preserved" "$failed" > "$STATS_FILE.tmp" \
+        && chmod 644 "$STATS_FILE.tmp" && mv "$STATS_FILE.tmp" "$STATS_FILE"
+fi
+
+# "Repository updates" RSS feed (served at /torrents/updates.xml): the most
+# recent backup events, newest first. Links go to each repo in cgit.
+UPDATES_FEED=${UPDATES_FEED:-$TORRENT_ROOT/updates.xml}
+if [ -n "${TORRENT_ROOT:-}" ] && [ -d "$(dirname "$UPDATES_FEED")" ] && [ -f "$EVENTS" ]; then
+    # Keep the event log from growing forever
+    if [ "$(wc -l < "$EVENTS")" -gt 5000 ]; then
+        tail -n 2000 "$EVENTS" > "$EVENTS.tmp" && mv "$EVENTS.tmp" "$EVENTS"
+    fi
+    if python3 - "$EVENTS" "${CGIT_URL:-$SCHEME://$DOMAIN/}" "$SCHEME://$DOMAIN" "${FEED_ITEMS:-200}" > "$UPDATES_FEED.tmp" <<'FEED'
+import sys
+from datetime import datetime
+from email.utils import format_datetime
+from xml.sax.saxutils import escape
+
+events_file, cgit, site, limit = sys.argv[1], sys.argv[2].rstrip("/") + "/", sys.argv[3], int(sys.argv[4])
+rows = []
+for line in open(events_file, encoding="utf-8", errors="replace"):
+    parts = line.rstrip("\n").split("\t")
+    if len(parts) == 5:
+        rows.append(parts)
+rows = rows[-limit:][::-1]
+
+def item(when, kind, repo, title, detail):
+    dt = datetime.strptime(when, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=__import__("datetime").timezone.utc)
+    link = cgit + repo + ("/log/" if kind == "updated" else "/")
+    guid = f"{site}/#{kind}-{repo}-{when}"
+    return (f"<item><title>{escape(title)}</title><link>{escape(link)}</link>"
+            f"<description>{escape(detail)}</description><category>{escape(kind)}</category>"
+            f"<guid isPermaLink=\"false\">{escape(guid)}</guid>"
+            f"<pubDate>{format_datetime(dt, usegmt=True)}</pubDate></item>")
+
+print('<?xml version="1.0" encoding="UTF-8"?>')
+print('<rss version="2.0"><channel>')
+print(f"<title>Git backups: repository updates</title><link>{escape(cgit)}</link>")
+print("<description>New backups, new commits and tags, and repos that disappeared from GitHub</description>")
+for r in rows:
+    print(item(*r))
+print("</channel></rss>")
+FEED
+    then
+        chmod 644 "$UPDATES_FEED.tmp" && mv "$UPDATES_FEED.tmp" "$UPDATES_FEED"
+    else
+        rm -f "$UPDATES_FEED.tmp"; log "WARN could not write $UPDATES_FEED"
+    fi
+fi
+if [ "$gone" -gt 0 ]; then
+    log "gone repos are re-checked every ${GONE_RECHECK_HOURS:-24}h; list them with: ls $GONE_DIR"
+fi
+[ "$failed" -eq 0 ]

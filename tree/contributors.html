@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Contributors - Tree view</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body class="people-page">
+<header>
+  <h1>Tree view</h1>
+  <a class="button" href="@HOME@" title="Back to the mirror homepage">Home</a>
+  <a id="back" class="button" href="/">List page</a>
+  <a class="button" href="/timeline">Timeline</a>
+  <select id="project" aria-label="Project"></select>
+  <div class="seg" role="group" aria-label="Branches counted">
+    <button id="mode-default" type="button">Main branches</button>
+    <button id="mode-all" type="button">All branches</button>
+  </div>
+  <select id="since" aria-label="Period">
+    <option value="">All time</option>
+  </select>
+  <label><input id="bulk" type="checkbox"> Skip bulk commits</label>
+  <label><input id="bots" type="checkbox"> Show bots</label>
+  <input id="filter" type="search" placeholder="Filter by name" aria-label="Filter by name">
+  <span id="status"></span>
+</header>
+<div id="people" tabindex="0">
+  <p class="note" id="summary"></p>
+  <table>
+    <thead><tr id="heads"></tr></thead>
+    <tbody id="table"></tbody>
+  </table>
+</div>
+<noscript>This page needs JavaScript.</noscript>
+<script src="/common.js"></script>
+<script src="/contributors.js"></script>
+</body>
+</html>

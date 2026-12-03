@@ -1,0 +1,717 @@
+#!/usr/bin/env python3
+"""Hourly: builds the tree view (/tree/) from the mirrors.
+
+  gitreflector-tree            # run by gitreflector.service after the sync
+  gitreflector-tree --force    # rebuild every file, even when nothing changed
+
+Writes static pages plus data files to TREE_ROOT (default /srv/www/tree):
+  /tree/               every project's commits in one list, with branch lines
+  /tree/graph/         the whole history as one zoomable tree
+  /tree/timeline/      commits played back over time
+  /tree/contributors/  who wrote how many lines
+
+It reads the mirrors only. All their branches and tags, and any work upstream
+rewrote or deleted (refs/archive/*, kept by gitreflector-sync), are gathered in
+one ref-only repo, $STATE_DIR/tree/hub.git, that borrows the mirrors' objects, so
+one git log covers every project. Line counts are cached in $STATE_DIR/tree; author
+emails stay there and never reach the published files.
+
+Optional files next to config.env:
+  categories.txt   "[key] Label | icon" lines start a category, owner/repo lines
+                   under it belong to it (the order is the order on the page)
+  milestones.txt   "<time> | <name> | <note>" lines, drawn across every view;
+                   put "by" before the time when it is only an upper bound
+"""
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from collections import Counter
+from datetime import datetime, timezone
+from pathlib import Path
+
+ENV = {**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0", "GIT_NO_LAZY_FETCH": "1",
+       "GIT_CONFIG_NOSYSTEM": "1", "LC_ALL": "C"}
+MAX_FILES, MAX_BODY, BATCH = 300, 20_000, 4000
+EMAIL = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)*\.[A-Za-z]{2,}")
+IN_BRACKETS = re.compile(r"[ \t]*<\s*" + EMAIL.pattern + r"\s*>")
+CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
+       "img-src data:; base-uri 'none'; form-action 'none'")
+# Source page -> folder under TREE_ROOT. Folders give clean addresses with no server rules.
+PAGES = {"index.html": "", "tree.html": "graph", "contributors.html": "contributors", "timeline.html": "timeline"}
+LINKS = {"/tree": "graph", "/contributors": "contributors", "/timeline": "timeline"}
+ASSETS = ("app.js", "common.js", "static.js", "tree.js", "contributors.js", "timeline.js", "style.css")
+REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}")
+OTHER = {"key": "other", "label": "Other", "icon": "\U0001f4e6"}
+NOREPLY = re.compile(r"(?:\d+\+)?([^@]+)@users\.noreply\.github\.com")
+BOT = re.compile(r"\[bot\]|^(github-actions|dependabot|renovate|web-flow|github)$", re.I)
+# Too widely shared to mean "same person".
+SHARED_NAMES = {"root", "user", "admin", "administrator", "unknown", "your name", "ubuntu", "dev", "developer",
+                "test", "anonymous", "github", "git", "claude", "codex", "copilot", "cursor", "me", "name"}
+SHARED_MAILS = re.compile(r"^$|^(noreply|no-reply|you|your|user|test|root|admin|git|github|action|actions|dev|email|"
+                          r"your\.email|name|none|unknown|anonymous|bot)@|@(localhost|example\.(com|org|net)|"
+                          r"anthropic\.com|openai\.com|local)$|@[^.]*$|\.local(domain)?$")
+
+
+def log(msg):
+    print(f"{datetime.now(timezone.utc):%Y-%m-%dT%H:%M:%SZ} tree: {msg}", flush=True)
+
+
+def clean(text):
+    """Drops email addresses: 'Name <a@b.c>' keeps the name, bare ones become a placeholder."""
+    return EMAIL.sub("[email]", IN_BRACKETS.sub("", text))
+
+
+def unix(stamp):
+    for fmt in ("%Y-%m-%dT%H:%M:%SZ", "%Y-%m-%dT%H:%MZ", "%Y-%m-%dT%H:%M:%S%z", "%Y-%m-%dT%H:%M%z", "%Y-%m-%d"):
+        try:
+            d = datetime.strptime(stamp, fmt)
+            return int((d if d.tzinfo else d.replace(tzinfo=timezone.utc)).timestamp())
+        except ValueError:
+            pass
+    return None
+
+
+def config():
+    """Settings from config.env, read the way the shell scripts read it."""
+    path = os.environ.get("GITREFLECTOR_CONFIG", "/etc/gitreflector/config.env")
+    names = ["MIRROR_ROOT", "STATE_DIR", "TREE_ROOT", "TREE_ASSETS", "CGIT_URL", "TORRENT_ROOT",
+             "CATEGORIES", "MILESTONES", "DOMAIN", "SCHEME"]
+    script = 'set -a; . "$1" >/dev/null; shift; for n; do printf "%s=%s\\0" "$n" "${!n}"; done'
+    bash = shutil.which("bash") or "bash"  # by PATH: on Windows, System32 would otherwise win
+    out = subprocess.run([bash, "-c", script, "config", path, *names], capture_output=True, check=True).stdout
+    c = dict(kv.split("=", 1) for kv in out.decode("utf-8", "replace").split("\0") if "=" in kv)
+    etc = Path(path).parent
+    state = Path(c.get("STATE_DIR") or "/var/lib/gitreflector")
+    return {
+        "mirrors": Path(c.get("MIRROR_ROOT") or "/srv/git/mirrors"),
+        "work": state / "tree",
+        "gone": state / "gone",
+        "events": state / "events.tsv",
+        "out": Path(c.get("TREE_ROOT") or "/srv/www/tree"),
+        "assets": Path(c.get("TREE_ASSETS") or "/usr/local/share/gitreflector/tree"),
+        "cgit": c.get("CGIT_URL") or "/repos/",
+        "categories": Path(c.get("CATEGORIES") or etc / "categories.txt"),
+        "milestones": Path(c.get("MILESTONES") or etc / "milestones.txt"),
+    }
+
+
+class Git:
+    def __init__(self, path):
+        self.path = path
+
+    def __call__(self, *args, stdin=None, check=True):
+        p = subprocess.run(["git", "--git-dir", str(self.path), "-c", "core.quotePath=false", "-c", "gc.auto=0", "-c", "core.longpaths=true", *args],
+                           env=ENV, input=None if stdin is None else stdin.encode(), capture_output=True, timeout=3600)
+        if check and p.returncode:
+            raise RuntimeError(f"git {args[0]}: {p.stderr.decode('utf-8', 'replace').strip()[-300:]}")
+        return p.stdout.decode("utf-8", "replace")
+
+    def ok(self, *args):
+        return subprocess.run(["git", "--git-dir", str(self.path), "-c", "core.longpaths=true", *args], env=ENV, capture_output=True).returncode == 0
+
+
+# --- The hub: every mirror's refs in one repo ----------------------------------
+
+def find_mirrors(root):
+    out = {}
+    for p in sorted(root.glob("*/*.git"), key=lambda p: str(p).lower()):
+        if p.name.startswith(".") or p.parent.name.startswith(".") or not (p / "HEAD").is_file():
+            continue
+        out[f"{p.parent.name}/{p.name[:-4]}"] = p
+    return out
+
+
+def mirror_refs(name, path):
+    """{hub ref: object} for one mirror: branches, tags and archived work (not pull requests)."""
+    fmt = "%(refname)%00%(objectname)%00%(objecttype)%00%(*objectname)%00%(*objecttype)"
+    out = {}
+    for line in Git(path)("for-each-ref", f"--format={fmt}", "refs/heads", "refs/tags", "refs/archive").splitlines():
+        ref, oid, typ, peeled, ptyp = line.split("\0")
+        commit = oid if typ == "commit" else peeled if ptyp == "commit" else ""
+        kind, _, rest = ref[5:].partition("/")
+        if kind == "heads" and commit:
+            out[f"refs/remotes/{name}/{rest}"] = commit
+        elif kind == "tags":
+            out[f"refs/tags/{name}/{rest}"] = oid
+        elif kind == "archive" and commit and "/pull/" not in rest:
+            out[f"refs/remotes/_archived/{name}/{rest}"] = commit
+    return out
+
+
+def update_hub(hub, mirrors):
+    git = Git(hub)
+    if not (hub / "HEAD").exists():
+        hub.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["git", "init", "--bare", "--quiet", str(hub)], env=ENV, check=True)
+        git("config", "gc.auto", "0")
+        git("config", "core.logAllRefUpdates", "false")
+    info = hub / "objects" / "info"
+    info.mkdir(parents=True, exist_ok=True)
+    alt = "".join(str((p / "objects").resolve()) + "\n" for p in mirrors.values())
+    if not (info / "alternates").exists() or (info / "alternates").read_bytes() != alt.encode():
+        (info / "alternates").write_text(alt, "utf-8", newline="\n")
+
+    want = {}
+    for name, path in mirrors.items():
+        try:
+            want.update(mirror_refs(name, path))
+        except RuntimeError as e:
+            log(f"WARN skipping {name}: {e}")
+    # The hub is ours alone and only ever holds copies of the mirrors' refs, so its whole
+    # ref list is written as one packed-refs file: one atomic write, however many refs,
+    # instead of git checking each object across every mirror. The refs come from valid
+    # mirror refs under distinct owner/repo prefixes, so they are valid too.
+    packed = hub / "packed-refs"
+    try:
+        old = packed.read_text("utf-8")
+    except OSError:
+        old = ""
+    have = dict(line.split(" ", 1)[::-1] for line in old.splitlines() if line[:1] not in ("#", "^", ""))
+    text = "# pack-refs with: sorted \n" + "".join(f"{want[r]} {r}\n" for r in sorted(want, key=lambda r: r.encode()))
+    if text != old:
+        tmp = hub / "packed-refs.new"
+        tmp.write_text(text, "utf-8", newline="\n")
+        os.replace(tmp, packed)
+    for d in ("remotes", "tags"):  # loose refs would override the packed ones
+        if (hub / "refs" / d).exists():
+            shutil.rmtree(hub / "refs" / d)
+    return sum(have.get(r) != o for r, o in want.items()) + sum(r not in want for r in have)
+
+
+def read_state(hub):
+    """Refs grouped by project, as the pages see them."""
+    fmt = "%00".join(["%(refname)", "%(objectname)", "%(objecttype)", "%(*objectname)", "%(*objecttype)",
+                      "%(committerdate:unix)", "%(*committerdate:unix)"])
+    refs, repos = {}, {}
+    for line in Git(hub)("for-each-ref", f"--format={fmt}", "refs/remotes", "refs/tags").splitlines():
+        ref, oid, typ, peeled, ptyp, date, pdate = line.split("\0")
+        oid = oid if typ == "commit" else peeled if ptyp == "commit" else ""
+        if not oid:
+            continue
+        parts = ref.split("/")
+        kind, skip = ("tag", 2) if parts[1] == "tags" else ("archived", 3) if parts[2] == "_archived" else ("branch", 2)
+        if len(parts) < skip + 3:
+            continue
+        e = {"ref": ref, "kind": kind, "repo": "/".join(parts[skip:skip + 2]), "name": "/".join(parts[skip + 2:]),
+             "oid": oid, "date": int(date or pdate or 0)}
+        refs[ref] = e
+        repos.setdefault(e["repo"], []).append(e)
+    return refs, repos
+
+
+def default_branch(path):
+    try:
+        head = (path / "HEAD").read_text("utf-8").strip()
+    except OSError:
+        return None
+    return head[len("ref: refs/heads/"):] if head.startswith("ref: refs/heads/") else None
+
+
+def upstream_url(path, repo):
+    url = Git(path)("config", "--get", "remote.origin.url", check=False).strip()
+    url = url[:-4] if url.endswith(".git") else url
+    return url if re.match(r"https://[A-Za-z0-9.-]+/", url) else f"https://github.com/{repo}"
+
+
+# --- What happened to each project ------------------------------------------------
+
+def deaths(cfg, names):
+    """Projects gone upstream, from the sync's event log and its gone markers. Newest first."""
+    last = {}
+    try:
+        for line in cfg["events"].read_text("utf-8", "replace").splitlines():
+            parts = line.split("\t")
+            if len(parts) == 5 and parts[1] in ("gone", "back"):
+                last[parts[2]] = parts
+    except OSError:
+        pass
+    out = []
+    for marker in sorted(cfg["gone"].glob("*@*")) if cfg["gone"].is_dir() else []:
+        repo = marker.name.replace("@", "/", 1)
+        if repo not in names:
+            continue
+        e = last.get(repo)
+        if e and e[1] == "gone":
+            t, detail = unix(e[0]), e[4]
+        else:  # the event was trimmed from the log, or the marker was made by import-mirrors
+            t, detail = int(marker.stat().st_mtime), ""
+        cause = "dmca" if re.search(r"taken down|451|DMCA", detail, re.I) else "404"
+        note = detail.split(". ", 1)[0] if detail else "found gone upstream"
+        out.append({"kind": "dead", "repo": repo, "t": t or 0, "how": "by", "cause": cause, "note": note})
+    return sorted(out, key=lambda d: (-d["t"], d["repo"]))
+
+
+def categories(path, names):
+    """categories.txt: the categories in page order, and the category of each repo."""
+    sections, assigned = [], {}
+    if not path.is_file():
+        return None, {}
+    for n, line in enumerate(path.read_text("utf-8").splitlines(), 1):
+        line = line.split("#", 1)[0].strip()
+        if not line:
+            continue
+        m = re.fullmatch(r"\[([a-z][a-z0-9-]{0,30})\]\s*([^|]{1,40}?)\s*(?:\|\s*(\S{1,8}))?", line)
+        if m:
+            if not any(s["key"] == m[1] for s in sections):
+                sections.append({"key": m[1], "label": m[2] or m[1], "icon": m[3] or ""})
+        elif sections and REPO.fullmatch(line):
+            assigned.setdefault(line.lower(), sections[-1]["key"])
+        else:
+            log(f"WARN {path.name}:{n}: ignoring {line!r}")
+    if not any(s["key"] == "other" for s in sections):
+        sections.append(OTHER)
+    return sections, {r: assigned.get(r.lower(), "other") for r in names}
+
+
+def milestones(path):
+    out = []
+    if not path.is_file():
+        return out
+    for n, line in enumerate(path.read_text("utf-8").splitlines(), 1):
+        line = line.split("#", 1)[0].strip() if not line.lstrip().startswith("#") else ""
+        if not line:
+            continue
+        parts = [p.strip() for p in line.split("|")]
+        stamp, by = parts[0], False
+        if stamp.lower().startswith("by "):
+            stamp, by = stamp[3:].strip(), True
+        t = unix(stamp)
+        if t is None or len(parts) < 2 or not parts[1]:
+            log(f"WARN {path.name}:{n}: expected '<time> | <name> | <note>', ignoring {line!r}")
+            continue
+        out.append({"t": t, "name": parts[1][:120], "note": (parts[2] if len(parts) > 2 else "")[:300], "by": by})
+    return sorted(out, key=lambda m: -m["t"])
+
+
+def styles(work, names):
+    """Each project's look (colour, line, marker), picked once and kept for good."""
+    f = work / "styles.json"
+    try:
+        slots = {k: v for k, v in json.loads(f.read_text("utf-8")).items() if isinstance(v, int)}
+    except (OSError, ValueError):
+        slots = {}
+    taken = set(slots.values())
+    for r in names:
+        if r not in slots:
+            slots[r] = next(n for n in range(len(taken) + 1) if n not in taken)
+            taken.add(slots[r])
+    write_json(f, slots)
+    return slots
+
+
+def replaced(git, repos):
+    """Branches whose whole history was replaced: two versions in a row share no commit.
+    Returns the last commit of the old version and the first of the one that replaced it."""
+    found = []
+    for repo, entries in repos.items():
+        now = {e["name"]: e["oid"] for e in entries if e["kind"] == "branch"}
+        versions = {}
+        for e in entries:
+            stamp, _, branch = e["name"].partition("/heads/")
+            if e["kind"] == "archived" and branch in now:
+                versions.setdefault(branch, []).append((stamp, e["oid"]))
+        for branch, old in versions.items():
+            tips = [oid for _, oid in sorted(old)] + [now[branch]]
+            for a, b in zip(tips, tips[1:]):
+                if a != b and not git.ok("merge-base", a, b):
+                    first = git("rev-list", "--first-parent", b).split()[-1]
+                    found.append({"repo": repo, "branch": branch, "old": a, "new": first})
+    return found
+
+
+def about(git, repo, entries, default, url):
+    """The hover card's facts: owner, link, and first and last commit of the main branch."""
+    branches = [e for e in entries if e["kind"] == "branch"]
+    main = next((e for e in branches if e["name"] == default), None) or max(branches, key=lambda e: e["date"], default=None)
+    out = {"repo": repo, "owner": repo.split("/")[0], "url": url, "description": "", "source": "",
+           "branch": main["name"] if main else None, "branches": len(branches), "first": None, "last": None}
+    if not main:
+        return out
+    fmt = "--format=%H%x00%ct%x00%s"
+    pack = lambda f: {"h": f[0], "t": int(f[1] or 0), "s": clean(f[2])[:200]} if f and len(f) >= 3 else None
+    last = git("log", "-1", fmt, main["oid"]).strip().split("\0")
+    roots = git("rev-list", "--max-parents=0", main["oid"]).split()
+    firsts = [l.split("\0") for l in git("log", "--no-walk", fmt, *roots).splitlines() if l] if roots else []
+    return {**out, "first": pack(min(firsts, key=lambda f: int(f[1] or 0)) if firsts else None), "last": pack(last)}
+
+
+def cross_events(commits, tips, dead=()):
+    """Where projects' histories touch: starts, forks, merges of another project's work, and ends.
+    commits: (hash, [parents], time). tips: {project: [tip hashes]}. A fork is shown where two main
+    lines (first parents from the branch tips) last meet, since git doesn't record who copied whom."""
+    parents = {h: ps for h, ps, _ in commits}
+    when = {h: t for h, _, t in commits}
+    names = sorted(tips)
+    bit = {p: 1 << i for i, p in enumerate(names)}
+    mask = dict.fromkeys(parents, 0)   # projects that reach the commit
+    line = dict.fromkeys(parents, 0)   # projects whose main line it is on
+    for p in names:
+        b, own = bit[p], [h for h in tips[p] if h in mask]
+        stack = list(own)
+        while stack:
+            h = stack.pop()
+            if mask[h] & b:
+                continue
+            mask[h] |= b
+            stack.extend(x for x in parents[h] if x in mask and not mask[x] & b)
+        for h in own:
+            while h in line and not line[h] & b:
+                line[h] |= b
+                h = parents[h][0] if parents[h] else None
+    of = lambda m: [p for p in names if m & bit[p]]
+    out = []
+    for p in names:
+        b = bit[p]
+        heads = sorted((h for h in tips[p] if h in mask), key=lambda h: -when[h])
+        meet, h = None, heads[0] if heads else None
+        while h is not None:
+            if mask[h] & ~b:
+                meet = h
+                break
+            h = parents[h][0] if parents[h] and parents[h][0] in mask else None
+        if meet is None:
+            roots = [h for h, m in mask.items() if m & b and not any(x in mask for x in parents[h])]
+            if roots:
+                out.append({"h": min(roots, key=lambda h: (when[h], h)), "kind": "start", "repo": p, "from": []})
+            continue
+        others = mask[meet] & ~b
+        src = of(line[meet] & others) or of(others)
+        out.append({"h": meet, "kind": "copy" if meet == heads[0] else "fork", "repo": p, "from": src})
+    for h, ps in parents.items():
+        if len(ps) < 2 or not mask[h]:
+            continue
+        have = mask[h] | mask.get(ps[0], 0)
+        extra = made = 0
+        for x in ps[1:]:
+            extra |= mask.get(x, 0) & ~have
+            made |= line.get(x, 0) & ~have
+        if extra:
+            src = of(made) or of(extra)
+            for p in of(line[h] or mask[h]):
+                out.append({"h": h, "kind": "merge", "repo": p, "from": src})
+    for p in names:
+        if p in dead:
+            own = [h for h in tips[p] if h in mask]
+            if own:
+                out.append({"h": max(own, key=lambda h: (when[h], h)), "kind": "end", "repo": p, "from": []})
+    return out
+
+
+# --- Commits, files and lines ----------------------------------------------------
+
+def read_commits(git, tips):
+    f = git("log", "-z", "--date-order", "--no-show-signature", "--stdin",
+            "--format=tformat:%H%x00%P%x00%an%x00%ct%x00%cn%x00%at%x00%s%x00%B", stdin=tips).split("\0")
+    out = []
+    for i in range(0, len(f) - 7, 8):
+        out.append({"h": f[i].lstrip("\n"), "p": f[i + 1].split(), "an": clean(f[i + 2]), "ct": int(f[i + 3] or 0),
+                    "cn": clean(f[i + 4]), "at": int(f[i + 5] or 0), "s": clean(f[i + 6])[:300],
+                    "b": clean(f[i + 7]).strip()[:MAX_BODY]})
+    return out
+
+
+def read_files(git, oids):
+    """{commit: [count, added, deleted, first files]}, against the first parent."""
+    out = {}
+    for i in range(0, len(oids), BATCH):
+        raw = git("log", "--no-walk=unsorted", "-z", "--numstat", "--diff-merges=first-parent", "--no-renames",
+                  "--no-ext-diff", "--no-textconv", "--no-show-signature", "--stdin", "--format=tformat:%x01%H",
+                  stdin="\n".join(oids[i:i + BATCH]) + "\n")
+        cur = None
+        for token in raw.split("\0"):
+            token = token.lstrip("\n")
+            if token.startswith("\x01"):
+                cur = out.setdefault(token[1:41], [0, 0, 0, []])
+                token = token[41:].lstrip("\n")
+            if not token or cur is None:
+                continue
+            add, rem, path = token.split("\t", 2)
+            add, rem = (None if n == "-" else int(n) for n in (add, rem))
+            cur[0] += 1
+            cur[1] += add or 0
+            cur[2] += rem or 0
+            if len(cur[3]) < MAX_FILES:
+                cur[3].append([clean(path), add, rem])
+    return out
+
+
+def line_counts(git, work, oids):
+    """{commit: (added, removed, author name, author email)}, cached in work/linestats.json.
+    Merges count as 0: their lines belong to the merged commits. Moves count only changed lines."""
+    f = work / "linestats.json"
+    try:
+        d = json.loads(f.read_text("utf-8"))
+        stats = {h: (a, r, d["names"][n], d["mails"][m]) for h, (a, r, n, m) in d["commits"].items()} if d["v"] == 1 else {}
+    except (OSError, ValueError, KeyError, IndexError):
+        stats = {}
+    need = [o for o in oids if o not in stats]
+    for i in range(0, len(need), BATCH):
+        raw = git("log", "--no-walk=unsorted", "--stdin", "-z", "--numstat", "-M", "--no-ext-diff",
+                  "--no-textconv", "--no-show-signature", "--format=tformat:%x01%H%x02%an%x02%ae%x02",
+                  stdin="\n".join(need[i:i + BATCH]) + "\n")
+        cur, tokens = None, iter(raw.split("\0"))
+        for t in tokens:
+            t = t.lstrip("\n")
+            if t.startswith("\x01"):
+                head, _, t = t[1:].rpartition("\x02")
+                h, name, mail = (head.split("\x02") + ["", ""])[:3]
+                cur = stats[h] = [0, 0, name, mail]
+                t = t.lstrip("\n")
+            if not t or cur is None:
+                continue
+            add, rem, path = t.split("\t", 2)
+            cur[0] += 0 if add == "-" else int(add)
+            cur[1] += 0 if rem == "-" else int(rem)
+            if not path:  # a rename: the old and new names follow
+                next(tokens, None)
+                next(tokens, None)
+    for o in need:  # git gave nothing back for it (should not happen): count it as empty
+        stats.setdefault(o, (0, 0, "", ""))
+    if need:
+        names, mails = {}, {}
+        packed = {h: [a, r, names.setdefault(n, len(names)), mails.setdefault(m, len(mails))]
+                  for h, (a, r, n, m) in stats.items()}
+        write_json(f, {"v": 1, "names": list(names), "mails": list(mails), "commits": packed})
+    return stats, len(need)
+
+
+def people(stats, oids):
+    """Groups commits by person: same author email or same name, ignoring generic ones.
+    Returns ({commit: index}, [{"name", "bot"}])."""
+    parent = {}
+
+    def find(x):
+        parent.setdefault(x, x)
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    keys = {}
+    for name, mail in {(stats[o][2], stats[o][3]) for o in oids}:
+        n, m = " ".join(name.lower().split()), mail.strip().lower()
+        noreply = NOREPLY.fullmatch(m)
+        mail_key = f"gh:{noreply[1]}" if noreply else f"m:{m}"
+        ids = ([mail_key] if noreply or not SHARED_MAILS.search(m) else []) + \
+              ([f"n:{n}"] if n not in SHARED_NAMES and len(n) > 2 else [])
+        keys[name, mail] = ids[0] if ids else f"x:{n}|{m}"
+        for k in ids[1:]:
+            parent[find(k)] = find(ids[0])
+    who, order, names = {}, {}, []
+    for o in oids:
+        name, mail = stats[o][2], stats[o][3]
+        i = order.setdefault(find(keys[name, mail]), len(order))
+        if i == len(names):
+            names.append(Counter())
+        names[i][name] += 1
+        who[o] = i
+    return who, [{"name": clean(c.most_common(1)[0][0]) or "(no name)", "bot": any(BOT.search(n) for n in c)} for c in names]
+
+
+def old_shards(out):
+    """Per-commit details from the last build: they never change, so they are reused."""
+    have = {}
+    for f in (out / "data" / "d").glob("*.json"):
+        try:
+            have.update(json.loads(f.read_text("utf-8")))
+        except (OSError, ValueError):
+            pass
+    return have
+
+
+# --- Writing ------------------------------------------------------------------
+
+def write_json(path, obj):
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(obj, ensure_ascii=False, separators=(",", ":")), "utf-8", newline="\n")
+    os.replace(tmp, path)
+
+
+def static_page(html, base, ver, cgit):
+    """Makes a page work from files: relative links, the CSP, and where cgit is."""
+    def sub(text, a, b):
+        if a not in text:
+            raise RuntimeError(f"page changed: cannot find {a!r}")
+        return text.replace(a, b)
+    attr = cgit.replace("&", "&amp;").replace('"', "&quot;")
+    html = sub(html, '<html lang="en">', f'<html lang="en" data-static data-base="{base}" data-cgit="{attr}">')
+    html = sub(html, '<meta charset="utf-8">',
+               f'<meta charset="utf-8">\n<meta http-equiv="Content-Security-Policy" content="{CSP}">\n'
+               '<meta name="referrer" content="no-referrer">\n<meta name="robots" content="noindex">')
+    html = sub(html, '<script src="/common.js"></script>', '<script src="/common.js"></script>\n<script src="/static.js"></script>')
+    html = html.replace('id="back" class="button" href="/"', f'id="back" class="button" href="{base or "./"}"')
+    for link, folder in LINKS.items():
+        html = html.replace(f'href="{link}"', f'href="{base}{folder}/"')
+    html = html.replace('href="@HOME@"', 'href="/"')  # the gitreflector homepage
+    for name in ver:
+        html = re.sub(rf'\b(href|src)="/{re.escape(name)}"', rf'\1="{base}{name}?v={ver[name]}"', html)
+    left = [m for m in re.findall(r'\b(?:href|src)="(/[^"]*)"', html) if m != "/"]
+    if left:
+        raise RuntimeError(f"a link on the page was not made relative: {left[0]}")
+    return html
+
+
+def build(cfg, force=False):
+    start = time.time()
+    mirrors = find_mirrors(cfg["mirrors"])
+    if not mirrors:
+        log("no mirrors yet, nothing to build")
+        return 0
+    cfg["work"].mkdir(parents=True, exist_ok=True)
+    hub = cfg["work"] / "hub.git"
+    changed = update_hub(hub, mirrors)
+    git = Git(hub)
+    refs, by_repo = read_state(hub)
+
+    names = sorted((r for r in by_repo if any(e["kind"] == "branch" for e in by_repo[r])), key=str.lower)
+    if not names:
+        log("no branches in any mirror yet")
+        return 0
+    died = deaths(cfg, set(names))
+    sections, section_of = categories(cfg["categories"], names)
+    marks = milestones(cfg["milestones"])
+    slots = styles(cfg["work"], names)
+    branches = {r: [e for e in by_repo[r] if e["kind"] == "branch"] for r in names}
+    archived = {r: [e for e in by_repo[r] if e["kind"] == "archived"] for r in names}
+    tips = "".join(e["ref"] + "\n" for r in names for e in branches[r] + archived[r])
+
+    # Nothing new since the last build: keep what is there.
+    fp = hashlib.sha1(json.dumps([sorted((r, e["oid"]) for r, e in refs.items()), died, sections, section_of, marks,
+                                  cfg["cgit"], [hashlib.sha1((cfg["assets"] / n).read_bytes()).hexdigest()
+                                                for n in (*ASSETS, *PAGES)]], sort_keys=True).encode()).hexdigest()[:12]
+    stamp = cfg["work"] / "built"
+    if not force and stamp.is_file() and stamp.read_text().strip() == fp and (cfg["out"] / "data" / "meta.json").is_file():
+        log(f"unchanged ({len(names)} projects), nothing to do")
+        return 0
+
+    commits = read_commits(git, tips)
+    at = {c["h"]: i for i, c in enumerate(commits)}
+    oids = [c["h"] for c in commits]
+    cached = old_shards(cfg["out"])
+    files = read_files(git, [h for h in oids if h not in cached])
+    stats, new_lines = line_counts(git, cfg["work"], oids)
+    who, folks = people(stats, oids)
+
+    authors = {}
+    rows = [[c["h"], [at[p] for p in c["p"] if p in at], authors.setdefault(c["an"], len(authors)), c["ct"], c["s"]]
+            for c in commits]
+    ref_rows = [[e["kind"], i, clean(e["name"]), at[e["oid"]]] for i, r in enumerate(names) for e in by_repo[r]
+                if e["oid"] in at]
+    gone = {d["repo"] for d in died}
+    # Hover-card facts only change when the main branch moves: cached by its tip.
+    try:
+        about_cache = json.loads((cfg["work"] / "about.json").read_text("utf-8"))
+    except (OSError, ValueError):
+        about_cache = {}
+    abouts = {}
+    repos = []
+    for r in names:
+        path = mirrors.get(r)
+        default = default_branch(path) if path else None
+        main = next((e["oid"] for e in branches[r] if e["name"] == default), None) or \
+            max(branches[r], key=lambda e: e["date"])["oid"]
+        key = f"{r} {default} {main}"
+        abouts[key] = about_cache.get(key) or about(git, r, by_repo[r], default,
+                                                     upstream_url(path, r) if path else f"https://github.com/{r}")
+        repos.append({
+            "name": r, "section": section_of.get(r, "other"), "status": "unavailable" if r in gone else "ok",
+            "backed_up": True, "style": slots[r], "default": clean(default or "") or None,
+            "latest": max(e["date"] for e in branches[r]),
+            "branches": [{"name": clean(e["name"]), "date": e["date"]} for e in sorted(branches[r], key=lambda e: -e["date"])],
+            "archived": len(archived[r]), "pulls": 0,
+            "about": abouts[key]})
+    write_json(cfg["work"] / "about.json", abouts)
+    links = [l for l in replaced(git, {r: by_repo[r] for r in names}) if l["old"] in at and l["new"] in at]
+
+    # Cross-project moments over main branches ("default") and over every branch ("all").
+    parents = [(c["h"], c["p"], c["ct"]) for c in commits]
+    cross = {}
+    for mode in ("default", "all"):
+        tip_of = {}
+        for r in names:
+            default = next((e for e in branches[r] if e["name"] == repos[names.index(r)]["default"]), None)
+            chosen = branches[r] if mode == "all" or not default else [default]
+            tip_of[r] = [e["oid"] for e in chosen if e["oid"] in at]
+        reach = set()
+        stack = [h for v in tip_of.values() for h in v]
+        while stack:
+            h = stack.pop()
+            if h not in reach:
+                reach.add(h)
+                stack.extend(p for p in commits[at[h]]["p"] if p in at)
+        cross[mode] = [e for e in cross_events([p for p in parents if p[0] in reach], tip_of, gone)]
+
+    data = {"repos": names, "authors": list(authors), "refs": ref_rows, "commits": rows}
+    lines = {"people": folks, "commits": [[who[h], *stats[h][:2]] for h in oids]}
+
+    out = cfg["out"]
+    new = out / ".build"
+    if new.exists():
+        shutil.rmtree(new)
+    (new / "data" / "d").mkdir(parents=True)
+    write_json(new / "data" / "commits.json", {"fp": fp, **data})
+    write_json(new / "data" / "stats.json", {"fp": fp, **lines})
+    for mode, events in cross.items():
+        write_json(new / "data" / f"cross-{mode}.json", {"fp": fp, "events": events})
+    shards = {}
+    for c in commits:
+        if c["h"] in cached:
+            shards.setdefault(c["h"][:2], {})[c["h"]] = cached[c["h"]]
+        else:
+            n = files.get(c["h"], [0, 0, 0, []])
+            shards.setdefault(c["h"][:2], {})[c["h"]] = [c["at"], c["cn"], c["ct"], c["b"], *n]
+    for k, v in shards.items():
+        write_json(new / "data" / "d" / f"{k}.json", v)
+    ver = {n: hashlib.sha1((cfg["assets"] / n).read_bytes()).hexdigest()[:8] for n in ASSETS}
+    for n in ASSETS:
+        shutil.copyfile(cfg["assets"] / n, new / n)
+    for page, folder in PAGES.items():
+        (new / folder).mkdir(exist_ok=True)
+        html = static_page((cfg["assets"] / page).read_text("utf-8"), "../" if folder else "", ver, cfg["cgit"])
+        (new / folder / "index.html").write_text(html, "utf-8", newline="\n")
+    # meta.json last: the pages read it first, and it names the build the other files belong to.
+    write_json(new / "data" / "meta.json", {"fp": fp, "checked": int(time.time()), "repos": repos, "sections": sections,
+                                            "deaths": died, "news": [], "links": links, "milestones": marks})
+    for f in new.rglob("*"):
+        os.chmod(f, 0o755 if f.is_dir() else 0o644)
+
+    # Swap in piece by piece; data/ goes last, since it says which build the pages show.
+    out.mkdir(parents=True, exist_ok=True)
+    order = sorted(new.iterdir(), key=lambda p: p.name == "data")
+    for p in order:
+        dest = out / p.name
+        if dest.is_dir():
+            old = out / f".old-{p.name}"
+            if old.exists():
+                shutil.rmtree(old)
+            os.replace(dest, old)
+            os.replace(p, dest)
+            shutil.rmtree(old)
+        else:
+            os.replace(p, dest)
+    new.rmdir()
+    stamp.write_text(fp + "\n")
+    size = sum(f.stat().st_size for f in out.rglob("*") if f.is_file())
+    log(f"{len(names)} projects, {len(commits)} commits ({len(files)} newly read, {new_lines} new line counts), {changed} ref changes, {size / 1e6:.1f} MB in {time.time() - start:.0f}s")
+    return 0
+
+
+def main():
+    force = "--force" in sys.argv[1:]
+    if any(a in ("-h", "--help") for a in sys.argv[1:]):
+        print(__doc__)
+        return 0
+    try:
+        return build(config(), force)
+    except (RuntimeError, OSError, subprocess.SubprocessError, ValueError) as e:
+        log(f"FAILED {e}")
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

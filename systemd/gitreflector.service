@@ -1,0 +1,28 @@
+[Unit]
+Description=Sync Git mirrors, build the tree view and publish snapshot torrent
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=gitreflector
+Group=gitreflector
+UMask=0002
+# Stay out of the way of nginx/cgit
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=3h
+# On shutdown/reboot: give it 30s to stop cleanly, then kill it (default is 90s)
+TimeoutStopSec=30s
+# Leading "-": go on even if a few repos failed to fetch, or the tree view failed
+ExecStart=-/usr/local/bin/gitreflector-sync
+ExecStart=-/usr/local/bin/gitreflector-tree
+ExecStart=/usr/local/bin/gitreflector-torrent
+
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+# One folder containing mirrors + snapshots: each listed path becomes its own
+# mount, and hard links (used by the torrent snapshots) cannot cross mounts.
+ReadWritePaths=@RW_PATHS@ @STATE_DIR@

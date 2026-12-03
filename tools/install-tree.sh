@@ -1,0 +1,105 @@
+#!/usr/bin/env bash
+# Add the tree view (/tree/) to a server that is already set up, without re-running
+# setup (which would rewrite the nginx config and drop certbot's TLS lines).
+#   sudo tools/install-tree.sh
+# - installs gitreflector-tree and the updated gitreflector-sync (keeps rewritten work)
+# - adds TREE_ROOT and KEEP_REWRITTEN to /etc/gitreflector/config.env if missing
+# - adds the /tree/ locations to nginx next to /torrents/, in whichever layout is used
+# - adds the tree build to gitreflector.service, and the new homepage with its button
+# - builds the tree view once
+# Backups are made first; if nginx rejects the new config, it is restored.
+set -euo pipefail
+cd "$(dirname "$0")/.."   # repo root
+[ "$(id -u)" -eq 0 ] || { echo "run as root"; exit 1; }
+for f in bin/gitreflector-tree nginx/tree.inc tree/index.html web/index.html; do
+    [ -f "$f" ] || { echo "ERROR: $f missing (run from the repo)"; exit 1; }
+done
+CONFIG=/etc/gitreflector/config.env
+UNIT=/etc/systemd/system/gitreflector.service
+[ -f "$CONFIG" ] && [ -f "$UNIT" ] || { echo "ERROR: no gitreflector install found ($CONFIG, $UNIT)"; exit 1; }
+stamp=$(date +%Y%m%d-%H%M%S)
+
+echo "==> Settings"
+cp -p "$CONFIG" "$CONFIG.bak-$stamp"
+if ! grep -q '^TREE_ROOT=' "$CONFIG"; then
+    printf '\n# Tree view (/tree/), rebuilt by gitreflector-tree after each sync\nTREE_ROOT=/srv/www/tree\n' >> "$CONFIG"
+    echo "    added TREE_ROOT=/srv/www/tree"
+fi
+if ! grep -q '^KEEP_REWRITTEN=' "$CONFIG"; then
+    printf '\n# 1 = keep branches upstream force-pushed over or deleted, under refs/archive/<UTC time>/\nKEEP_REWRITTEN=1\n' >> "$CONFIG"
+    echo "    added KEEP_REWRITTEN=1"
+fi
+# shellcheck source=/dev/null
+. "$CONFIG"
+
+echo "==> Scripts and pages"
+install -m 755 bin/gitreflector-sync bin/gitreflector-torrent bin/gitreflector-tree /usr/local/bin/
+install -d /usr/local/share/gitreflector/tree
+install -m 644 tree/* /usr/local/share/gitreflector/tree/
+for f in categories.txt milestones.txt; do [ -e "/etc/gitreflector/$f" ] || install -m 644 "$f" /etc/gitreflector/; done
+install -d -o gitreflector -g gitreflector -m 2775 "$TREE_ROOT"
+if command -v selinuxenabled >/dev/null && selinuxenabled; then
+    if ! matchpathcon -n "$TREE_ROOT" 2>/dev/null | grep -q httpd_sys_content_t; then
+        semanage fcontext -a -t httpd_sys_content_t "$TREE_ROOT(/.*)?" \
+          || semanage fcontext -m -t httpd_sys_content_t "$TREE_ROOT(/.*)?"
+    fi
+    restorecon -R "$TREE_ROOT"
+fi
+
+echo "==> nginx"
+TREE_INC=/etc/nginx/gitreflector-tree.inc
+sed "s|@TREE_ROOT@|$TREE_ROOT|g" nginx/tree.inc > "$TREE_INC"
+changed=()
+for f in /etc/nginx/gitreflector-common.inc /etc/nginx/conf.d/gitreflector.conf /etc/nginx/sites-available/gitreflector; do
+    [ -f "$f" ] || continue
+    grep -q 'gitreflector-tree.inc' "$f" && { echo "    $f: already includes the tree view"; continue; }
+    grep -q 'location \^~ /torrents/' "$f" || continue
+    cp -p "$f" "$f.bak-$stamp"
+    # One include per /torrents/ location (one per server block), with its indentation
+    sed -i -E "s|^([[:space:]]*)location \^~ /torrents/|\1include $TREE_INC;\n\n\1location ^~ /torrents/|" "$f"
+    changed+=("$f")
+    echo "    $f: tree view added"
+done
+if ! nginx -t; then
+    echo "!!  nginx rejected the config; restoring"
+    for f in "${changed[@]}"; do cp -p "$f.bak-$stamp" "$f"; done
+    exit 1
+fi
+systemctl reload nginx
+
+echo "==> Homepage"
+if [ -f /etc/nginx/gitreflector-common.inc ]; then page=web/index-multi.html; else page=web/index.html; fi
+cp -p /srv/www/home/index.html "/srv/www/home/index.html.bak-$stamp" 2>/dev/null || true
+install -m 644 "$page" /srv/www/home/index.html
+echo "    $page -> /srv/www/home/index.html"
+
+echo "==> Service"
+cp -p "$UNIT" "$UNIT.bak-$stamp"
+if ! grep -q 'gitreflector-tree' "$UNIT"; then
+    sed -i 's|^ExecStart=-/usr/local/bin/gitreflector-sync$|&\nExecStart=-/usr/local/bin/gitreflector-tree|' "$UNIT"
+    grep -q 'gitreflector-tree' "$UNIT" || { echo "ERROR: could not add the tree build to $UNIT"; exit 1; }
+    echo "    tree build added after the sync"
+fi
+# The service may only write where ReadWritePaths says; add TREE_ROOT unless it's inside one
+rw=$(sed -n 's/^ReadWritePaths=//p' "$UNIT")
+covered=0
+for p in $rw; do [[ "$TREE_ROOT" == "$p" || "$TREE_ROOT" == "$p"/* ]] && covered=1; done
+if [ "$covered" = 0 ]; then
+    sed -i "s|^ReadWritePaths=.*|& $TREE_ROOT|" "$UNIT"
+    echo "    $TREE_ROOT added to ReadWritePaths"
+fi
+systemctl daemon-reload
+
+echo "==> First build (later builds run after every sync and only redo what changed)"
+if sudo -u gitreflector /usr/local/bin/gitreflector-tree; then
+    echo
+    echo "Done: open /tree/ on your site. The homepage has a Tree view card."
+else
+    echo
+    echo "The tree view build failed (see above). It will be retried after the next sync;"
+    echo "run it by hand with: sudo -u gitreflector /usr/local/bin/gitreflector-tree"
+fi
+cat <<EOF
+Optional: sort projects into categories in /etc/gitreflector/categories.txt and add
+dates to /etc/gitreflector/milestones.txt; both are picked up at the next build.
+EOF

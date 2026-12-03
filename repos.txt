@@ -1,0 +1,4 @@
+# One upstream URL per line. Blank lines and # comments are ignored.
+# Mirrors are stored as <owner>/<repo>.git, so same-named repos don't collide.
+https://github.com/octocat/Hello-World
+https://github.com/git/git

@@ -1,0 +1,257 @@
+#!/usr/bin/env bash
+# Build an hourly snapshot torrent of all mirrors.
+#
+# Each repo is published as a ready-to-clone bare repo folder whose object
+# files are hard links to the mirror's, so a snapshot costs almost no disk.
+# Everything goes in one multi-file torrent, so people can download it all or
+# pick individual repos.
+#
+# Cheap by design:
+#   - if no refs changed since the last build, nothing happens
+#   - object files are hard-linked from the mirrors, never copied
+#   - old snapshots are pruned (KEEP_SNAPSHOTS)
+set -euo pipefail
+
+CONFIG=${GITREFLECTOR_CONFIG:-/etc/gitreflector/config.env}
+# shellcheck source=/dev/null
+. "$CONFIG"
+
+log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*"; }
+umask 002
+mkdir -p "$SNAPSHOT_ROOT" "$TORRENT_ROOT" "$STATE_DIR/hashes"
+
+refs_hash() { git -C "$1" for-each-ref --format='%(objectname) %(refname)' | sha256sum | cut -c1-64; }
+
+# --- 1. Fingerprint current state --------------------------------------------
+# Visible *.git folders only (hidden .partial/.broken ones are skipped), and
+# only valid repos: one damaged repo must not stop the whole build.
+repos=()
+while IFS= read -r r; do
+    if git --git-dir="$r" rev-parse --git-dir >/dev/null 2>&1; then
+        repos+=("$r")
+    else
+        log "skip invalid repo ${r#"$MIRROR_ROOT"/}"
+    fi
+done < <(find "$MIRROR_ROOT" -mindepth 1 -name '.*' -prune -o -type d -name '*.git' -print -prune | LC_ALL=C sort)
+if [ "${#repos[@]}" -eq 0 ]; then log "no mirrors found in $MIRROR_ROOT"; exit 0; fi
+
+declare -A rhash
+state=""
+for r in "${repos[@]}"; do
+    rel=${r#"$MIRROR_ROOT"/}; rel=${rel%.git}
+    rhash[$rel]=$(refs_hash "$r")
+    state+="$rel ${rhash[$rel]}"$'\n'
+done
+fingerprint=$(printf '%s' "$state" | sha256sum | cut -c1-64)
+
+prev=$(cat "$STATE_DIR/last-snapshot" 2>/dev/null || true)
+if [ -n "$prev" ] && [ -d "$SNAPSHOT_ROOT/$prev" ] && \
+   [ "$fingerprint" = "$(cat "$STATE_DIR/last-fingerprint" 2>/dev/null || true)" ]; then
+    log "no changes since $prev — skipping torrent build"
+    exit 0
+fi
+
+# --- 2. Build snapshot directory ---------------------------------------------
+stamp=$(date -u +%Y%m%d-%H%M%S)
+while [ -e "$SNAPSHOT_ROOT/git-mirrors-$stamp" ] || [ -e "$TORRENT_ROOT/git-mirrors-$stamp.torrent" ]; do
+    sleep 1; stamp=$(date -u +%Y%m%d-%H%M%S)   # never reuse a snapshot name
+done
+name="git-mirrors-$stamp"
+tmp="$SNAPSHOT_ROOT/.$name.tmp"
+# Only one build runs at a time, so any other .tmp folder is left over from an
+# interrupted run (reboot, stop, crash): remove it.
+find "$SNAPSHOT_ROOT" -mindepth 1 -maxdepth 1 -type d -name '.git-mirrors-*.tmp' -exec rm -rf {} +
+# Every torrent's content folder has the same name, so a client that saves each
+# new hourly torrent to the same place reuses the files it already has and only
+# downloads what changed. The snapshot keeps it one level down: <snapshot>/<name>/
+content_name=${TORRENT_NAME:-git-mirrors}
+content="$tmp/$content_name"
+mkdir -p "$content"
+# Clean up on any exit, including being stopped (systemctl stop, shutdown)
+trap 'rm -rf "$tmp"' EXIT
+trap 'log "stopped, cleaning up"; exit 143' TERM INT HUP
+
+# Each snapshot repo is a small bare repo whose object files are HARD LINKS to
+# the mirror's. Git never modifies pack or loose-object files once written (it
+# only adds new ones or deletes old ones), so a snapshot stays frozen while
+# costing almost no extra disk. The small metadata files (HEAD, refs, config)
+# are real copies, because git rewrites those.
+# Hard links only work within one mount. Comparing device numbers isn't enough
+# (systemd's ReadWritePaths= gives each listed folder its own bind mount), so
+# just try, and fall back to copying with a warning if the kernel refuses.
+same_fs=1
+link_tree() {   # link_tree <src dir> <dst dir>: hard-link (or copy) all files, skipping temp files
+    local src=$1 dst=$2 f
+    [ -d "$src" ] || return 0
+    mkdir -p "$dst"
+    while IFS= read -r -d '' f; do
+        mkdir -p "$dst/$(dirname "$f")"
+        if [ "$same_fs" = 1 ] && ln "$src/$f" "$dst/$f" 2>/dev/null; then continue; fi
+        if [ "$same_fs" = 1 ]; then
+            same_fs=0
+            log "WARN cannot hard-link $MIRROR_ROOT -> $SNAPSHOT_ROOT (different filesystems or mounts):" \
+                "copying instead, which uses full disk space. If running under systemd, set" \
+                "ReadWritePaths= to one folder containing both (e.g. /srv)."
+        fi
+        cp -p "$src/$f" "$dst/$f"
+    done < <(cd "$src" && find . -type f ! -name 'tmp_*' ! -name '*.lock' ! -name '.tmp-*' -printf '%P\0')
+}
+snapshot_repo() {   # snapshot_repo <mirror repo> <snapshot repo> <upstream url>
+    local src=$1 dst=$2 upstream=$3 d
+    mkdir -p "$dst/refs/heads" "$dst/refs/tags" "$dst/objects/info"
+    link_tree "$src/objects/pack" "$dst/objects/pack"
+    for d in "$src"/objects/[0-9a-f][0-9a-f]; do
+        [ -d "$d" ] && link_tree "$d" "$dst/objects/${d##*/}"
+    done
+    # Frozen copy of the refs as they are right now
+    git --git-dir="$src" for-each-ref --format='%(objectname) %(refname)' > "$dst/packed-refs"
+    cat "$src/HEAD" > "$dst/HEAD"
+    # Torrents can't carry empty folders, but git needs refs/ to exist. Also
+    # store the default branch as a loose ref so refs/heads/ always has a file.
+    local ref sha
+    ref=$(sed -n 's/^ref: //p' "$dst/HEAD")
+    if [ -z "$ref" ] || ! sha=$(git --git-dir="$src" rev-parse -q --verify "$ref^{commit}" 2>/dev/null); then
+        read -r sha ref < "$dst/packed-refs"
+    fi
+    mkdir -p "$dst/$(dirname "$ref")"
+    printf '%s\n' "$sha" > "$dst/$ref"
+    [ -f "$src/description" ] && cat "$src/description" > "$dst/description"
+    printf '[core]\n\trepositoryformatversion = 0\n\tbare = true\n[remote "origin"]\n\turl = %s\n' "$upstream" > "$dst/config"
+    # Lets people clone straight from the web seed URL over plain HTTP too
+    git --git-dir="$dst" update-server-info
+}
+
+printf 'repo\trefs_sha256\tupstream\n' > "$content/MANIFEST.tsv"
+count=0
+for r in "${repos[@]}"; do
+    rel=${r#"$MIRROR_ROOT"/}; rel=${rel%.git}
+    if [ -z "$(git --git-dir="$r" for-each-ref --count=1)" ]; then
+        log "skip empty repo $rel"; continue
+    fi
+    upstream=$(git --git-dir="$r" config --get remote.origin.url || true)
+    snapshot_repo "$r" "$content/$rel.git" "$upstream"
+    printf '%s\t%s\t%s\n' "$rel" "${rhash[$rel]}" "$upstream" >> "$content/MANIFEST.tsv"
+    count=$((count+1))
+done
+
+cat > "$content/README.txt" <<EOF
+Git mirror snapshot $stamp (UTC)
+Source: $SCHEME://$DOMAIN/
+
+Each <owner>/<repo>.git folder is a complete bare repository (all branches
+and tags) as it was at the time above. Use one with:
+    git clone <owner>/<repo>.git <dir>
+MANIFEST.tsv lists every repo with its original upstream URL.
+EOF
+
+mv "$tmp" "$SNAPSHOT_ROOT/$name"
+trap - EXIT
+# The snapshot is usable (and HTTP-cloneable) right away; don't make it wait for
+# the torrent below, which has to checksum every file and can take a while.
+ln -sfn "$name/$content_name" "$SNAPSHOT_ROOT/latest"
+log "snapshot $name: $count repos ($([ "$same_fs" = 1 ] && echo hard-linked || echo COPIED), $(du -sh --apparent-size "$SNAPSHOT_ROOT/$name" | cut -f1))"
+
+# --- 3. Create torrent ---------------------------------------------------------
+torrent="$TORRENT_ROOT/$name.torrent"
+args=(-n "$content_name" -o "$torrent" -c "Git mirrors snapshot $stamp UTC")
+for t in $TRACKERS; do args+=(-a "$t"); done
+# Web seed points at this torrent's own snapshot: clients append <name>/<file>
+[ "${WEBSEED:-0}" = 1 ] && args+=(-w "$SCHEME://$DOMAIN/snapshots/$name/")
+log "creating torrent (checksums every file; can take a while for large mirrors)"
+mktorrent "${args[@]}" "$SNAPSHOT_ROOT/$name/$content_name" >/dev/null
+
+ln -sfn "$name.torrent" "$TORRENT_ROOT/latest.torrent"
+# Magnet link. Besides the trackers it carries the web seed (ws=) and a direct
+# link to the .torrent file (xs=), so clients that support xs= can start even
+# when no peer is around to hand out the torrent's metadata.
+torrent_url="$SCHEME://$DOMAIN/torrents/$name.torrent"
+webseed_url=""; [ "${WEBSEED:-0}" = 1 ] && webseed_url="$SCHEME://$DOMAIN/snapshots/$name/"
+# shellcheck disable=SC2086  # TRACKERS is a space-separated list on purpose
+if python3 - "$torrent" "$name" "$torrent_url" "$webseed_url" $TRACKERS > "$TORRENT_ROOT/latest.magnet.tmp" <<'MAGNET'
+import hashlib, sys
+from urllib.parse import quote
+path, name, xs, ws, *trackers = sys.argv[1:]
+data = open(path, "rb").read()
+
+def end_of(i):
+    """Index just past the bencoded value starting at data[i]."""
+    c = data[i:i+1]
+    if c == b"i":
+        return data.index(b"e", i) + 1
+    if c in (b"l", b"d"):
+        i += 1
+        while data[i:i+1] != b"e":
+            i = end_of(i)
+        return i + 1
+    colon = data.index(b":", i)
+    return colon + 1 + int(data[i:colon])
+
+# Find the "info" dictionary in the top-level dict and hash its exact bytes
+i = 1
+while data[i:i+1] != b"e":
+    key_end = end_of(i)
+    key = data[data.index(b":", i) + 1:key_end]
+    val_end = end_of(key_end)
+    if key == b"info":
+        infohash = hashlib.sha1(data[key_end:val_end]).hexdigest()
+        break
+    i = val_end
+else:
+    sys.exit("no info dictionary")
+
+parts = ["xt=urn:btih:" + infohash, "dn=" + quote(name)]
+parts += ["tr=" + quote(t, safe="") for t in trackers]
+if ws:
+    parts.append("ws=" + quote(ws, safe=""))
+parts.append("xs=" + quote(xs, safe=""))
+print("magnet:?" + "&".join(parts))
+MAGNET
+then
+    mv "$TORRENT_ROOT/latest.magnet.tmp" "$TORRENT_ROOT/latest.magnet"
+else
+    rm -f "$TORRENT_ROOT/latest.magnet.tmp"
+    log "WARN could not create magnet link"
+fi
+
+# --- 4. Seed -------------------------------------------------------------------
+if [ "${SEED_WITH_TRANSMISSION:-0}" = 1 ] && command -v transmission-remote >/dev/null; then
+    hash=$(transmission-show "$torrent" | awk '/Hash/ {print $NF; exit}')
+    if transmission-remote "$TRANSMISSION_RPC" -a "$torrent" -w "$SNAPSHOT_ROOT/$name" >/dev/null; then
+        echo "$hash" > "$STATE_DIR/hashes/$name"
+        log "seeding $name ($hash)"
+    else
+        log "WARN could not add torrent to transmission"
+    fi
+fi
+
+printf '%s\n' "$fingerprint" > "$STATE_DIR/last-fingerprint"
+printf '%s\n' "$name" > "$STATE_DIR/last-snapshot"
+
+# --- 5. Prune old snapshots ----------------------------------------------------
+mapfile -t all < <(find "$SNAPSHOT_ROOT" -mindepth 1 -maxdepth 1 -type d -name 'git-mirrors-*' -printf '%f\n' | LC_ALL=C sort)
+drop=$(( ${#all[@]} - ${KEEP_SNAPSHOTS:-3} ))
+for ((i=0; i<drop; i++)); do
+    old_name=${all[$i]}
+    if [ -f "$STATE_DIR/hashes/$old_name" ] && command -v transmission-remote >/dev/null; then
+        transmission-remote "$TRANSMISSION_RPC" -t "$(cat "$STATE_DIR/hashes/$old_name")" -r >/dev/null 2>&1 || true
+    fi
+    rm -rf "${SNAPSHOT_ROOT:?}/$old_name" "$TORRENT_ROOT/$old_name.torrent" "$STATE_DIR/hashes/$old_name"
+    log "pruned $old_name"
+done
+
+# --- 6. RSS feed (torrent clients can auto-download new snapshots) -------------
+{
+    printf '<?xml version="1.0" encoding="UTF-8"?>\n<rss version="2.0"><channel>\n'
+    printf '<title>Git mirror snapshots — %s</title>\n<link>%s://%s/torrents/</link>\n' "$DOMAIN" "$SCHEME" "$DOMAIN"
+    printf '<description>Hourly torrent snapshots of mirrored Git repositories</description>\n'
+    for t in $(find "$TORRENT_ROOT" -maxdepth 1 -type f -name 'git-mirrors-*.torrent' -printf '%f\n' | LC_ALL=C sort -r); do
+        url="$SCHEME://$DOMAIN/torrents/$t"
+        size=$(stat -c %s "$TORRENT_ROOT/$t")
+        date=$(date -u -R -r "$TORRENT_ROOT/$t")
+        printf '<item><title>%s</title><link>%s</link><guid>%s</guid><pubDate>%s</pubDate>' "${t%.torrent}" "$url" "$url" "$date"
+        printf '<enclosure url="%s" length="%s" type="application/x-bittorrent"/></item>\n' "$url" "$size"
+    done
+    printf '</channel></rss>\n'
+} > "$TORRENT_ROOT/feed.xml.tmp" && mv "$TORRENT_ROOT/feed.xml.tmp" "$TORRENT_ROOT/feed.xml"
+
+log "published $torrent"
