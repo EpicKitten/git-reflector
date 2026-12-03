@@ -1,5 +1,5 @@
 [Unit]
-Description=Hourly Git mirror sync + torrent snapshot
+Description=Hourly Git mirror sync (torrent snapshot every TORRENT_EVERY_HOURS)
 
 [Timer]
 OnCalendar=hourly

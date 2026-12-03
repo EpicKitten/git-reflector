@@ -5,7 +5,7 @@ A minimal, read-only mirror of public GitHub repositories:
 - **Hourly sync** of every repo in `repos.txt` (branches and tags only, no pull-request refs)
 - **cgit** web viewer and read-only **`git clone`** over HTTPS, served by **nginx**
 - **Homepage** with live stats, plus **RSS feeds** for repository updates and torrent snapshots
-- **Hourly torrent snapshot** of all repos, served by an HTTP **web seed**, that clients can **update in place**
+- **Torrent snapshot** of all repos **every 12 hours**, served by an HTTP **web seed**, that clients can **update in place**
 - Repos deleted or taken down on GitHub are detected, kept if a copy exists, and rechecked daily
 - Branches **force-pushed over or deleted** upstream keep their old version (`refs/archive/`)
 - **Tree view** at `/tree/`: every project's history side by side as a list, a zoomable
@@ -21,7 +21,7 @@ setup-fedora.sh        installer for Fedora (also RHEL/Alma/Rocky 9+ with EPEL)
 config.env             settings, installed to /etc/gitreflector/config.env
 repos.txt              example repo list, installed to /etc/gitreflector/repos.txt
 bin/gitreflector-sync     hourly: fetch every repo, record events, write stats + updates feed
-bin/gitreflector-torrent  hourly: hard-linked snapshot, torrent, magnet link, torrent RSS feed
+bin/gitreflector-torrent  every 12h: hard-linked snapshot, torrent, magnet link, torrent RSS feed
 bin/gitreflector-tree     hourly: the tree view's pages and data, from the mirrors
 tree/                  tree view pages and scripts, installed to /usr/local/share/gitreflector/tree
 categories.txt         example tree view categories, installed to /etc/gitreflector/
@@ -36,6 +36,7 @@ web/index-multi.html   homepage for several domains (edit the site list near the
 tools/split-domains.sh homepage on <domain>, cgit on git.<domain>, for one or more domains
 tools/install-homepage.sh  add the homepage to an existing single-site install
 tools/install-tree.sh  add the tree view to an existing install
+tools/migrate-from-gitmirror.sh  move a server installed as gitmirror to the new names
 tools/import-mirrors.sh   import bare mirrors made elsewhere into the mirror tree
 tools/selinux-fix.sh   Fedora: show (and optionally allow) SELinux denials
 ```
@@ -51,6 +52,19 @@ sudo systemctl start gitreflector.service && journalctl -fu gitreflector
 
 Run the scripts from the repo folder. The repo list on the server is
 `/etc/gitreflector/repos.txt`; re-running setup never overwrites it.
+
+### Updating a server
+
+```sh
+cd gitreflector && git pull
+sudo tools/install-tree.sh
+```
+
+A server set up before the rename (`/etc/gitmirror`, `gitmirror.service`) needs
+`sudo tools/migrate-from-gitmirror.sh` once instead. It renames the user, folders,
+nginx files and service in place, so certbot's TLS lines and your edits stay, keeps
+copies of everything it replaces in `/root/gitmirror-migration-<time>/`, then runs
+`install-tree.sh`. If nginx rejects the renamed config, it puts the old files back.
 
 ### Several domains
 
@@ -92,7 +106,10 @@ When upstream force-pushes over a branch, deletes it or moves a tag, the old tip
 kept as `refs/archive/<UTC time>/heads/<branch>` (or `tags/...`) before anything is
 repacked, so that work stays in the mirror, the snapshots and the tree view.
 
-**Snapshots** (`bin/gitreflector-torrent`) are folders of bare repos whose object files
+**Snapshots** (`bin/gitreflector-torrent`) run after the sync but are built once every
+`TORRENT_EVERY_HOURS` (12: after 00:00 and 12:00 UTC), and only if something changed;
+`sudo -u gitreflector FORCE_TORRENT=1 gitreflector-torrent` builds one now.
+They are folders of bare repos whose object files
 are **hard links** to the mirrors, so a snapshot costs a few MB, not a second copy.
 Mirrors and snapshots must be on the same filesystem and mount; the service grants
 write access to `/srv` as a whole for that reason.
@@ -161,6 +178,7 @@ large histories. If the other tool already counted them in the same format (a
 |---|---|---|
 | `DOMAIN`, `SCHEME` | | public address, used in clone URLs, web seeds, feeds |
 | `KEEP_SNAPSHOTS` | `1` | snapshots to keep |
+| `TORRENT_EVERY_HOURS` | `12` | hours between torrent snapshots, from midnight UTC |
 | `WEBSEED` | `1` | add the HTTP web seed to torrents |
 | `SEED_WITH_TRANSMISSION` | `0` | also seed with transmission-daemon (port 51413) |
 | `TORRENT_NAME` | `git-mirrors` | folder name inside every torrent |

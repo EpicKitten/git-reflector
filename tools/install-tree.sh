@@ -3,7 +3,7 @@
 # setup (which would rewrite the nginx config and drop certbot's TLS lines).
 #   sudo tools/install-tree.sh
 # - installs gitreflector-tree and the updated gitreflector-sync (keeps rewritten work)
-# - adds TREE_ROOT and KEEP_REWRITTEN to /etc/gitreflector/config.env if missing
+# - adds TREE_ROOT, KEEP_REWRITTEN and TORRENT_EVERY_HOURS to config.env if missing
 # - adds the /tree/ locations to nginx next to /torrents/, in whichever layout is used
 # - adds the tree build to gitreflector.service, and the new homepage with its button
 # - builds the tree view once
@@ -28,6 +28,13 @@ fi
 if ! grep -q '^KEEP_REWRITTEN=' "$CONFIG"; then
     printf '\n# 1 = keep branches upstream force-pushed over or deleted, under refs/archive/<UTC time>/\nKEEP_REWRITTEN=1\n' >> "$CONFIG"
     echo "    added KEEP_REWRITTEN=1"
+fi
+if ! grep -q '^TORRENT_EVERY_HOURS=' "$CONFIG"; then
+    printf '
+# Hours between torrent snapshots (the sync still runs hourly), from midnight UTC
+TORRENT_EVERY_HOURS=12
+' >> "$CONFIG"
+    echo "    added TORRENT_EVERY_HOURS=12"
 fi
 # shellcheck source=/dev/null
 . "$CONFIG"
