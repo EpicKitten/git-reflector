@@ -270,6 +270,8 @@ a, .link { color: var(--accent); }
 #play { min-width: 92px; font-weight: 600; }
 .speed { display: flex; gap: 6px; align-items: center; margin-left: 12px; }
 #speed { width: 170px; padding: 0; }
+#hours { width: 140px; padding: 0; }
+#hours-value { min-width: 64px; color: var(--dim); font-variant-numeric: tabular-nums; }
 #pace { color: var(--dim); font-variant-numeric: tabular-nums; }
 #jump { max-width: 220px; }
 #zone-pick { width: 200px; }

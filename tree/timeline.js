@@ -183,9 +183,15 @@ function step(dir) {
   while (dir > 0 && j < V.length - 1 && V[j] <= pos) j++;
   seek(V[Math.max(0, Math.min(V.length - 1, j))]);
 }
+// The hours-per-second slider is the same speed on an absolute scale: log2 of hours of
+// history per second, from 1/64 (about a minute) to 8192 (almost a year). The speed slider
+// (×, relative to a pace that fits the whole history in a few minutes) covers less, so
+// it rests at its end when the hours slider goes past it.
+const H_MIN = -6, H_MAX = 13;
+const hourShift = () => Math.log2(3600 / baseRate);   // power = log2(hours/s) + hourShift()
 function setSpeed(power) {
-  power = Math.max(-5, Math.min(5, power));
-  $("speed").value = power;
+  power = Math.max(Math.min(-5, H_MIN + hourShift()), Math.min(Math.max(5, H_MAX + hourShift()), power));
+  $("speed").value = Math.max(-5, Math.min(5, power));
   speed = 2 ** power;
   showPace();
   // Faster playback zooms out too, which can put more projects on screen at once.
@@ -194,8 +200,16 @@ function setSpeed(power) {
 }
 function showPace() {
   const x = speed >= 10 ? Math.round(speed) : Number(speed.toPrecision(2)), s = baseRate * speed;
-  const span = s >= 5400 ? `${(s / 3600).toFixed(1)} hours` : s >= 90 ? `${Math.round(s / 60)} min` : `${Math.max(1, Math.round(s))} s`;
-  $("pace").textContent = `${x}× · about ${span} of history per second`;
+  $("pace").textContent = `${x}× · about ${historySpan(s, true)} of history per second`;
+  $("hours").value = Math.log2(s / 3600);
+  $("hours-value").textContent = historySpan(s);
+}
+// Seconds of history as "56 s", "12 min", "1.5 h" or "2.7 days" ("hours" in full if asked)
+function historySpan(s, long) {
+  const h = Number((s / 3600).toPrecision(6));   // 2 ** x can land a hair under a whole hour
+  if (h >= 48) return `${Number((h / 24).toPrecision(2)).toLocaleString()} days`;
+  if (h >= 1) return `${Number(h.toPrecision(2))} ${long ? (h === 1 ? "hour" : "hours") : "h"}`;
+  return s >= 59.5 ? `${Math.round(s / 60)} min` : `${Math.max(1, Math.round(s))} s`;
 }
 // Events that land close together stack up in the middle, newest at the bottom; each one
 // leaves on its own after a few seconds, and only the latest few are kept.
@@ -696,6 +710,7 @@ $("prev").addEventListener("click", () => step(-1));
 $("next").addEventListener("click", () => step(1));
 $("scrub").addEventListener("input", (e) => seek(Number(e.target.value)));
 $("speed").addEventListener("input", (e) => setSpeed(Number(e.target.value)));
+$("hours").addEventListener("input", (e) => setSpeed(Number(e.target.value) + hourShift()));
 $("slower").addEventListener("click", () => setSpeed(Math.log2(speed) - 0.5));
 $("faster").addEventListener("click", () => setSpeed(Math.log2(speed) + 0.5));
 $("speed-reset").addEventListener("click", () => setSpeed(0));
