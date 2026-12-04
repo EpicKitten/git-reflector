@@ -1,5 +1,6 @@
 # /etc/nginx/gitreflector-tree.inc
-# The tree view (/tree/), built hourly by gitreflector-tree, and the warrant canary.
+# The tree view (/tree/), built hourly by gitreflector-tree, the GitHub archive
+# (/archive/, saved by gitreflector-github) and the warrant canary.
 # Included in each gitreflector server block, next to the /torrents/ location.
 
 location = /tree { return 301 /tree/; }
@@ -32,6 +33,29 @@ location ~ ^/tree/([a-z]+\.(?:js|css))$ {
     gzip_types application/javascript text/css;
     add_header Content-Security-Policy "default-src 'none'" always;
     add_header X-Content-Type-Options nosniff always;
+}
+
+# GitHub archive: the archive page, its JSON files and a plain listing of every folder
+location = /archive { return 301 /archive/; }
+location /archive/ {
+    alias @ARCHIVE_ROOT@/;
+    index index.html;
+    autoindex on;
+    charset utf-8;
+    types { text/html html; application/javascript js; application/json json; }
+    default_type application/octet-stream;
+    gzip on;
+    gzip_types application/json;
+    add_header Cache-Control "no-cache" always;
+    add_header Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" always;
+    add_header X-Content-Type-Options nosniff always;
+    add_header Referrer-Policy no-referrer always;
+}
+# Release files are whatever upstream uploaded: always downloads, never pages
+location ~ ^/archive/([^/]+/[^/]+/releases/.*)$ {
+    alias @ARCHIVE_ROOT@/$1;
+    autoindex on;
+    include /etc/nginx/gitreflector-download.inc;
 }
 
 # Warrant canary: signed on the operator's own computer with tools/sign-canary.sh and

@@ -1,0 +1,537 @@
+#!/usr/bin/env python3
+"""Saves what git does not carry, from the GitHub API: release files, issues and
+pull request discussions, repo details and forks. Runs after each sync for at most
+GITHUB_MAX_MINUTES and carries on where it stopped next time, so a first pass over
+hundreds of repos is spread over several runs instead of holding up the hourly job.
+
+  gitreflector-github                # run by gitreflector.service after the sync
+  gitreflector-github owner/repo ... # just these repos, now, whatever their schedule
+
+Writes to ARCHIVE_ROOT (default /srv/archive), served at /archive/:
+  index.json                    every repo with its counts, read by the archive page
+  <owner>/<repo>/repo.json      description, topics, homepage, stars, license, dates
+  <owner>/<repo>/releases.json  every release with its notes and files
+  <owner>/<repo>/releases/<tag>/<file>   the release files themselves
+  <owner>/<repo>/issues.json    issues and pull requests, with their comments
+  <owner>/<repo>/forks.json     forks, most recently pushed first
+  <owner>/<repo>/rescue.json    once a repo is gone from GitHub: which forks still
+                                have it, and how many commits they have that the last
+                                backup lacks (their branches are fetched into the
+                                mirror under refs/forks/<fork owner>/)
+
+Nothing is ever deleted: releases, issues and comments removed upstream stay here,
+marked with when they were found missing. Files are only replaced whole (written
+to a new file, then renamed): torrent snapshots hard-link them and must not change.
+
+A token (GITHUB_TOKEN_FILE, read-only access to public repos is enough) raises
+GitHub's limit from 60 to 5000 requests an hour. Answers that did not change since
+the last check (ETag) do not count against it, so after the first pass a daily
+check of every repo costs little.
+"""
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+from datetime import datetime, timezone
+from pathlib import Path
+
+ENV = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"}
+SAFE = re.compile(r"[^A-Za-z0-9._+@=-]")
+REPO_FIELDS = ("full_name", "description", "homepage", "topics", "stargazers_count", "forks_count",
+               "watchers_count", "open_issues_count", "created_at", "updated_at", "pushed_at", "archived",
+               "fork", "default_branch", "has_wiki", "html_url", "language", "size")
+
+
+class RateLimited(Exception):
+    pass
+
+
+class OutOfTime(Exception):
+    pass
+
+
+def log(msg):
+    print(f"{datetime.now(timezone.utc):%Y-%m-%dT%H:%M:%SZ} github: {msg}", flush=True)
+
+
+def now_iso():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def config():
+    """Settings from config.env, read the way the shell scripts read it."""
+    path = os.environ.get("GITREFLECTOR_CONFIG", "/etc/gitreflector/config.env")
+    names = ["MIRROR_ROOT", "STATE_DIR", "REPO_LIST", "ARCHIVE_ROOT", "GITHUB_TOKEN_FILE", "GITHUB_API", "GITHUB_WEB",
+             "GITHUB_EVERY_HOURS", "GITHUB_MAX_MINUTES", "SAVE_RELEASES", "SAVE_ISSUES", "SAVE_FORKS",
+             "RELEASE_MAX_MB", "MIN_FREE_MB", "FORK_RESCUE", "FETCH_TIMEOUT"]
+    script = 'set -a; . "$1" >/dev/null; shift; for n; do printf "%s=%s\\0" "$n" "${!n}"; done'
+    bash = shutil.which("bash") or "bash"
+    out = subprocess.run([bash, "-c", script, "config", path, *names], capture_output=True, check=True).stdout
+    c = dict(kv.split("=", 1) for kv in out.decode("utf-8", "replace").split("\0") if "=" in kv)
+    state = Path(c.get("STATE_DIR") or "/var/lib/gitreflector")
+
+    def num(name, default):
+        try:
+            return max(0, int(c.get(name) or default))
+        except ValueError:
+            return default
+
+    token = ""
+    tf = c.get("GITHUB_TOKEN_FILE") or "/etc/gitreflector/github-token"
+    try:
+        token = Path(tf).read_text().strip()
+    except OSError:
+        pass
+    return {
+        "mirrors": Path(c.get("MIRROR_ROOT") or "/srv/git/mirrors"),
+        "repos": Path(c.get("REPO_LIST") or "/etc/gitreflector/repos.txt"),
+        "out": Path(c.get("ARCHIVE_ROOT") or "/srv/archive"),
+        "state": state / "github" / "state.json",
+        "events": state / "events.tsv",
+        "gone": state / "gone",
+        "api": (c.get("GITHUB_API") or "https://api.github.com").rstrip("/"),
+        "web": (c.get("GITHUB_WEB") or "https://github.com").rstrip("/"),
+        "token": token,
+        "every": num("GITHUB_EVERY_HOURS", 24) * 3600,
+        "minutes": num("GITHUB_MAX_MINUTES", 20),
+        "releases": c.get("SAVE_RELEASES", "1") != "0",
+        "issues": c.get("SAVE_ISSUES", "1") != "0",
+        "forks": c.get("SAVE_FORKS", "1") != "0",
+        "max_bytes": num("RELEASE_MAX_MB", 2048) * 1024 * 1024,
+        "min_free": num("MIN_FREE_MB", 2048) * 1024 * 1024,
+        "rescue": num("FORK_RESCUE", 5),
+        "fetch_timeout": num("FETCH_TIMEOUT", 1800),
+    }
+
+
+def read_json(path, default):
+    try:
+        return json.loads(Path(path).read_text("utf-8"))
+    except (OSError, ValueError):
+        return default
+
+
+def write_json(path, data):
+    """New file, then rename: a snapshot's hard link keeps the old version untouched."""
+    path = Path(path)
+    body = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    try:
+        if path.read_bytes() == body:
+            return  # unchanged: keep the file (and the torrent's fingerprint) as it is
+    except OSError:
+        pass
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.part")
+    tmp.write_bytes(body)
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, path)
+
+
+def safe_name(text):
+    name = SAFE.sub("_", text).strip("._") or "_"
+    return name[:150]
+
+
+def listed_repos(path):
+    """owner/repo for every github.com URL in repos.txt, in file order."""
+    out = []
+    for line in path.read_text("utf-8", "replace").splitlines():
+        url = re.sub(r"\s", "", line.split("#", 1)[0])
+        m = re.match(r"^https?://(?:www\.)?github\.com/([A-Za-z0-9-]+)/([A-Za-z0-9._-]+?)(?:\.git)?/?$", url)
+        if m and m.group(0) and f"{m.group(1)}/{m.group(2)}" not in out:
+            out.append(f"{m.group(1)}/{m.group(2)}")
+    return out
+
+
+class Api:
+    def __init__(self, cfg, deadline):
+        self.base, self.token, self.deadline = cfg["api"], cfg["token"], deadline
+        self.remaining, self.reset, self.calls = None, 0, 0
+
+    def check_time(self):
+        if time.time() > self.deadline:
+            raise OutOfTime()
+
+    def get(self, url, etag=None):
+        """(status, parsed JSON or None, ETag, next page URL)."""
+        self.check_time()
+        if self.remaining is not None and self.remaining <= 3 and time.time() < self.reset:
+            raise RateLimited()
+        url = url if url.startswith("http") else self.base + url
+        req = urllib.request.Request(url, headers={
+            "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28",
+            "User-Agent": "gitreflector"})
+        if self.token:
+            req.add_header("Authorization", f"Bearer {self.token}")
+        if etag:
+            req.add_header("If-None-Match", etag)
+        self.calls += 1
+        try:
+            with urllib.request.urlopen(req, timeout=60) as r:
+                self.note(r.headers)
+                body = r.read()
+                return r.status, json.loads(body or b"null"), r.headers.get("ETag"), self.next_link(r.headers)
+        except urllib.error.HTTPError as e:
+            self.note(e.headers)
+            if e.code == 304:
+                return 304, None, etag, None
+            if e.code in (403, 429) and (e.headers.get("X-RateLimit-Remaining") == "0" or e.headers.get("Retry-After")):
+                raise RateLimited()
+            if e.code in (404, 410, 451):
+                return e.code, None, None, None
+            raise RuntimeError(f"GET {url}: HTTP {e.code}")
+        except (urllib.error.URLError, TimeoutError, ValueError) as e:
+            raise RuntimeError(f"GET {url}: {e}")
+
+    def note(self, headers):
+        if headers and headers.get("X-RateLimit-Remaining") is not None:
+            self.remaining = int(headers["X-RateLimit-Remaining"])
+            self.reset = int(headers.get("X-RateLimit-Reset") or 0)
+
+    @staticmethod
+    def next_link(headers):
+        m = re.search(r'<([^>]+)>;\s*rel="next"', headers.get("Link") or "")
+        return m.group(1) if m else None
+
+    def pages(self, url, etag=None):
+        """Every item of a paged list; (None, etag) when the first page is unchanged."""
+        items, first = [], True
+        while url:
+            status, data, tag, url = self.get(url, etag if first else None)
+            if first:
+                if status == 304:
+                    return None, etag
+                if status != 200:
+                    return [], None
+                etag, first = tag, False
+            items.extend(data or [])
+        return items, etag
+
+
+class Archiver:
+    def __init__(self, cfg, api):
+        self.cfg, self.api = cfg, api
+        self.state = read_json(cfg["state"], {})
+        self.saved_files = self.saved_bytes = 0
+
+    def save_state(self):
+        write_json(self.cfg["state"], self.state)
+
+    def event(self, kind, repo, title, detail):
+        clean = lambda s: re.sub(r"[\t\n\r]+", " ", s)
+        with open(self.cfg["events"], "a", encoding="utf-8") as f:
+            f.write(f"{now_iso()}\t{kind}\t{repo}\t{clean(title)}\t{clean(detail)}\n")
+
+    # --- one repo -------------------------------------------------------------
+
+    def repo(self, name):
+        st = self.state.setdefault(name, {})
+        etags = st.setdefault("etags", {})
+        first_pass = "checked" not in st
+        d = self.cfg["out"] / name
+        owner, repo = name.split("/")
+
+        status, info, tag, _ = self.api.get(f"/repos/{owner}/{repo}", etags.get("repo"))
+        if status in (404, 410, 451):
+            if not st.get("gone"):
+                log(f"{name}: gone from GitHub (HTTP {status}); keeping what was saved")
+            st["gone"] = True
+            self.rescue(name, d, st)
+            st["checked"] = int(time.time())
+            return
+        st.pop("gone", None)
+        if status == 200:
+            keep = {k: info.get(k) for k in REPO_FIELDS}
+            keep["license"] = (info.get("license") or {}).get("spdx_id")
+            keep["parent"] = (info.get("parent") or {}).get("full_name")
+            write_json(d / "repo.json", keep)
+            etags["repo"] = tag
+            st["summary"] = {**st.get("summary", {}), "description": keep["description"],
+                             "stars": keep["stargazers_count"], "pushed": keep["pushed_at"]}
+
+        if self.cfg["releases"]:
+            self.releases(name, d, st, first_pass)
+        if self.cfg["issues"]:
+            self.issues(name, d, st)
+        if self.cfg["forks"]:
+            self.forks(name, d, st)
+        st["checked"] = int(time.time())
+
+    def releases(self, name, d, st, first_pass):
+        owner, repo = name.split("/")
+        etags = st["etags"]
+        saved = {r["id"]: r for r in read_json(d / "releases.json", [])}
+        items, tag = self.api.pages(f"/repos/{owner}/{repo}/releases?per_page=100", etags.get("releases"))
+        if items is not None:
+            seen = set()
+            for r in items:
+                seen.add(r["id"])
+                old = saved.get(r["id"], {})
+                old_assets = {a["id"]: a for a in old.get("assets", [])}
+                assets = []
+                for a in r.get("assets") or []:
+                    prev = old_assets.pop(a["id"], {})
+                    assets.append({"id": a["id"], "name": a["name"], "size": a.get("size") or 0,
+                                   "content_type": a.get("content_type"), "digest": a.get("digest"),
+                                   "downloads": a.get("download_count"), "created_at": a.get("created_at"),
+                                   "url": a.get("browser_download_url"), "file": prev.get("file"),
+                                   "skipped": prev.get("skipped")})
+                for gone in old_assets.values():  # removed upstream: keep the record (and the file)
+                    assets.append({**gone, "removed_upstream": gone.get("removed_upstream") or now_iso()})
+                saved[r["id"]] = {
+                    "id": r["id"], "tag": r.get("tag_name") or "", "name": r.get("name") or "",
+                    "draft": r.get("draft"), "prerelease": r.get("prerelease"),
+                    "created_at": r.get("created_at"), "published_at": r.get("published_at"),
+                    "author": (r.get("author") or {}).get("login"), "body": r.get("body") or "",
+                    "html_url": r.get("html_url"), "assets": assets, "first_seen": old.get("first_seen") or now_iso()}
+                if not old and not first_pass:
+                    st.setdefault("announce", []).append(r["id"])
+            for rid, r in saved.items():
+                if rid not in seen and not r.get("removed_upstream"):
+                    r["removed_upstream"] = now_iso()
+            etags["releases"] = tag
+        # Files: newest release first, so a time-limited run saves what matters most.
+        order = sorted(saved.values(), key=lambda r: r.get("published_at") or r.get("created_at") or "", reverse=True)
+        try:
+            for r in order:
+                for a in r["assets"]:
+                    self.download(name, d, r, a)
+        finally:
+            write_json(d / "releases.json", order)
+            files = [a for r in order for a in r["assets"] if a.get("file")]
+            st["summary"] = {**st.get("summary", {}), "releases": len(order), "files": len(files),
+                             "bytes": sum(a["size"] for a in files)}
+            self.announce(name, st, order)
+
+    def download(self, name, d, release, a):
+        if a.get("file") and (d / a["file"]).is_file() or not a.get("url"):
+            return
+        if a["size"] > self.cfg["max_bytes"]:
+            if not a.get("skipped"):
+                log(f"{name}: skipping {a['name']} ({a['size'] >> 20} MB > RELEASE_MAX_MB)")
+            a["skipped"] = "larger than RELEASE_MAX_MB"
+            return
+        free = shutil.disk_usage(self.cfg["out"]).free
+        if free - a["size"] < self.cfg["min_free"]:
+            a["skipped"] = "not enough free disk space"
+            log(f"{name}: not saving {a['name']}: only {free >> 20} MB free (MIN_FREE_MB)")
+            return
+        self.api.check_time()
+        rel = Path("releases") / safe_name(release["tag"] or str(release["id"])) / safe_name(a["name"])
+        dest = d / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        tmp = dest.with_name(f".{dest.name}.part")
+        h, size = hashlib.sha256(), 0
+        # No token here: the file host is not GitHub's API, and public files need none.
+        req = urllib.request.Request(a["url"], headers={"User-Agent": "gitreflector"})
+        try:
+            with urllib.request.urlopen(req, timeout=120) as r, open(tmp, "wb") as f:
+                while chunk := r.read(1 << 20):
+                    f.write(chunk)
+                    h.update(chunk)
+                    size += len(chunk)
+        except (urllib.error.URLError, TimeoutError, OSError) as e:
+            tmp.unlink(missing_ok=True)
+            log(f"{name}: could not download {a['name']}: {e}")
+            return
+        want = (a.get("digest") or "").removeprefix("sha256:")
+        if (want and want != h.hexdigest()) or (a["size"] and size != a["size"]):
+            tmp.unlink(missing_ok=True)
+            log(f"{name}: {a['name']} arrived damaged (size or checksum differs); will retry")
+            return
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, dest)
+        a["file"], a["sha256"] = rel.as_posix(), h.hexdigest()
+        a.pop("skipped", None)
+        self.saved_files += 1
+        self.saved_bytes += size
+
+    def announce(self, name, st, releases):
+        """One feed entry per new release, once its files are saved (or given up on)."""
+        by_id = {r["id"]: r for r in releases}
+        left = []
+        for rid in st.pop("announce", []):
+            r = by_id.get(rid)
+            if not r:
+                continue
+            if any(not a.get("file") and not a.get("skipped") and a.get("url") for a in r["assets"]):
+                left.append(rid)
+                continue
+            files = [a for a in r["assets"] if a.get("file")]
+            size = sum(a["size"] for a in files)
+            label = r["name"] or r["tag"]
+            self.event("release", name, f"{name}: release {label} saved",
+                       f"{len(files)} file{'s' if len(files) != 1 else ''}, {size / 1e6:.1f} MB, tag {r['tag']}.")
+        if left:
+            st["announce"] = left
+
+    def issues(self, name, d, st):
+        owner, repo = name.split("/")
+        saved = {i["number"]: i for i in read_json(d / "issues.json", [])}
+        changed = False
+        try:
+            # Oldest change first, so a run that stops halfway still moves "since" forward.
+            for kind in ("issues", "comments"):
+                since = st.get(f"{kind}_since")
+                path = "issues" if kind == "issues" else "issues/comments"
+                url = f"/repos/{owner}/{repo}/{path}?per_page=100&sort=updated&direction=asc" + \
+                      ("&state=all" if kind == "issues" else "") + (f"&since={since}" if since else "")
+                while url:
+                    status, data, _, url = self.api.get(url)
+                    if status != 200:
+                        break
+                    for x in data or []:
+                        changed = True
+                        if kind == "issues":
+                            i = saved.setdefault(x["number"], {"comments": []})
+                            i.update({"number": x["number"], "title": x.get("title") or "", "state": x.get("state"),
+                                      "pull": "pull_request" in x, "user": (x.get("user") or {}).get("login"),
+                                      "labels": [l.get("name") for l in x.get("labels") or [] if isinstance(l, dict)],
+                                      "created_at": x.get("created_at"), "updated_at": x.get("updated_at"),
+                                      "closed_at": x.get("closed_at"), "body": x.get("body") or "",
+                                      "html_url": x.get("html_url")})
+                        else:
+                            num = int((x.get("issue_url") or "0").rsplit("/", 1)[-1] or 0)
+                            i = saved.setdefault(num, {"number": num, "title": "", "comments": []})
+                            comments = {c["id"]: c for c in i["comments"]}
+                            comments[x["id"]] = {"id": x["id"], "user": (x.get("user") or {}).get("login"),
+                                                 "created_at": x.get("created_at"), "updated_at": x.get("updated_at"),
+                                                 "body": x.get("body") or ""}
+                            i["comments"] = sorted(comments.values(), key=lambda c: c["created_at"] or "")
+                        st[f"{kind}_since"] = x.get("updated_at") or since
+        finally:
+            if changed or not (d / "issues.json").exists():
+                items = sorted(saved.values(), key=lambda i: -i["number"])
+                write_json(d / "issues.json", items)
+                st["summary"] = {**st.get("summary", {}), "issues": sum(not i.get("pull") for i in items),
+                                 "pulls": sum(bool(i.get("pull")) for i in items)}
+
+    def forks(self, name, d, st):
+        owner, repo = name.split("/")
+        items, tag = self.api.pages(f"/repos/{owner}/{repo}/forks?sort=newest&per_page=100", st["etags"].get("forks"))
+        if items is None:
+            return
+        forks = sorted(({"full_name": f["full_name"], "html_url": f.get("html_url"), "pushed_at": f.get("pushed_at"),
+                         "created_at": f.get("created_at"), "stars": f.get("stargazers_count"),
+                         "default_branch": f.get("default_branch")} for f in items),
+                       key=lambda f: f["pushed_at"] or "", reverse=True)
+        write_json(d / "forks.json", forks)
+        st["etags"]["forks"] = tag
+        st["summary"] = {**st.get("summary", {}), "forks": len(forks)}
+
+    # --- a repo that disappeared ----------------------------------------------
+
+    def rescue(self, name, d, st):
+        """Fetch the forks that were pushed to most recently into the mirror, under
+        refs/forks/<owner>/, and record what they have that the last backup lacks."""
+        if not self.cfg["rescue"]:
+            return
+        forks = read_json(d / "forks.json", [])
+        mirror = self.cfg["mirrors"] / f"{name}.git"
+        if not forks or not (mirror / "HEAD").is_file():
+            return
+        found, tried = [], 0
+        for f in forks:
+            if len(found) >= self.cfg["rescue"] or tried >= self.cfg["rescue"] * 3:
+                break
+            self.api.check_time()
+            tried += 1
+            fowner = f["full_name"].split("/")[0]
+            url = f"{self.cfg['web']}/{f['full_name']}.git"
+            git = ["git", "--git-dir", str(mirror)]
+            try:
+                p = subprocess.run([*git, "fetch", "--quiet", "--no-tags", "--prune", url,
+                                    f"+refs/heads/*:refs/forks/{fowner}/heads/*"],
+                                   env=ENV, capture_output=True, timeout=self.cfg["fetch_timeout"])
+            except subprocess.TimeoutExpired:
+                continue
+            if p.returncode:
+                continue  # that fork is gone too
+            ahead = subprocess.run([*git, "rev-list", "--count", f"--glob=refs/forks/{fowner}/heads/*",
+                                    "--not", "--branches", "--tags", "--glob=refs/archive/*"],
+                                   env=ENV, capture_output=True, text=True).stdout.strip()
+            branches = subprocess.run([*git, "for-each-ref", "--format=x", f"refs/forks/{fowner}/heads/"],
+                                      env=ENV, capture_output=True, text=True).stdout.count("x")
+            found.append({"fork": f["full_name"], "url": f"https://github.com/{f['full_name']}",
+                          "ahead": int(ahead or 0), "branches": branches, "pushed_at": f.get("pushed_at"),
+                          "refs": f"refs/forks/{fowner}/heads/"})
+        subprocess.run(["git", "--git-dir", str(mirror), "update-server-info"], env=ENV, capture_output=True)
+        found.sort(key=lambda x: (-x["ahead"], x["pushed_at"] or ""))
+        write_json(d / "rescue.json", {"checked": now_iso(), "forks": found})
+        best = next((x for x in found if x["ahead"] > 0), None)
+        st["summary"] = {**st.get("summary", {}), "rescue": len(found)}
+        if best and st.get("rescued") != [best["fork"], best["ahead"]]:
+            st["rescued"] = [best["fork"], best["ahead"]]
+            commits = f"{best['ahead']} commit{'s' if best['ahead'] != 1 else ''}"
+            log(f"{name}: fork {best['fork']} has {commits} the last backup lacks")
+            self.event("rescue", name, f"{name}: fork {best['fork']} has {best['ahead']} newer {commits.split(' ')[1]}",
+                       f"{name} is gone from GitHub. Its forks' branches were saved in the mirror under refs/forks/. "
+                       f"To keep following the most up-to-date one, add {best['url']} to repos.txt.")
+
+    # --- the list the archive page reads ----------------------------------------
+
+    def index(self, names):
+        out = []
+        for n in names:
+            st = self.state.get(n, {})
+            if "checked" not in st:
+                continue
+            out.append({"name": n, "gone": bool(st.get("gone")), "checked": st["checked"], **st.get("summary", {})})
+        write_json(self.cfg["out"] / "index.json", {"updated": now_iso(), "repos": out})
+
+
+def main():
+    if any(a in ("-h", "--help") for a in sys.argv[1:]):
+        print(__doc__)
+        return 0
+    try:
+        cfg = config()
+    except (OSError, subprocess.SubprocessError) as e:
+        log(f"FAILED reading the settings: {e}")
+        return 1
+    if not (cfg["releases"] or cfg["issues"] or cfg["forks"]):
+        return 0
+    cfg["out"].mkdir(parents=True, exist_ok=True)
+    start = time.time()
+    api = Api(cfg, start + cfg["minutes"] * 60)
+    arch = Archiver(cfg, api)
+    names = listed_repos(cfg["repos"])
+    picked = [a.strip("/") for a in sys.argv[1:]]
+    if picked:
+        todo = picked
+        api.deadline = float("inf")
+    else:
+        due = [n for n in names if start - arch.state.get(n, {}).get("checked", 0) >= cfg["every"]]
+        todo = sorted(due, key=lambda n: arch.state.get(n, {}).get("checked", 0))
+    if not cfg["token"]:
+        log("no token (GITHUB_TOKEN_FILE): limited to 60 requests an hour, so this goes slowly")
+    done, stopped = 0, ""
+    try:
+        for n in todo:
+            try:
+                arch.repo(n)
+                done += 1
+            except RuntimeError as e:
+                log(f"{n}: {e}")
+            finally:
+                arch.save_state()
+    except OutOfTime:
+        stopped = f"time limit reached ({cfg['minutes']} min); carrying on next run"
+    except RateLimited:
+        stopped = f"GitHub rate limit reached; it resets at {datetime.fromtimestamp(api.reset, timezone.utc):%H:%M} UTC"
+    arch.save_state()
+    arch.index(sorted(set(names) | set(picked), key=str.lower))
+    left = len(todo) - done
+    log(f"{done} repos checked, {arch.saved_files} files saved ({arch.saved_bytes / 1e6:.1f} MB), "
+        f"{api.calls} requests in {time.time() - start:.0f}s" + (f"; {left} left: {stopped}" if left else ""))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

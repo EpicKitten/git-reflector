@@ -17,7 +17,7 @@ fi
 
 echo "==> User and directories"
 id gitreflector >/dev/null 2>&1 || useradd --system --home-dir "$STATE_DIR" --shell /usr/sbin/nologin gitreflector
-install -d -o gitreflector -g gitreflector -m 2775 "$MIRROR_ROOT" "$SNAPSHOT_ROOT" "$TORRENT_ROOT" "$STATE_DIR" "$TREE_ROOT"
+install -d -o gitreflector -g gitreflector -m 2775 "$MIRROR_ROOT" "$SNAPSHOT_ROOT" "$TORRENT_ROOT" "$STATE_DIR" "$TREE_ROOT" "$ARCHIVE_ROOT"
 install -d -o www-data -g www-data /var/cache/cgit
 
 echo "==> Config and scripts"
@@ -26,7 +26,9 @@ install -m 644 config.env /etc/gitreflector/config.env
 [ -e "$REPO_LIST" ] || install -m 644 repos.txt "$REPO_LIST"
 # Lets www-data (cgit/git-http-backend) read repos owned by the gitreflector user
 printf '[safe]\n\tdirectory = *\n' > /etc/gitreflector/www-gitconfig
-install -m 755 bin/gitreflector-sync bin/gitreflector-torrent bin/gitreflector-tree /usr/local/bin/
+install -m 755 bin/gitreflector-sync bin/gitreflector-github bin/gitreflector-torrent bin/gitreflector-tree /usr/local/bin/
+# The GitHub archive's page; gitreflector-github writes the data next to it
+install -m 644 archive/index.html archive/archive.js "$ARCHIVE_ROOT/"
 # Tree view pages; gitreflector-tree copies them into $TREE_ROOT with the data
 install -d /usr/local/share/gitreflector/tree
 install -m 644 tree/* /usr/local/share/gitreflector/tree/
@@ -46,11 +48,12 @@ else
     RW_PATHS="$MIRROR_ROOT $SNAPSHOT_ROOT $TORRENT_ROOT"
 fi
 [[ "$RW_PATHS" == /srv && "$TREE_ROOT" == /srv/* ]] || RW_PATHS+=" $TREE_ROOT"
+[[ "$RW_PATHS" == /srv && "$ARCHIVE_ROOT" == /srv/* ]] || RW_PATHS+=" $ARCHIVE_ROOT"
 
 subst() {
     sed -e "s|@DOMAIN@|$DOMAIN|g" -e "s|@SCHEME@|$SCHEME|g" \
         -e "s|@MIRROR_ROOT@|$MIRROR_ROOT|g" -e "s|@SNAPSHOT_ROOT@|$SNAPSHOT_ROOT|g" \
-        -e "s|@TORRENT_ROOT@|$TORRENT_ROOT|g" -e "s|@TREE_ROOT@|$TREE_ROOT|g" -e "s|@STATE_DIR@|$STATE_DIR|g" -e "s|@RW_PATHS@|$RW_PATHS|g" "$1"
+        -e "s|@TORRENT_ROOT@|$TORRENT_ROOT|g" -e "s|@TREE_ROOT@|$TREE_ROOT|g" -e "s|@ARCHIVE_ROOT@|$ARCHIVE_ROOT|g" -e "s|@STATE_DIR@|$STATE_DIR|g" -e "s|@RW_PATHS@|$RW_PATHS|g" "$1"
 }
 
 echo "==> Homepage"
@@ -62,6 +65,7 @@ install -m 644 cgit/header.html /etc/gitreflector/cgit-header.html
 echo "==> cgit + nginx"
 subst cgit/cgitrc > /etc/cgitrc
 subst nginx/tree.inc > /etc/nginx/gitreflector-tree.inc
+install -m 644 nginx/download.inc /etc/nginx/gitreflector-download.inc
 subst nginx/debian.conf > /etc/nginx/sites-available/gitreflector
 ln -sf /etc/nginx/sites-available/gitreflector /etc/nginx/sites-enabled/gitreflector
 rm -f /etc/nginx/sites-enabled/default

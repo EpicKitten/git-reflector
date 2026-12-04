@@ -2,7 +2,7 @@
 
 A minimal, read-only mirror of public GitHub repositories:
 
-- **Hourly sync** of every repo in `repos.txt` (branches and tags only, no pull-request refs)
+- **Hourly sync** of every repo in `repos.txt`: branches, tags, every pull request's commits, and the wiki
 - **cgit** web viewer and read-only **`git clone`** over HTTPS, served by **nginx**
 - **Homepage** with live stats, plus **RSS feeds** for repository updates and torrent snapshots
 - **Torrent snapshot** of all repos **every 12 hours**, served by an HTTP **web seed**, that clients can **update in place**
@@ -10,6 +10,9 @@ A minimal, read-only mirror of public GitHub repositories:
 - Branches **force-pushed over or deleted** upstream keep their old version (`refs/archive/`)
 - **Tree view** at `/tree/`: every project's history side by side as a list, a zoomable
   tree, a timeline and a contributors table, with forks and merges between projects
+- **GitHub archive** at `/archive/`: release files, issues and pull request discussions,
+  repo details and forks, kept after GitHub loses them; when a repo disappears, its
+  forks are searched for newer work
 
 No database. Only nginx runs all the time; everything else is an hourly systemd job.
 
@@ -23,6 +26,8 @@ repos.txt              example repo list, installed to /etc/gitreflector/repos.t
 bin/gitreflector-sync     hourly: fetch every repo, record events, write stats + updates feed
 bin/gitreflector-torrent  every 12h: hard-linked snapshot, torrent, magnet link, torrent RSS feed
 bin/gitreflector-tree     hourly: the tree view's pages and data, from the mirrors
+bin/gitreflector-github   hourly: release files, issues, forks from the GitHub API (time-limited)
+archive/               the GitHub archive's page, installed to ARCHIVE_ROOT
 tree/                  tree view pages and scripts, installed to /usr/local/share/gitreflector/tree
 categories.txt         example tree view categories, installed to /etc/gitreflector/
 milestones.txt         example tree view milestones, installed to /etc/gitreflector/
@@ -86,6 +91,7 @@ already in the nginx config. Also set `CGIT_URL=https://git.<first domain>/` in
 |---|---|
 | `/` | homepage: links, live stats, clone commands, feeds |
 | `/tree/` | tree view: list, `graph/`, `timeline/`, `contributors/` |
+| `/archive/` | GitHub archive: releases with their files, issues, pull requests, forks |
 | cgit (`/repos/`, or `git.<domain>/` with split domains) | web viewer |
 | `/git/<owner>/<repo>.git` | `git clone` endpoint (read-only) |
 | `/torrents/latest.torrent`, `latest.magnet` | newest snapshot torrent |
@@ -105,6 +111,10 @@ as `GONE` once, kept if you have a copy, and rechecked every 24 hours.
 When upstream force-pushes over a branch, deletes it or moves a tag, the old tip is
 kept as `refs/archive/<UTC time>/heads/<branch>` (or `tags/...`) before anything is
 repacked, so that work stays in the mirror, the snapshots and the tree view.
+Every pull request's commits are fetched as `refs/pull/<n>/head` (`FETCH_PULLS`),
+including pull requests from forks that were later deleted; GitHub's ever-changing
+`refs/pull/<n>/merge` are not. A repo's wiki, if it has one, is mirrored next to it
+as `<repo>.wiki.git` (`SAVE_WIKIS`): it shows in cgit and goes in the torrent.
 
 **Snapshots** (`bin/gitreflector-torrent`) run after the sync but are built once every
 `TORRENT_EVERY_HOURS` (12: after 00:00 and 12:00 UTC), and only if something changed;
@@ -118,6 +128,49 @@ write access to `/srv` as a whole for that reason.
 client that saves each new snapshot (from the RSS feed) to the same folder rechecks
 what it has and downloads only what changed. Each torrent's web seed points at its
 own snapshot, so nginx alone can serve it; transmission seeding is optional.
+
+## GitHub archive
+
+Git keeps the code; the rest of a GitHub project lives only on GitHub.
+`bin/gitreflector-github` runs after each sync and saves, per repo, under
+`/srv/archive/<owner>/<repo>/`:
+
+- **Release files** (`releases/<tag>/`), newest release first, checked against
+  GitHub's SHA-256 where it gives one. Files over `RELEASE_MAX_MB` are listed, not saved.
+- **Issues and pull requests** with every comment (`issues.json`)
+- **Repo details**: description, topics, homepage, license, stars, dates (`repo.json`)
+- **Forks**, most recently pushed first (`forks.json`)
+
+Nothing is deleted: releases, files and comments removed upstream stay, marked with
+when they went. The page at `/archive/` shows it all; the folders can also be browsed
+as plain listings, and it all goes in the torrent under `archive/` (`TORRENT_ARCHIVE`).
+New releases are announced in the updates feed.
+
+**When a repo disappears**, the forks it had are fetched into its mirror under
+`refs/forks/<owner>/heads/` (up to `FORK_RESCUE`), and the archive page and feed say
+which fork has the most commits your last backup lacks, so you can add it to
+`repos.txt`.
+
+**A GitHub token is strongly recommended.** Without one GitHub allows 60 API requests
+an hour, so a first pass over hundreds of repos takes days. With one it allows 5000,
+and answers that did not change since the last check do not count. Create a
+fine-grained token on GitHub (Settings → Developer settings → Personal access
+tokens) with public-repository read access and nothing else, then on the server:
+
+```sh
+sudo install -m 640 -o root -g gitreflector /dev/null /etc/gitreflector/github-token
+sudo nano /etc/gitreflector/github-token     # paste the token, save
+```
+
+Each run stops after `GITHUB_MAX_MINUTES` (20) and carries on after the next sync, so
+the first pass, which downloads every release file, never holds up the sync or the
+torrent. After that each repo is checked once every `GITHUB_EVERY_HOURS` (24).
+`sudo -u gitreflector gitreflector-github owner/repo` checks one repo now, without a
+time limit.
+
+Release files are whatever their uploaders made, so nginx serves them, and every
+file under `/snapshots/`, as downloads only: an uploaded `.html` or `.svg` can never
+run as a page on your site.
 
 ## Tree view
 
@@ -215,6 +268,16 @@ reads the dates. Whether a canary protects you legally depends on where you live
 | `GONE_RECHECK_HOURS` | `24` | how often to recheck repos gone upstream |
 | `PROGRESS_EVERY` | `5` | log a progress line every N repos |
 | `FETCH_TIMEOUT` | `1800` | seconds before a single fetch is abandoned |
+| `FETCH_PULLS` | `1` | also fetch every pull request's commits (`refs/pull/<n>/head`) |
+| `SAVE_WIKIS` | `1` | mirror each repo's wiki as `<repo>.wiki.git` |
+| `ARCHIVE_ROOT` | `/srv/archive` | where the GitHub archive is written |
+| `SAVE_RELEASES`, `SAVE_ISSUES`, `SAVE_FORKS` | `1` | what the GitHub archive saves |
+| `RELEASE_MAX_MB` | `2048` | release files bigger than this are listed, not saved |
+| `GITHUB_TOKEN_FILE` | `/etc/gitreflector/github-token` | file holding a GitHub token (recommended) |
+| `GITHUB_EVERY_HOURS` | `24` | how often each repo's GitHub data is checked |
+| `GITHUB_MAX_MINUTES` | `20` | longest a GitHub archive run may take |
+| `FORK_RESCUE` | `5` | forks fetched when a repo disappears (`0` = off) |
+| `TORRENT_ARCHIVE` | `1` | put the GitHub archive in the torrent |
 
 ## Operations
 
@@ -229,4 +292,5 @@ sudo du -sh /srv/git/mirrors /srv/snapshots     # real disk use (one du counts h
 - **Add a repo:** add its URL to `/etc/gitreflector/repos.txt`.
 - **Dead repo you have a copy of:** remove it from `repos.txt` to freeze it; it stays
   in cgit and in the torrent.
-- **Disk:** about 1x the size of the mirrors, plus a little.
+- **Disk:** about 1x the size of the mirrors, plus the release files
+  (`sudo du -sh /srv/archive`). Pull request refs make some mirrors bigger.

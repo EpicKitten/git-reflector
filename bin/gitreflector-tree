@@ -123,6 +123,8 @@ def find_mirrors(root):
     for p in sorted(root.glob("*/*.git"), key=lambda p: str(p).lower()):
         if p.name.startswith(".") or p.parent.name.startswith(".") or not (p / "HEAD").is_file():
             continue
+        if p.name.endswith(".wiki.git"):  # a project's wiki, not a project of its own
+            continue
         out[f"{p.parent.name}/{p.name[:-4]}"] = p
     return out
 

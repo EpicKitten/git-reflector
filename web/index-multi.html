@@ -142,6 +142,13 @@
       </div>
     </div>
 
+    <div class="card" id="archive" hidden>
+      <h2>GitHub archive</h2>
+      <p>What git does not carry: release downloads, issue and pull request discussions, and forks. Kept even after GitHub loses them.</p>
+      <div class="stat" id="archive-stat">&nbsp;</div>
+      <div class="actions"><a class="btn primary" href="/archive/">Open archive</a></div>
+    </div>
+
     <!-- Shown only once /canary.txt exists (tools/sign-canary.sh) -->
     <div class="card" id="canary" hidden>
       <h2>Warrant canary</h2>
@@ -170,6 +177,7 @@
   <footer>
     <a class="repo-link" href="/repos/">Repositories</a>
     <a href="/tree/">Tree view</a>
+    <a href="/archive/">GitHub archive</a>
     <a href="/torrents/">All torrents</a>
     <a href="/snapshots/">Snapshot files (HTTP)</a>
     <a href="/torrents/updates.xml">Updates RSS</a>
@@ -262,6 +270,18 @@
     el.append(b, " projects");
     if (archived) el.append(" · " + archived.toLocaleString() + " rewritten versions kept");
     el.title = "Built " + new Date(meta.checked * 1000).toLocaleString();
+  }).catch(function () {});
+
+  // GitHub archive: shown once gitreflector-github has saved something
+  text("/archive/index.json").then(function (t) {
+    var repos = JSON.parse(t).repos, files = 0, bytes = 0, talk = 0;
+    if (!repos.length) return;
+    repos.forEach(function (r) { files += r.files || 0; bytes += r.bytes || 0; talk += (r.issues || 0) + (r.pulls || 0); });
+    var el = document.getElementById("archive-stat"), b1 = document.createElement("b"), b2 = document.createElement("b");
+    b1.textContent = files.toLocaleString(); b2.textContent = talk.toLocaleString();
+    el.textContent = "";
+    el.append(b1, " release files (" + size(bytes) + ") · ", b2, " issues and pull requests");
+    document.getElementById("archive").hidden = false;
   }).catch(function () {});
 
   // Warrant canary: shows its dates and warns once the next update is overdue. The

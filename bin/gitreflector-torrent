@@ -3,6 +3,8 @@
 #
 # Each repo is published as a ready-to-clone bare repo folder whose object
 # files are hard links to the mirror's, so a snapshot costs almost no disk.
+# With TORRENT_ARCHIVE=1 the GitHub archive (release files, issues, forks; see
+# gitreflector-github) goes in too, under archive/, hard-linked the same way.
 # Everything goes in one multi-file torrent, so people can download it all or
 # pick individual repos.
 #
@@ -58,6 +60,12 @@ for r in "${repos[@]}"; do
     rhash[$rel]=$(refs_hash "$r")
     state+="$rel ${rhash[$rel]}"$'\n'
 done
+# Saved release files and issues count as changes too
+archive=""
+if [ "${TORRENT_ARCHIVE:-1}" = 1 ] && [ -d "${ARCHIVE_ROOT:-}" ]; then
+    archive=$ARCHIVE_ROOT
+    state+="archive $(find "$archive" -type f ! -name '.*' ! -name index.json -printf '%P %s %T@\n' | LC_ALL=C sort | sha256sum | cut -c1-64)"$'\n'
+fi
 fingerprint=$(printf '%s' "$state" | sha256sum | cut -c1-64)
 
 prev=$(cat "$STATE_DIR/last-snapshot" 2>/dev/null || true)
@@ -110,7 +118,7 @@ link_tree() {   # link_tree <src dir> <dst dir>: hard-link (or copy) all files, 
                 "ReadWritePaths= to one folder containing both (e.g. /srv)."
         fi
         cp -p "$src/$f" "$dst/$f"
-    done < <(cd "$src" && find . -type f ! -name 'tmp_*' ! -name '*.lock' ! -name '.tmp-*' -printf '%P\0')
+    done < <(cd "$src" && find . -type f ! -name 'tmp_*' ! -name '*.lock' ! -name '.tmp-*' ! -name '*.part' -printf '%P\0')
 }
 snapshot_repo() {   # snapshot_repo <mirror repo> <snapshot repo> <upstream url>
     local src=$1 dst=$2 upstream=$3 d
@@ -150,6 +158,11 @@ for r in "${repos[@]}"; do
     count=$((count+1))
 done
 
+if [ -n "$archive" ]; then
+    link_tree "$archive" "$content/archive"
+    rm -f "$content/archive/index.html" "$content/archive/archive.js"   # the web page; needs the site
+fi
+
 cat > "$content/README.txt" <<EOF
 Git mirror snapshot $stamp (UTC)
 Source: $SCHEME://$DOMAIN/
@@ -158,6 +171,9 @@ Each <owner>/<repo>.git folder is a complete bare repository (all branches
 and tags) as it was at the time above. Use one with:
     git clone <owner>/<repo>.git <dir>
 MANIFEST.tsv lists every repo with its original upstream URL.
+$( [ -n "$archive" ] && printf '%s\n' "archive/<owner>/<repo>/ holds what git does not: release files" \
+    "(releases/<tag>/), issues and pull request discussions (issues.json), repo" \
+    "details (repo.json) and forks (forks.json).")
 EOF
 
 mv "$tmp" "$SNAPSHOT_ROOT/$name"

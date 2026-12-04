@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>GitHub archive</title>
+<link rel="icon" href="data:,">
+<style>
+  :root {
+    --bg: #f7f7f5; --fg: #1d1d1b; --muted: #6b6b66; --card: #ffffff; --line: #e2e2dc;
+    --accent: #2f6f4f; --accent-fg: #ffffff; --code: #efefea; --warn: #b3261e; --hover: #f0f0eb;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #141413; --fg: #ebebe6; --muted: #9a9a93; --card: #1d1d1b; --line: #2e2e2b;
+      --accent: #5fb88a; --accent-fg: #0d1f15; --code: #262624; --warn: #f2b8b5; --hover: #262624;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  header { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 16px; border-bottom: 1px solid var(--line); background: var(--card); }
+  header h1 { font-size: 16px; margin: 0 8px 0 0; }
+  main { max-width: 1100px; margin: 0 auto; padding: 20px 16px 40px; }
+  a { color: var(--accent); }
+  .btn { display: inline-block; padding: 5px 12px; border-radius: 7px; font: inherit; font-size: 0.9rem; text-decoration: none;
+         border: 1px solid var(--accent); color: var(--accent); background: transparent; cursor: pointer; }
+  .btn[hidden] { display: none; }
+  .btn.primary, .btn[aria-pressed="true"] { background: var(--accent); color: var(--accent-fg); }
+  input[type=search], select { font: inherit; padding: 5px 9px; border: 1px solid var(--line); border-radius: 7px; background: var(--card); color: var(--fg); }
+  .muted { color: var(--muted); }
+  .note { color: var(--muted); margin: 0 0 14px; }
+  table { width: 100%; border-collapse: collapse; background: var(--card); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+  th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-size: 0.8rem; color: var(--muted); font-weight: 600; }
+  td.n, th.n { text-align: right; white-space: nowrap; }
+  tbody tr:hover { background: var(--hover); }
+  .badge { display: inline-block; font-size: 0.75rem; padding: 0 7px; border-radius: 9px; border: 1px solid var(--line); color: var(--muted); margin-left: 6px; white-space: nowrap; }
+  .badge.warn { border-color: var(--warn); color: var(--warn); }
+  h2 { font-size: 1.3rem; margin: 0 0 4px; }
+  .facts { display: flex; flex-wrap: wrap; gap: 4px 18px; color: var(--muted); font-size: 0.9rem; margin: 6px 0 16px; }
+  .tabs { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 14px; }
+  .tools { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 0 0 12px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; margin: 0 0 12px; }
+  .card h3 { font-size: 1rem; margin: 0; }
+  .text { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.92rem; margin: 8px 0 0; }
+  .files { margin: 10px 0 0; padding: 0; list-style: none; font-size: 0.9rem; }
+  .files li { display: flex; gap: 10px; justify-content: space-between; padding: 3px 0; border-top: 1px solid var(--line); }
+  details > summary { cursor: pointer; }
+  .thread { border-top: 1px solid var(--line); padding: 8px 0 0; margin: 8px 0 0; }
+  .who { font-size: 0.85rem; color: var(--muted); }
+  .more { margin: 6px 0 0; }
+</style>
+</head>
+<body>
+<header>
+  <h1>GitHub archive</h1>
+  <a class="btn primary" href="/">Home</a>
+  <a class="btn" href="./">All repos</a>
+  <span class="muted" id="status"></span>
+</header>
+<main id="main">
+  <p class="note">Loading…</p>
+</main>
+<noscript>This page needs JavaScript. Every file is also listed as a plain folder: open a repo's folder from the address bar, e.g. /archive/owner/repo/.</noscript>
+<script src="archive.js"></script>
+</body>
+</html>

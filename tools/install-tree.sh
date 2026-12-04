@@ -7,13 +7,15 @@
 # - adds the /tree/ locations to nginx next to /torrents/, in whichever layout is used
 # - adds the tree build to gitreflector.service, and the new homepage with its button
 # - lists every repo on one cgit page (unless max-repo-count was set by hand)
+# - adds the GitHub archive (/archive/): gitreflector-github after the sync, its page,
+#   settings and folder, and serves upstream files (releases, snapshots) as downloads only
 # - builds the tree view once (NO_BUILD=1: leave it to the next sync); if it is
 #   already built, only refreshes its pages
 # Backups are made first; if nginx rejects the new config, it is restored.
 set -euo pipefail
 cd "$(dirname "$0")/.."   # repo root
 [ "$(id -u)" -eq 0 ] || { echo "run as root"; exit 1; }
-for f in bin/gitreflector-tree nginx/tree.inc tree/index.html web/index.html; do
+for f in bin/gitreflector-tree bin/gitreflector-github nginx/tree.inc nginx/download.inc archive/index.html web/index.html; do
     [ -f "$f" ] || { echo "ERROR: $f missing (run from the repo)"; exit 1; }
 done
 CONFIG=/etc/gitreflector/config.env
@@ -38,6 +40,11 @@ TORRENT_EVERY_HOURS=12
 ' >> "$CONFIG"
     echo "    added TORRENT_EVERY_HOURS=12"
 fi
+if ! grep -q '^ARCHIVE_ROOT=' "$CONFIG"; then
+    # The whole GitHub archive block, as it is in the repo's config.env
+    { echo; sed -n '/^# GitHub archive/,/^TORRENT_ARCHIVE=/p' config.env; } >> "$CONFIG"
+    echo "    added the GitHub archive settings (ARCHIVE_ROOT=/srv/archive; a token goes in GITHUB_TOKEN_FILE)"
+fi
 # shellcheck source=/dev/null
 . "$CONFIG"
 
@@ -47,11 +54,12 @@ if ! command -v python3 >/dev/null; then
     echo "    installing python3"
     if command -v apt-get >/dev/null; then apt-get install -y -q python3; else dnf install -y python3; fi
 fi
-install -m 755 bin/gitreflector-sync bin/gitreflector-torrent bin/gitreflector-tree /usr/local/bin/
+install -m 755 bin/gitreflector-sync bin/gitreflector-github bin/gitreflector-torrent bin/gitreflector-tree /usr/local/bin/
 install -d /usr/local/share/gitreflector/tree
 install -m 644 tree/* /usr/local/share/gitreflector/tree/
 for f in categories.txt milestones.txt; do [ -e "/etc/gitreflector/$f" ] || install -m 644 "$f" /etc/gitreflector/; done
-install -d -o gitreflector -g gitreflector -m 2775 "$TREE_ROOT"
+install -d -o gitreflector -g gitreflector -m 2775 "$TREE_ROOT" "$ARCHIVE_ROOT"
+install -m 644 archive/index.html archive/archive.js "$ARCHIVE_ROOT/"
 # Until the first build finishes, every page shows "being built" instead of a 403/404
 for d in "" graph timeline contributors; do
     [ -e "$TREE_ROOT/$d/index.html" ] && continue
@@ -59,30 +67,44 @@ for d in "" graph timeline contributors; do
     install -m 644 -o gitreflector -g gitreflector tree/building.html "$TREE_ROOT/$d/index.html"
 done
 if command -v selinuxenabled >/dev/null && selinuxenabled; then
-    if ! matchpathcon -n "$TREE_ROOT" 2>/dev/null | grep -q httpd_sys_content_t; then
-        semanage fcontext -a -t httpd_sys_content_t "$TREE_ROOT(/.*)?" \
-          || semanage fcontext -m -t httpd_sys_content_t "$TREE_ROOT(/.*)?"
-    fi
-    restorecon -R "$TREE_ROOT"
+    for d in "$TREE_ROOT" "$ARCHIVE_ROOT"; do
+        if ! matchpathcon -n "$d" 2>/dev/null | grep -q httpd_sys_content_t; then
+            semanage fcontext -a -t httpd_sys_content_t "$d(/.*)?" \
+              || semanage fcontext -m -t httpd_sys_content_t "$d(/.*)?"
+        fi
+        restorecon -R "$d"
+    done
 fi
 
 echo "==> nginx"
 TREE_INC=/etc/nginx/gitreflector-tree.inc
-sed "s|@TREE_ROOT@|$TREE_ROOT|g" nginx/tree.inc > "$TREE_INC"
+[ -f "$TREE_INC" ] && cp -p "$TREE_INC" "$TREE_INC.bak-$stamp"
+sed -e "s|@TREE_ROOT@|$TREE_ROOT|g" -e "s|@ARCHIVE_ROOT@|$ARCHIVE_ROOT|g" nginx/tree.inc > "$TREE_INC"
+DL_INC=/etc/nginx/gitreflector-download.inc
+install -m 644 nginx/download.inc "$DL_INC"
 changed=()
 for f in /etc/nginx/gitreflector-common.inc /etc/nginx/conf.d/gitreflector.conf /etc/nginx/sites-available/gitreflector; do
     [ -f "$f" ] || continue
-    grep -q 'gitreflector-tree.inc' "$f" && { echo "    $f: already includes the tree view"; continue; }
     grep -q 'location \^~ /torrents/' "$f" || continue
-    cp -p "$f" "$f.bak-$stamp"
-    # One include per /torrents/ location (one per server block), with its indentation
-    sed -i -E "s|^([[:space:]]*)location \^~ /torrents/|\1include $TREE_INC;\n\n\1location ^~ /torrents/|" "$f"
-    changed+=("$f")
-    echo "    $f: tree view added"
+    if ! grep -q 'gitreflector-tree.inc' "$f"; then
+        [ -e "$f.bak-$stamp" ] || cp -p "$f" "$f.bak-$stamp"
+        # One include per /torrents/ location (one per server block), with its indentation
+        sed -i -E "s|^([[:space:]]*)location \^~ /torrents/|\1include $TREE_INC;\n\n\1location ^~ /torrents/|" "$f"
+        changed+=("$f")
+        echo "    $f: tree view added"
+    fi
+    # Snapshot files come from upstream too: downloads only, never pages
+    if grep -q 'location \^~ /snapshots/ {' "$f" && ! grep -q 'gitreflector-download.inc' "$f"; then
+        [ -e "$f.bak-$stamp" ] || cp -p "$f" "$f.bak-$stamp"
+        sed -i -E "s|^([[:space:]]*)location \^~ /snapshots/ \{|&\n\1    include $DL_INC;|" "$f"
+        changed+=("$f")
+        echo "    $f: snapshot files served as downloads"
+    fi
 done
 if ! nginx -t; then
     echo "!!  nginx rejected the config; restoring"
     for f in "${changed[@]}"; do cp -p "$f.bak-$stamp" "$f"; done
+    [ -f "$TREE_INC.bak-$stamp" ] && cp -p "$TREE_INC.bak-$stamp" "$TREE_INC"
     exit 1
 fi
 systemctl reload nginx
@@ -119,14 +141,20 @@ if ! grep -q 'gitreflector-tree' "$UNIT"; then
     grep -q 'gitreflector-tree' "$UNIT" || { echo "ERROR: could not add the tree build to $UNIT"; exit 1; }
     echo "    tree build added after the sync"
 fi
-# The service may only write where ReadWritePaths says; add TREE_ROOT unless it's inside one
-rw=$(sed -n 's/^ReadWritePaths=//p' "$UNIT")
-covered=0
-for p in $rw; do [[ "$TREE_ROOT" == "$p" || "$TREE_ROOT" == "$p"/* ]] && covered=1; done
-if [ "$covered" = 0 ]; then
-    sed -i "s|^ReadWritePaths=.*|& $TREE_ROOT|" "$UNIT"
-    echo "    $TREE_ROOT added to ReadWritePaths"
+if ! grep -q 'gitreflector-github' "$UNIT"; then
+    sed -i 's|^ExecStart=-/usr/local/bin/gitreflector-sync$|&\nExecStart=-/usr/local/bin/gitreflector-github|' "$UNIT"
+    grep -q 'gitreflector-github' "$UNIT" || { echo "ERROR: could not add the GitHub archive to $UNIT"; exit 1; }
+    echo "    GitHub archive added after the sync"
 fi
+# The service may only write where ReadWritePaths says; add each folder unless it's inside one
+for need in "$TREE_ROOT" "$ARCHIVE_ROOT"; do
+    covered=0
+    for p in $(sed -n 's/^ReadWritePaths=//p' "$UNIT"); do [[ "$need" == "$p" || "$need" == "$p"/* ]] && covered=1; done
+    if [ "$covered" = 0 ]; then
+        sed -i "s|^ReadWritePaths=.*|& $need|" "$UNIT"
+        echo "    $need added to ReadWritePaths"
+    fi
+done
 systemctl daemon-reload
 
 if [ -f "$TREE_ROOT/data/meta.json" ]; then

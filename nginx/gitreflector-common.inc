@@ -23,6 +23,7 @@ location ^~ /torrents/ {
 
 # Snapshot payloads, also the HTTP web seed for the torrents
 location ^~ /snapshots/ {
+    include /etc/nginx/gitreflector-download.inc;
     alias @SNAPSHOT_ROOT@/;
     autoindex on;
     sendfile on;
