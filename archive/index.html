@@ -34,6 +34,11 @@
   th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
   th { font-size: 0.8rem; color: var(--muted); font-weight: 600; }
   td.n, th.n { text-align: right; white-space: nowrap; }
+  th .sort { all: unset; cursor: pointer; }
+  th .sort:hover, th .sort:focus-visible { color: var(--fg); text-decoration: underline; }
+  th[aria-sort="ascending"], th[aria-sort="descending"] { color: var(--fg); }
+  .scroll { overflow-x: auto; border-radius: 10px; }
+  .check { display: inline-flex; align-items: center; gap: 4px; font-size: 0.9rem; cursor: pointer; white-space: nowrap; }
   tbody tr:hover { background: var(--hover); }
   .badge { display: inline-block; font-size: 0.75rem; padding: 0 7px; border-radius: 9px; border: 1px solid var(--line); color: var(--muted); margin-left: 6px; white-space: nowrap; }
   .badge.warn { border-color: var(--warn); color: var(--warn); }

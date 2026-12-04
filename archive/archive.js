@@ -30,6 +30,44 @@ function day(s) {
 }
 function num(n) { return (n || 0).toLocaleString(); }
 function plural(n, word) { return `${num(n)} ${word}${n === 1 ? "" : "s"}`; }
+// Choices kept in this browser, under "archive."
+function recall(k, d) { try { return localStorage.getItem("archive." + k) ?? d; } catch (e) { return d; } }
+function remember(k, v) { try { localStorage.setItem("archive." + k, v); } catch (e) { /* not available */ } }
+// A checkbox that remembers itself; calls change() when flipped.
+function toggle(key, label, title, change) {
+  const box = el("input", { type: "checkbox" });
+  box.checked = recall(key, "0") === "1";
+  box.addEventListener("change", () => { remember(key, box.checked ? "1" : "0"); change(); });
+  return [el("label", { class: "check", title }, box, " " + label), box];
+}
+// A table that sorts by any column when its heading is clicked (click again to reverse), kept
+// per table. columns: { key, label, n (a number: right-aligned, biggest first), sort(item) }.
+// fallback: "key:asc" or "key:desc". Blank values always go last.
+function sortable(id, columns, fallback, row) {
+  let [key, dir] = recall("sort." + id, fallback).split(":");
+  if (!columns.some((c) => c.key === key)) [key, dir] = fallback.split(":");
+  const head = el("tr"), body = el("tbody");
+  let items = [];
+  const blank = (v) => v == null || v === "";
+  function draw() {
+    const col = columns.find((c) => c.key === key), sign = dir === "asc" ? 1 : -1;
+    head.replaceChildren(...columns.map((c) => el("th", { class: c.n ? "n" : null,
+      "aria-sort": c.key === key ? (dir === "asc" ? "ascending" : "descending") : "none" },
+      el("button", { type: "button", class: "sort", title: "Sort by this column", onclick: () => {
+        if (c.key === key) dir = dir === "asc" ? "desc" : "asc"; else { key = c.key; dir = c.n ? "desc" : "asc"; }
+        remember("sort." + id, key + ":" + dir);
+        draw();
+      } }, c.label, el("span", { class: "arrow", "aria-hidden": "true", text: c.key === key ? (dir === "asc" ? " ▲" : " ▼") : "" })))));
+    const sorted = items.slice().sort((a, b) => {
+      const x = col.sort(a), y = col.sort(b);
+      if (blank(x) || blank(y)) return blank(x) - blank(y);
+      return (typeof x === "string" ? x.localeCompare(y, undefined, { sensitivity: "base" }) : x - y) * sign;
+    });
+    body.replaceChildren(...sorted.map(row));
+  }
+  return { table: el("div", { class: "scroll" }, el("table", {}, el("thead", {}, head), body)),
+    set(list) { items = list; draw(); } };
+}
 function path(name, rest) {
   return name.split("/").concat(rest ? rest.split("/") : []).map(encodeURIComponent).join("/");
 }
@@ -59,17 +97,41 @@ async function list() {
     issues: a.issues + (r.issues || 0), pulls: a.pulls + (r.pulls || 0) }), { files: 0, bytes: 0, issues: 0, pulls: 0 });
   document.getElementById("status").textContent = "Updated " + day(idx.updated);
   const filter = el("input", { type: "search", placeholder: "Filter repos", "aria-label": "Filter repos" });
-  const body = el("tbody");
+  // Nothing saved for it at all: no releases, issues, pull requests or forks
+  const empty = (r) => !(r.releases || r.issues || r.pulls || r.forks);
+  const [hideEmpty, hideBox] = toggle("hide-empty", "Hide empty", "Leaves out repos with nothing saved: no releases, issues, pull requests or forks", rows);
+  const SHOW = { "": ["All repos", () => true], releases: ["With releases", (r) => r.releases], files: ["With release files", (r) => r.files],
+    issues: ["With issues", (r) => r.issues], pulls: ["With pull requests", (r) => r.pulls], forks: ["With forks", (r) => r.forks],
+    gone: ["Gone from its git host", (r) => r.gone] };
+  const which = el("select", { "aria-label": "Show" }, ...Object.entries(SHOW).map(([v, [label]]) => el("option", { value: v, text: label })));
+  which.value = SHOW[recall("show", "")] ? recall("show", "") : "";
+  which.addEventListener("change", () => { remember("show", which.value); rows(); });
+  const count = el("span", { class: "muted" });
+  const table = sortable("repos", [
+    { key: "name", label: "Repo", sort: (r) => r.name },
+    { key: "releases", label: "Releases", n: true, sort: (r) => r.releases || 0 },
+    { key: "bytes", label: "Release files", n: true, sort: (r) => r.bytes || 0 },
+    { key: "issues", label: "Issues", n: true, sort: (r) => r.issues || 0 },
+    { key: "pulls", label: "Pull requests", n: true, sort: (r) => r.pulls || 0 },
+    { key: "forks", label: "Forks", n: true, sort: (r) => r.forks || 0 },
+    { key: "stars", label: "Stars", n: true, sort: (r) => r.stars },
+    { key: "pushed", label: "Last push", n: true, sort: (r) => r.pushed || "" },
+  ], "name:asc", (r) => el("tr", {},
+    el("td", {}, el("a", { href: "#" + r.name, text: r.name }), r.gone && el("span", { class: "badge warn", text: "gone from its git host" }),
+      empty(r) && el("span", { class: "badge", text: "empty" }), r.description && el("div", { class: "muted", text: r.description })),
+    el("td", { class: "n", text: r.releases ? num(r.releases) : "–" }),
+    el("td", { class: "n", text: r.files ? `${num(r.files)} (${size(r.bytes || 0)})` : "–" }),
+    el("td", { class: "n", text: num(r.issues) }),
+    el("td", { class: "n", text: num(r.pulls) }),
+    el("td", { class: "n", text: num(r.forks) }),
+    el("td", { class: "n", text: r.stars == null ? "–" : num(r.stars) }),
+    el("td", { class: "n", text: day(r.pushed) || "–" })));
   function rows() {
-    const q = filter.value.trim().toLowerCase();
-    body.replaceChildren(...repos.filter((r) => !q || r.name.toLowerCase().includes(q) ||
-      (r.description || "").toLowerCase().includes(q)).map((r) => el("tr", {},
-      el("td", {}, el("a", { href: "#" + r.name, text: r.name }), r.gone && el("span", { class: "badge warn", text: "gone from its git host" }),
-        r.description && el("div", { class: "muted", text: r.description })),
-      el("td", { class: "n", text: r.releases ? `${num(r.releases)} (${num(r.files)} files, ${size(r.bytes || 0)})` : "–" }),
-      el("td", { class: "n", text: num(r.issues) }),
-      el("td", { class: "n", text: num(r.pulls) }),
-      el("td", { class: "n", text: num(r.forks) }))));
+    const q = filter.value.trim().toLowerCase(), keep = SHOW[which.value][1];
+    const shown = repos.filter((r) => (!q || r.name.toLowerCase().includes(q) || (r.description || "").toLowerCase().includes(q)) &&
+      keep(r) && !(hideBox.checked && empty(r)));
+    table.set(shown);
+    count.textContent = shown.length === repos.length ? plural(repos.length, "repo") : `${num(shown.length)} of ${plural(repos.length, "repo")}`;
   }
   filter.addEventListener("input", rows);
   rows();
@@ -78,9 +140,8 @@ async function list() {
       `${plural(total.issues, "issue")} and ${plural(total.pulls, "pull request")} across ${plural(repos.length, "repo")}, ` +
       "with their discussions. " +
       "Kept even after they are removed upstream." }),
-    el("div", { class: "tools" }, filter),
-    el("table", {}, el("thead", {}, el("tr", {}, el("th", { text: "Repo" }), el("th", { class: "n", text: "Releases" }),
-      el("th", { class: "n", text: "Issues" }), el("th", { class: "n", text: "Pull requests" }), el("th", { class: "n", text: "Forks" }))), body));
+    el("div", { class: "tools" }, filter, which, hideEmpty, count),
+    table.table);
 }
 
 // --- one repo -------------------------------------------------------------------
@@ -142,8 +203,16 @@ function more(items, render, into) {
 
 function releaseList(name, releases) {
   if (!releases.length) return el("p", { class: "note", text: "No releases saved." });
-  const box = el("div");
-  const btn = more(releases, (r) => el("div", { class: "card" },
+  const box = el("div"), foot = el("div"), count = el("span", { class: "muted" });
+  const [hideBare, hideBox] = toggle("hide-bare-releases", "Hide releases without files",
+    "Leaves out releases that have only notes: their source code is in the mirror anyway", update);
+  function update() {
+    const shown = releases.filter((r) => !(hideBox.checked && !r.assets.length));
+    count.textContent = shown.length === releases.length ? plural(releases.length, "release") : `${num(shown.length)} of ${plural(releases.length, "release")}`;
+    box.replaceChildren();
+    foot.replaceChildren(shown.length ? more(shown, card, box) : el("p", { class: "note", text: "No releases with files." }));
+  }
+  const card = (r) => el("div", { class: "card" },
     el("h3", {}, r.name || r.tag, r.prerelease && el("span", { class: "badge", text: "pre-release" }),
       r.draft && el("span", { class: "badge", text: "draft" }),
       r.removed_upstream && el("span", { class: "badge warn", text: "removed upstream " + day(r.removed_upstream) })),
@@ -154,8 +223,9 @@ function releaseList(name, releases) {
         a.removed_upstream && el("span", { class: "badge warn", text: "removed upstream" }),
         !a.file && el("span", { class: "badge", text: a.skipped ? "not saved: " + a.skipped : "not saved yet" })),
       el("span", { class: "muted", title: a.sha256 ? "SHA-256 " + a.sha256 : null, text: size(a.size) })))) :
-      el("p", { class: "who", text: "No files (the source code is in the mirror)." })), box);
-  return el("div", {}, box, btn);
+      el("p", { class: "who", text: "No files (the source code is in the mirror)." }));
+  update();
+  return el("div", {}, el("div", { class: "tools" }, hideBare, count), box, foot);
 }
 
 function threads(name, all, pulls) {
@@ -197,25 +267,57 @@ function threads(name, all, pulls) {
   return el("div", {}, el("div", { class: "tools" }, state, q), box, foot);
 }
 
+// A fork never pushed to since it was made has nothing of its own: GitHub keeps the last push of the
+// repo it forked, which is older than the fork itself.
+const emptyFork = (f) => !!(f.pushed_at && f.created_at && f.pushed_at <= f.created_at);
 function forkList(forks) {
   if (!forks.length) return el("p", { class: "note", text: "No forks recorded." });
-  return el("table", {}, el("thead", {}, el("tr", {}, el("th", { text: "Fork" }), el("th", { class: "n", text: "Last push" }),
-    el("th", { class: "n", text: "Stars" }))), el("tbody", {}, ...forks.map((f) => el("tr", {},
-    el("td", {}, el("a", { href: "https://github.com/" + path(f.full_name), rel: "noreferrer", text: f.full_name })),
-    el("td", { class: "n", text: day(f.pushed_at) }), el("td", { class: "n", text: num(f.stars) })))));
+  const q = el("input", { type: "search", placeholder: "Filter forks", "aria-label": "Filter forks" });
+  const [hideEmpty, hideBox] = toggle("hide-empty-forks", "Hide empty forks",
+    "Leaves out forks nobody has pushed to since they were made: they hold nothing of their own", update);
+  const count = el("span", { class: "muted" });
+  const table = sortable("forks", [
+    { key: "name", label: "Fork", sort: (f) => f.full_name },
+    { key: "created", label: "Forked", n: true, sort: (f) => f.created_at || "" },
+    { key: "pushed", label: "Last push", n: true, sort: (f) => emptyFork(f) ? "" : f.pushed_at || "" },
+    { key: "stars", label: "Stars", n: true, sort: (f) => f.stars || 0 },
+  ], "pushed:desc", (f) => el("tr", {},
+    el("td", {}, el("a", { href: "https://github.com/" + path(f.full_name), rel: "noreferrer", text: f.full_name }),
+      emptyFork(f) && el("span", { class: "badge", text: "empty", title: "No pushes since it was forked" })),
+    el("td", { class: "n", text: day(f.created_at) || "–" }),
+    el("td", { class: "n", text: emptyFork(f) ? "never" : day(f.pushed_at) || "–" }),
+    el("td", { class: "n", text: num(f.stars) })));
+  function update() {
+    const t = q.value.trim().toLowerCase();
+    const shown = forks.filter((f) => (!t || f.full_name.toLowerCase().includes(t)) && !(hideBox.checked && emptyFork(f)));
+    table.set(shown);
+    const n = forks.filter(emptyFork).length;
+    count.textContent = (shown.length === forks.length ? plural(forks.length, "fork") : `${num(shown.length)} of ${plural(forks.length, "fork")}`) +
+      (n ? `, ${num(n)} empty` : "");
+  }
+  q.addEventListener("input", update);
+  update();
+  return el("div", {}, el("div", { class: "tools" }, q, hideEmpty, count), table.table);
 }
 
 function rescueList(name, rescue) {
   return el("div", {},
     el("p", { class: "note", text: `${name} is gone from its git host. These forks still answer; their branches were saved in the mirror ` +
       `under refs/forks/<owner>/heads/. "Newer commits" counts what they have that the last backup lacks. Checked ${day(rescue.checked)}.` }),
-    rescue.forks.length ? el("table", {}, el("thead", {}, el("tr", {}, el("th", { text: "Fork" }), el("th", { class: "n", text: "Newer commits" }),
-      el("th", { class: "n", text: "Branches" }), el("th", { class: "n", text: "Last push" }))),
-      el("tbody", {}, ...rescue.forks.map((f) => el("tr", {},
-        el("td", {}, el("a", { href: f.url, rel: "noreferrer", text: f.fork })),
-        el("td", { class: "n", text: num(f.ahead) }), el("td", { class: "n", text: num(f.branches) }),
-        el("td", { class: "n", text: day(f.pushed_at) }))))) :
-      el("p", { class: "note", text: "None of its recorded forks answered." }));
+    rescue.forks.length ? rescueTable(rescue.forks) : el("p", { class: "note", text: "None of its recorded forks answered." }));
+}
+function rescueTable(forks) {
+  const table = sortable("rescue", [
+    { key: "name", label: "Fork", sort: (f) => f.fork },
+    { key: "ahead", label: "Newer commits", n: true, sort: (f) => f.ahead || 0 },
+    { key: "branches", label: "Branches", n: true, sort: (f) => f.branches || 0 },
+    { key: "pushed", label: "Last push", n: true, sort: (f) => f.pushed_at || "" },
+  ], "ahead:desc", (f) => el("tr", {},
+    el("td", {}, el("a", { href: f.url, rel: "noreferrer", text: f.fork })),
+    el("td", { class: "n", text: num(f.ahead) }), el("td", { class: "n", text: num(f.branches) }),
+    el("td", { class: "n", text: day(f.pushed_at) })));
+  table.set(forks);
+  return table.table;
 }
 
 function route() {
