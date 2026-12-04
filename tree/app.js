@@ -417,7 +417,7 @@ function fileBox(f, a, b) {
   let body = null;
   const btn = el("button", { type: "button", "aria-expanded": "false", on: { click: async () => {
     if (body) { body.hidden = !body.hidden; btn.setAttribute("aria-expanded", String(!body.hidden)); return; }
-    body = el("div", { className: "diff" }, el("div", { className: "meta" }, "Loading…"));
+    body = el("div", { className: "diff" }, el("div", { className: "meta busy" }, "Loading…"));
     box.append(body);
     btn.setAttribute("aria-expanded", "true");
     try {

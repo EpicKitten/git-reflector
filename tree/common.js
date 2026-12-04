@@ -80,6 +80,15 @@ const when = (sec) => new Date(sec * 1000).toLocaleString(undefined, { year: "nu
 // "Last updated 3h ago" on pages with an #updated element: when the hourly build last found
 // something new. Checked again every minute while the page is open, so it never goes stale.
 let updatedAt = 0, updatedTimer = 0;
+// A spinner beside a status line while it says it is loading ("Loading…", "Loading 500 of
+// 2,000 commits", "Counting…"), however the page got there. The pages start out saying so.
+for (const id of ["status", "log-count"]) {
+  const box = document.getElementById(id);
+  if (!box) continue;
+  const spin = () => box.classList.toggle("busy", /^(Loading|Counting)\b/.test(box.textContent));
+  new MutationObserver(spin).observe(box, { childList: true, characterData: true, subtree: true });
+  spin();
+}
 function showUpdated(sec) {
   const box = document.getElementById("updated");
   if (!box) return;

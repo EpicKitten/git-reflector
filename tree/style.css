@@ -314,3 +314,9 @@ a, .link { color: var(--accent); }
 #people td button { padding: 1px 8px; font-size: 11px; }
 #people .dim { color: var(--dim); }
 #people tr.target { background: var(--sel); }
+
+/* A spinner before anything that is still loading */
+.busy::before { content: ""; display: inline-block; width: .9em; height: .9em; margin-right: 6px; vertical-align: -.12em;
+  border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .busy::before { animation-duration: 2.5s; } }

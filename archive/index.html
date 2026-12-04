@@ -50,6 +50,11 @@
   .thread { border-top: 1px solid var(--line); padding: 8px 0 0; margin: 8px 0 0; }
   .who { font-size: 0.85rem; color: var(--muted); }
   .more { margin: 6px 0 0; }
+  /* A spinner before anything that is still loading */
+  .busy::before { content: ""; display: inline-block; width: .9em; height: .9em; margin-right: 6px; vertical-align: -.12em;
+    border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .busy::before { animation-duration: 2.5s; } }
 </style>
 </head>
 <body>
@@ -60,7 +65,7 @@
   <span class="muted" id="status"></span>
 </header>
 <main id="main">
-  <p class="note">Loading…</p>
+  <p class="note busy">Loading…</p>
 </main>
 <noscript>This page needs JavaScript. Every file is also listed as a plain folder: open a repo's folder from the address bar, e.g. /archive/owner/repo/.</noscript>
 <script src="archive.js"></script>

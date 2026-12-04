@@ -41,11 +41,14 @@ async function json(url, fallback) {
   } catch (e) { return fallback; }
 }
 function show(...kids) { main.replaceChildren(...kids); window.scrollTo(0, 0); }
+// "Loading…" with a spinner, while the files are fetched
+const loadingNote = () => el("p", { class: "note busy", text: "Loading…" });
 
 // --- every repo ---------------------------------------------------------------
 
 async function list() {
   document.title = "Repo archive";
+  show(loadingNote());
   const idx = await json("index.json", null);
   if (!idx || !idx.repos.length) {
     show(el("p", { class: "note", text: "Nothing saved yet: the archive fills in over the first runs after each sync." }));
@@ -85,6 +88,7 @@ async function list() {
 async function repo(name) {
   document.title = name + " - Repo archive";
   document.getElementById("status").textContent = "";
+  show(loadingNote());
   const [info, releases, forks, rescue, idx] = await Promise.all([
     json(path(name, "repo.json"), null), json(path(name, "releases.json"), []),
     json(path(name, "forks.json"), []), json(path(name, "rescue.json"), null), json("index.json", { repos: [] })]);
@@ -105,7 +109,7 @@ async function repo(name) {
   if (rescue) views.rescue = ["Fork rescue", rescue.forks.length, () => rescueList(name, rescue)];
   async function open(key) {
     for (const b of tabs.children) b.setAttribute("aria-pressed", b.dataset.key === key);
-    pane.replaceChildren(el("p", { class: "note", text: "Loading…" }));
+    pane.replaceChildren(loadingNote());
     pane.replaceChildren(await views[key][2]());
   }
   for (const [key, [label, count]] of Object.entries(views)) {

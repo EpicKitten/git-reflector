@@ -24,7 +24,7 @@
   <label id="pulls-wrap" hidden><input id="pulls" type="checkbox"> Pull requests</label>
   <a id="full-tree" class="button" href="/tree" target="_blank" rel="noopener">Full-page tree</a>
   <button id="compare-open" type="button">Compare</button>
-  <span id="status"></span>
+  <span id="status">Loading…</span>
   <button id="refresh" type="button" class="accent" hidden>New commits: refresh</button>
 </header>
 <main>
@@ -37,7 +37,7 @@
     <div id="log-head">
       <strong id="log-title"></strong>
       <select id="branch" aria-label="Branch" hidden></select>
-      <span id="log-count"></span>
+      <span id="log-count">Loading…</span>
     <select id="go-event" aria-label="Jump to a milestone" hidden></select>
   <select id="go-dead" aria-label="Jump to a dead repo" hidden></select>
     <label id="graph-size" hidden>Tree width <input id="graph-range" type="range" min="40" step="10"></label>
