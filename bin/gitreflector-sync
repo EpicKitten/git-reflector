@@ -224,7 +224,7 @@ while IFS= read -r line || [ -n "$line" ]; do
         fi
         if [ -f "$marker" ]; then
             rm -f "$marker"; log "BACK $owner/$repo is available again"
-            event back "$owner/$repo" "$owner/$repo is available on GitHub again" "Backups resume from $url"
+            event back "$owner/$repo" "$owner/$repo is available on its git host again" "Backups resume from $url"
         fi
         [ "${SAVE_WIKIS:-1}" = 1 ] && sync_wiki "$owner" "$repo" "$u"
         ok=$((ok+1))
@@ -245,7 +245,7 @@ while IFS= read -r line || [ -n "$line" ]; do
         if [ -n "$why" ]; then
             if [ ! -f "$marker" ]; then
                 log "GONE $owner/$repo ($why)$( [ -d "$dir" ] && echo '; keeping your existing copy' || echo '; no copy was ever made')"
-                event gone "$owner/$repo" "$owner/$repo is no longer accessible on GitHub" \
+                event gone "$owner/$repo" "$owner/$repo is no longer accessible on its git host" \
                     "Reason: $why. $( [ -d "$dir" ] && echo 'The last backup is preserved here.' || echo 'No backup was made before it disappeared.')"
             fi
             touch "$marker"; gone=$((gone+1))
@@ -316,7 +316,7 @@ def item(when, kind, repo, title, detail):
 print('<?xml version="1.0" encoding="UTF-8"?>')
 print('<rss version="2.0"><channel>')
 print(f"<title>Git backups: repository updates</title><link>{escape(cgit)}</link>")
-print("<description>New backups, new commits, tags, pull requests and releases, and repos that disappeared from GitHub</description>")
+print("<description>New backups, new commits, tags, pull requests and releases, and repos that disappeared from their git host</description>")
 for r in rows:
     print(item(*r))
 print("</channel></rss>")
