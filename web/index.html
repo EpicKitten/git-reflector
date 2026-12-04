@@ -339,6 +339,14 @@
     tl.textContent = "";
     tl.append(bold(meta.repos.length.toLocaleString()), " projects");
     if (marks) tl.append(" · ", bold(marks.toLocaleString()), " milestone" + (marks === 1 ? "" : "s"));
+    // News from news.txt, with how many are good, bad and neutral on hover
+    var news = meta.news || [];
+    if (news.length) {
+      var tones = { good: 0, bad: 0, neutral: 0 };
+      news.forEach(function (n) { tones[n.tone in tones ? n.tone : "neutral"]++; });
+      tl.append(" · ", bold(news.length.toLocaleString()), " news item" + (news.length === 1 ? "" : "s"));
+      tl.title = "News: " + tones.good + " good, " + tones.bad + " bad, " + tones.neutral + " neutral";
+    }
     if (meta.contributors != null) {
       var pe = document.getElementById("people-stat");
       pe.textContent = "";
