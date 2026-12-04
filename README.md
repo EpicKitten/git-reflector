@@ -111,17 +111,55 @@ or set `AUTO_UPDATE=0` and run `update.sh` yourself.
 
 ### Several domains
 
-Homepage on each domain, cgit on each domain's `git.` subdomain:
+One server can show the same mirrors on several domains. Each domain gets its own
+homepage, and cgit moves to that domain's `git.` subdomain:
+
+| Address | What |
+|---|---|
+| `<domain>/` | homepage, with that domain's name and clone commands, and links to the other domains |
+| `git.<domain>/` | cgit, titled `git.<domain>`, with links back to that domain's homepage, torrents and feeds |
+| `/tree/`, `/timeline/`, `/archive/`, `/torrents/`, `/snapshots/`, `/git/`, `/.well-known/` | the same on every name |
+| `<domain>/repos/...` | old cgit links: redirect to `git.<domain>/...` |
+
+**Before you run it**, for each domain:
+
+1. **DNS:** records for `<domain>` and `git.<domain>` pointing at this server
+   (proxied, if you use Cloudflare).
+2. **Certificate:** one that covers both `<domain>` and `git.<domain>` (a
+   `*.<domain>, <domain>` certificate does), saved as `/etc/pki/tls/certs/<domain>.pem`
+   and `/etc/pki/tls/private/<domain>.key`. A Cloudflare origin certificate works; set
+   the zone's SSL/TLS mode to Full (strict). The first domain may skip this and keep
+   the certificate already in the nginx config. The script checks each certificate and
+   changes nothing if one is missing.
+
+**Run it** with every domain, the main one first. Always name them: run without
+domains, it falls back to this project's own two.
 
 ```sh
 sudo tools/split-domains.sh example.com example.org
 ```
 
-Each domain needs its own TLS certificate covering `<domain>` and `git.<domain>`
-(a Cloudflare origin certificate: `/etc/pki/tls/certs/<domain>.pem` and
-`/etc/pki/tls/private/<domain>.key`). The first domain may reuse the certificate
-already in the nginx config. Also set `CGIT_URL=https://git.<first domain>/` in
-`/etc/gitreflector/config.env` so the updates feed links to the right place.
+It backs up the nginx config and `/etc/cgitrc` first, and puts them back if `nginx -t`
+rejects the new config. At the end it prints the commands to undo it.
+
+**Afterwards:**
+
+- In `/etc/gitreflector/config.env`, set `DOMAIN` to the main domain and
+  `CGIT_URL=https://git.<main domain>/`, so feeds, clone URLs, web seeds and the tree
+  view's commit links point at the right place.
+- The links to the other domains at the top of each homepage come from the list near
+  the top of `web/index-multi.html`, which names this project's own domains. Edit it to
+  match yours. That edit is a local change in the checkout: if a later version changes
+  the same file, `update.sh` stops rather than overwrite it, and you merge by hand.
+- **Adding or removing a domain later:** run the script again with the whole new list.
+  It writes the nginx config from scratch each time, so a domain you leave out is
+  dropped.
+- **Updates** keep the layout: `update.sh` sees it and writes one homepage per domain
+  named in the nginx config.
+- cgit's page cache is kept per name (`cache-root=/var/cache/cgit/$HTTP_HOST`), and
+  each `git.<domain>` has its own title and header in `/etc/gitreflector/cgit-sites/`
+  and `/etc/gitreflector/cgit-header-<domain>.html`. Running the script again rewrites
+  those, so make lasting changes to the header in the script.
 
 ## What you get
 
