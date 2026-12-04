@@ -71,7 +71,7 @@ operator already has.
 There is no test suite. Before committing:
 
 ```sh
-for f in bin/gitreflector-sync bin/gitreflector-torrent update.sh setup-*.sh tools/*.sh; do bash -n "$f"; done
+for f in bin/gitreflector-sync bin/gitreflector-torrent bin/gitreflector-doctor update.sh setup-*.sh tools/*.sh; do bash -n "$f"; done
 python3 -B -m py_compile bin/gitreflector-tree bin/gitreflector-github tools/nginx-well-known.py
 node --check tree/*.js archive/archive.js
 ```

@@ -31,6 +31,7 @@ bin/gitreflector-sync     hourly: fetch every repo, record events, write stats +
 bin/gitreflector-torrent  every 12h: hard-linked snapshot, torrent, magnet link, torrent RSS feed
 bin/gitreflector-tree     hourly: the tree view's pages and data, from the mirrors
 bin/gitreflector-github   hourly: the repo archive: release files, issues, forks from the GitHub API (time-limited)
+bin/gitreflector-doctor   checks the install and says what is wrong, with a fix for each problem
 archive/               the repo archive's page, installed to ARCHIVE_ROOT
 tree/                  tree view pages and scripts, installed to /usr/local/share/gitreflector/tree
 categories.txt         example tree view categories, installed to /etc/gitreflector/
@@ -372,7 +373,30 @@ systemctl list-timers gitreflector.timer           # next run
 journalctl -u gitreflector                         # logs (progress, NEW, GONE, FAIL)
 ls /var/lib/gitreflector/gone                      # repos gone upstream
 sudo du -sh /srv/git/mirrors /srv/snapshots     # real disk use (one du counts hard links once)
+sudo gitreflector-doctor                           # health check: what is wrong, and how to fix it
 ```
+
+### Doctor
+
+`sudo gitreflector-doctor` checks the whole install and prints a line per check, with a
+hint under each warning or problem; `-q` shows only those. It only reads, never changes
+anything, and exits 1 when something is wrong (so it can run from a monitoring job).
+It looks at:
+
+- **Settings:** `config.env`, `DOMAIN`, the repo list
+- **Programs:** git (2.32+), curl, python3, nginx, mktorrent, cgit and git-reflector's own commands
+- **User and folders:** the `gitreflector` user can write every folder, and mirrors and
+  snapshots share a filesystem
+- **Disk:** free space against `MIN_FREE_MB`, half-built or set-aside repos, stray copies
+  such as `mirrors.partial`
+- **Service:** the timer is on, how the last run and the last self-update went, a run
+  stuck for hours, error lines in the last day's log
+- **Last sync:** how long ago it finished and how many repos failed, the tree view and
+  the latest torrent
+- **Repo archive:** the GitHub token
+- **Web:** nginx is running and its config is valid, cgit reads the mirrors, the main
+  pages answer (asked of this machine, so DNS doesn't matter), the TLS certificate's expiry
+- **SELinux** (Fedora, RHEL): today's denials for nginx, cgit and git
 
 ### Running a sync now
 

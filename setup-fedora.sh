@@ -46,7 +46,7 @@ install -m 644 config.env /etc/gitreflector/config.env
 [ -e "$REPO_LIST" ] || install -m 644 repos.txt "$REPO_LIST"
 # Lets the nginx user (cgit/git-http-backend) read repos owned by gitreflector
 printf '[safe]\n\tdirectory = *\n' > /etc/gitreflector/www-gitconfig
-install -m 755 bin/gitreflector-sync bin/gitreflector-github bin/gitreflector-torrent bin/gitreflector-tree /usr/local/bin/
+install -m 755 bin/gitreflector-sync bin/gitreflector-github bin/gitreflector-torrent bin/gitreflector-tree bin/gitreflector-doctor /usr/local/bin/
 # The repo archive's page; gitreflector-github writes the data next to it
 install -m 644 archive/index.html archive/archive.js "$ARCHIVE_ROOT/"
 # Tree view pages; gitreflector-tree copies them into $TREE_ROOT with the data
@@ -159,6 +159,7 @@ Done. Next steps:
   1. Edit $REPO_LIST
   2. First run (big repos take a while):  systemctl start --no-block gitreflector.service; journalctl -fu gitreflector
      Follow it with:                      journalctl -fu gitreflector
+     Check the install any time with:     gitreflector-doctor
   3. TLS:  dnf install certbot python3-certbot-nginx && certbot --nginx -d $DOMAIN
   4. After the first sync, check SELinux is happy:  sudo tools/selinux-fix.sh --check
 

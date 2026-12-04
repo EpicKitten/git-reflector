@@ -1,0 +1,319 @@
+#!/usr/bin/env bash
+# Checks a git-reflector install and says what is wrong, with a hint for each problem.
+#
+#   sudo gitreflector-doctor        # every check
+#   sudo gitreflector-doctor -q     # only warnings and problems
+#
+# It only reads: nothing is changed, started or fixed. Exit status 0 when nothing is
+# wrong (warnings allowed), 1 when something is. Run it as root to see everything
+# (service logs, nginx's config test, other users' files).
+set -uo pipefail
+
+CONFIG=${GITREFLECTOR_CONFIG:-/etc/gitreflector/config.env}
+USER_=${GIT_USER:-gitreflector}
+quiet=0
+case "${1:-}" in
+    -q|--quiet) quiet=1 ;;
+    -h|--help) sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    "") ;;
+    *) echo "usage: $0 [-q]"; exit 2 ;;
+esac
+
+if [ -t 1 ]; then G=$'\e[32m' Y=$'\e[33m' R=$'\e[31m' B=$'\e[1m' D=$'\e[2m' N=$'\e[0m'; else G="" Y="" R="" B="" D="" N=""; fi
+problems=0 warnings=0 section=""
+head_() { section=$1; [ "$quiet" = 1 ] || printf '\n%s%s%s\n' "$B" "$1" "$N"; }
+# A section's title is printed before its first line in quiet mode too, so warnings have context
+title() { if [ "$quiet" = 1 ] && [ -n "$section" ]; then printf '\n%s%s%s\n' "$B" "$section" "$N"; section=""; fi; }
+ok()   { [ "$quiet" = 1 ] || printf '  %s✓%s %s\n' "$G" "$N" "$1"; }
+warn() { title; printf '  %s!%s %s\n' "$Y" "$N" "$1"; [ -n "${2:-}" ] && printf '    %s→ %s%s\n' "$D" "$2" "$N"; warnings=$((warnings + 1)); }
+bad()  { title; printf '  %s✗%s %s\n' "$R" "$N" "$1"; [ -n "${2:-}" ] && printf '    %s→ %s%s\n' "$D" "$2" "$N"; problems=$((problems + 1)); }
+info() { [ "$quiet" = 1 ] || printf '    %s%s%s\n' "$D" "$1" "$N"; }
+have() { command -v "$1" >/dev/null 2>&1; }
+plural() { if [ "$1" = 1 ]; then echo "1 $2"; else echo "$1 ${2}s"; fi; }
+# Age of a file or a time, as "3h 12m"
+ago() { local s=$1; [ "$s" -lt 0 ] && s=0; if [ "$s" -ge 86400 ]; then echo "$((s / 86400))d $((s % 86400 / 3600))h"; elif [ "$s" -ge 3600 ]; then echo "$((s / 3600))h $((s % 3600 / 60))m"; else echo "$((s / 60))m"; fi; }
+age_of() { echo $(( $(date +%s) - $(stat -c %Y "$1") )); }
+as_user() { if [ "$(id -u)" = 0 ]; then runuser -u "$USER_" -- "$@"; else sudo -n -u "$USER_" "$@" 2>/dev/null; fi; }
+
+printf '%sgit-reflector doctor%s  %s\n' "$B" "$N" "$(date -u '+%Y-%m-%d %H:%M UTC')"
+[ "$(id -u)" = 0 ] || warn "not running as root: some checks are skipped or may be wrong" "sudo $0"
+
+# --- Settings -------------------------------------------------------------------
+head_ "Settings"
+if [ ! -r "$CONFIG" ]; then
+    bad "$CONFIG is missing or unreadable" "run setup-debian.sh or setup-fedora.sh, or set GITREFLECTOR_CONFIG"
+    printf '\n%s%d problem(s)%s: nothing else can be checked without the settings\n' "$R" "$problems" "$N"
+    exit 1
+fi
+# shellcheck source=/dev/null
+. "$CONFIG"
+ok "$CONFIG"
+case "${DOMAIN:-}" in
+    "") bad "DOMAIN is not set" "set DOMAIN in $CONFIG, then re-run setup" ;;
+    git.example.com|example.com) bad "DOMAIN is still the example ($DOMAIN)" "set DOMAIN in $CONFIG, then re-run setup" ;;
+    *) ok "domain: ${SCHEME:-https}://$DOMAIN" ;;
+esac
+REPO_LIST=${REPO_LIST:-/etc/gitreflector/repos.txt}
+if [ -r "$REPO_LIST" ]; then
+    listed=$(sed 's/#.*//' "$REPO_LIST" | grep -c '[^[:space:]]' || true)
+    if [ "$listed" -gt 0 ]; then ok "$(plural "$listed" repo) listed in $REPO_LIST"; else warn "$REPO_LIST lists no repos" "add one URL per line"; fi
+else
+    bad "$REPO_LIST is missing" "create it with one repo URL per line"
+fi
+for k in MIRROR_ROOT SNAPSHOT_ROOT TORRENT_ROOT STATE_DIR; do
+    [ -n "${!k:-}" ] || bad "$k is not set in $CONFIG" "copy it from the repo's config.env"
+done
+TREE_ROOT=${TREE_ROOT:-/srv/www/tree} ARCHIVE_ROOT=${ARCHIVE_ROOT:-/srv/archive}
+
+# --- Programs -------------------------------------------------------------------
+head_ "Programs"
+for p in git curl python3 nginx mktorrent; do
+    if have "$p"; then ok "$p"; else bad "$p is not installed" "install it with your package manager (apt or dnf)"; fi
+done
+if have git; then
+    gv=$(git --version | awk '{print $3}')
+    # --geometric repacking (the sync's) needs git 2.32
+    if printf '2.32\n%s\n' "$gv" | sort -V -C; then info "git $gv"; else warn "git $gv is old; 2.32 or newer is expected" "update git"; fi
+fi
+cgit_bin=""
+for c in /usr/lib/cgit/cgit.cgi /usr/libexec/cgit/cgit.cgi /var/www/cgi-bin/cgit /usr/share/webapps/cgit/cgit; do [ -x "$c" ] && cgit_bin=$c && break; done
+if [ -n "$cgit_bin" ]; then ok "cgit ($cgit_bin)"; else warn "cgit not found in the usual places" "install cgit"; fi
+missing=0
+for b in gitreflector-sync gitreflector-github gitreflector-tree gitreflector-torrent; do
+    [ -x "/usr/local/bin/$b" ] || { bad "/usr/local/bin/$b is missing" "run update.sh from the git-reflector checkout"; missing=1; }
+done
+[ "$missing" = 0 ] && ok "git-reflector's commands are installed"
+
+# --- User and folders -----------------------------------------------------------
+head_ "User and folders"
+if id "$USER_" >/dev/null 2>&1; then ok "user $USER_"; else bad "user $USER_ does not exist" "re-run setup"; fi
+for k in MIRROR_ROOT SNAPSHOT_ROOT TORRENT_ROOT STATE_DIR TREE_ROOT ARCHIVE_ROOT; do
+    d=${!k:-}
+    [ -n "$d" ] || continue
+    if [ ! -d "$d" ]; then bad "$k: $d does not exist" "install -d -o $USER_ -g $USER_ -m 2775 $d"; continue; fi
+    if as_user test -w "$d"; then ok "$k: $d"
+    elif [ "$(id -u)" = 0 ]; then bad "$k: $USER_ cannot write to $d" "chown -R $USER_:$USER_ $d"
+    else ok "$k: $d"; fi
+done
+if [ -d "${MIRROR_ROOT:-}" ] && [ -d "${SNAPSHOT_ROOT:-}" ]; then
+    if [ "$(stat -c %d "$MIRROR_ROOT")" = "$(stat -c %d "$SNAPSHOT_ROOT")" ]; then
+        ok "mirrors and snapshots share a filesystem (snapshots are hard links)"
+    else
+        bad "MIRROR_ROOT and SNAPSHOT_ROOT are on different filesystems: each snapshot would be a full copy" \
+            "move SNAPSHOT_ROOT onto the same filesystem and mount as MIRROR_ROOT"
+    fi
+fi
+
+# --- Disk -----------------------------------------------------------------------
+head_ "Disk"
+if [ -d "${MIRROR_ROOT:-}" ]; then
+    read -r size avail pct mnt < <(df -P -BM "$MIRROR_ROOT" | awk 'NR == 2 {print $2, $4, $5, $6}')
+    size=${size%M} avail=${avail%M} pct=${pct%\%}
+    min=${MIN_FREE_MB:-2048}
+    line="$mnt: ${avail} MB free of ${size} MB (${pct}% used)"
+    if [ "$avail" -lt "$min" ]; then bad "$line; below MIN_FREE_MB ($min), so syncing and archiving have stopped" "free some space, or lower RELEASE_MAX_MB; du -xh --max-depth=2 $mnt | sort -h | tail shows what is big"
+    elif [ "$pct" -ge 90 ]; then warn "$line" "the sync stops new repos below MIN_FREE_MB ($min MB)"
+    else ok "$line"; fi
+    if [ "$(id -u)" = 0 ]; then
+        info "mirrors $(du -sh "$MIRROR_ROOT" 2>/dev/null | cut -f1), archive $(du -sh "$ARCHIVE_ROOT" 2>/dev/null | cut -f1)"
+    fi
+fi
+# Leftovers: half-built repos from a sync that was cut off, and repos it set aside
+if [ -d "${MIRROR_ROOT:-}" ]; then
+    partial=$(find "$MIRROR_ROOT" -mindepth 2 -maxdepth 2 -name '.*.partial' -mmin +180 2>/dev/null | wc -l)
+    broken=$(find "$MIRROR_ROOT" -mindepth 2 -maxdepth 2 -name '.*.broken-*' 2>/dev/null | wc -l)
+    [ "$partial" -gt 0 ] && warn "$partial half-built repo folder(s) older than 3 hours (.<repo>.git.partial)" \
+        "they are rebuilt by the next sync; delete them if no sync is running: find $MIRROR_ROOT -mindepth 2 -maxdepth 2 -name '.*.partial'"
+    [ "$broken" -gt 0 ] && warn "$broken broken repo(s) set aside by the sync (.<repo>.git.broken-*)" \
+        "look inside before deleting: find $MIRROR_ROOT -mindepth 2 -maxdepth 2 -name '.*.broken-*'"
+    for d in "$MIRROR_ROOT".partial "$MIRROR_ROOT".old "$MIRROR_ROOT".bak; do
+        [ -d "$d" ] && warn "$d exists ($(du -sh "$d" 2>/dev/null | cut -f1)); git-reflector does not use it" \
+            "if it holds repos, import them: tools/import-mirrors.sh $d"
+    done
+fi
+
+# --- Service --------------------------------------------------------------------
+head_ "Service"
+if have systemctl && [ "$(systemctl show -p LoadState --value gitreflector.service 2>/dev/null)" != loaded ]; then
+    bad "gitreflector.service is not installed" "re-run setup"
+elif have systemctl; then
+    if systemctl is-enabled --quiet gitreflector.timer 2>/dev/null && systemctl is-active --quiet gitreflector.timer; then
+        next=$(systemctl show -p NextElapseUSecRealtime --value gitreflector.timer 2>/dev/null)
+        ok "the hourly timer is on${next:+ (next run $next)}"
+    else
+        bad "gitreflector.timer is not enabled and running, so nothing syncs" "systemctl enable --now gitreflector.timer"
+    fi
+    state=$(systemctl show -p ActiveState --value gitreflector.service 2>/dev/null)
+    result=$(systemctl show -p Result --value gitreflector.service 2>/dev/null)
+    if [ "$state" = activating ]; then
+        since=$(systemctl show -p InactiveExitTimestamp --value gitreflector.service 2>/dev/null)
+        s=$(date -d "$since" +%s 2>/dev/null || echo 0)
+        run=$(( $(date +%s) - s ))
+        if [ "$s" -gt 0 ] && [ "$run" -gt 10800 ]; then
+            warn "a run has been going for $(ago "$run"): hourly runs are being skipped meanwhile" "journalctl -fu gitreflector shows what it is doing"
+        else
+            ok "a run is going now (for $(ago "$run"))"
+        fi
+    elif [ "$result" = success ] || [ -z "$result" ]; then
+        ok "the last run finished without errors"
+    else
+        bad "the last run failed ($result)" "journalctl -u gitreflector -n 50"
+    fi
+    # The steps marked "-" in the unit may fail without failing the run: their errors are in the log
+    if [ "$(id -u)" = 0 ] && have journalctl; then
+        fails=$(journalctl -u gitreflector --since "-25h" -o cat 2>/dev/null | grep -cE '(^| )FAIL |Traceback|ERROR' || true)
+        if [ "$fails" -gt 0 ]; then
+            warn "$fails error line(s) in the last day's log" "journalctl -u gitreflector --since -25h | grep -E 'FAIL|Traceback|ERROR'"
+        fi
+    fi
+    if [ "${AUTO_UPDATE:-0}" = 1 ]; then
+        if [ -f /etc/systemd/system/gitreflector-update.service ]; then
+            ur=$(systemctl show -p Result --value gitreflector-update.service 2>/dev/null)
+            if [ "$ur" = success ] || [ -z "$ur" ]; then ok "self-update is on and its last run worked"
+            else warn "self-update is on but its last run failed ($ur)" "journalctl -u gitreflector-update -n 30"; fi
+            checkout=$(sed -n 's|^ExecStart=\(.*\)/update.sh.*|\1|p' /etc/systemd/system/gitreflector-update.service)
+            if [ -n "$checkout" ] && [ -d "$checkout/.git" ]; then
+                owner=$(stat -c %U "$checkout")
+                head=$(runuser -u "$owner" -- git -C "$checkout" log -1 --format='%h %s (%cr)' 2>/dev/null)
+                [ -n "$head" ] && info "running $head, from $checkout"
+            fi
+        else
+            warn "AUTO_UPDATE=1 but gitreflector-update.service is not installed" "run update.sh once by hand"
+        fi
+    else
+        info "self-update is off (AUTO_UPDATE=0): run update.sh to update"
+    fi
+else
+    warn "systemctl not found: the service checks are skipped"
+fi
+
+# --- Last sync ------------------------------------------------------------------
+head_ "Last sync"
+stats=${STATS_FILE:-${TORRENT_ROOT:-/srv/www/torrents}/stats.json}
+if [ -r "$stats" ]; then
+    read -r repos last ok_n failed gone preserved < <(python3 - "$stats" <<'PY'
+import json, sys
+s = json.load(open(sys.argv[1]))
+print(s.get("repos", 0), s.get("last_sync", ""), s.get("ok", 0), s.get("failed", 0), s.get("gone", 0), s.get("preserved", 0))
+PY
+)
+    t=$(date -d "$last" +%s 2>/dev/null || echo 0)
+    age=$(( $(date +%s) - t ))
+    if [ "$t" = 0 ]; then warn "no time in $stats"
+    elif [ "$age" -gt 10800 ]; then bad "the last sync finished $(ago "$age") ago" "check the Service section above, then: systemctl start --no-block gitreflector.service"
+    else ok "finished $(ago "$age") ago: $(plural "$repos" repo), $ok_n ok, $gone gone upstream ($preserved kept)"; fi
+    if [ "${failed:-0}" -gt 0 ]; then
+        warn "$(plural "$failed" repo) failed to sync" "journalctl -u gitreflector --since -2h | grep FAIL"
+    fi
+else
+    warn "no stats yet ($stats): the first sync has not finished" "systemctl start --no-block gitreflector.service; journalctl -fu gitreflector"
+fi
+meta="$TREE_ROOT/data/meta.json"
+if [ -r "$meta" ]; then
+    ok "tree view built ($(ago "$(age_of "$meta")") ago; rebuilt only when something changes)"
+else
+    warn "the tree view has not been built yet" "sudo -u $USER_ gitreflector-tree"
+fi
+torrent="${TORRENT_ROOT:-/srv/www/torrents}/latest.torrent"
+if [ -e "$torrent" ]; then
+    a=$(age_of "$torrent") every=$(( ${TORRENT_EVERY_HOURS:-12} * 3600 ))
+    if [ "$a" -gt $(( every * 2 + 7200 )) ]; then
+        warn "the latest torrent is $(ago "$a") old (one is due every ${TORRENT_EVERY_HOURS:-12}h when something changed)" \
+            "sudo -u $USER_ FORCE_TORRENT=1 gitreflector-torrent"
+    else
+        ok "latest torrent built $(ago "$a") ago"
+    fi
+else
+    warn "no torrent yet" "sudo -u $USER_ FORCE_TORRENT=1 gitreflector-torrent"
+fi
+
+# --- Repo archive ---------------------------------------------------------------
+head_ "Repo archive"
+if [ "${SAVE_RELEASES:-1}${SAVE_ISSUES:-1}${SAVE_FORKS:-1}" = 000 ]; then
+    info "off (SAVE_RELEASES, SAVE_ISSUES and SAVE_FORKS are all 0)"
+else
+    tf=${GITHUB_TOKEN_FILE:-/etc/gitreflector/github-token}
+    if [ ! -e "$tf" ]; then
+        warn "no GitHub token ($tf): limited to 60 requests an hour, so archiving is slow" "see 'A GitHub token is strongly recommended' in the README"
+    elif ! as_user test -r "$tf"; then
+        bad "$USER_ cannot read $tf" "chown root:$USER_ $tf; chmod 640 $tf"
+    elif [ ! -s "$tf" ]; then
+        bad "$tf is empty" "paste the token into it"
+    else
+        ok "GitHub token in $tf"
+    fi
+    info "each run may take up to ${GITHUB_MAX_MINUTES:-30} minutes; releases over ${RELEASE_MAX_MB:-2048} MB are listed, not saved"
+fi
+
+# --- Web ------------------------------------------------------------------------
+head_ "Web"
+if have nginx; then
+    if systemctl is-active --quiet nginx 2>/dev/null; then ok "nginx is running"; else bad "nginx is not running" "systemctl enable --now nginx"; fi
+    if [ "$(id -u)" = 0 ]; then
+        if t=$(nginx -t 2>&1); then ok "nginx's configuration is valid"
+        else bad "nginx -t fails: $(printf '%s' "$t" | grep -m1 -i 'emerg\|error')" "nginx -t"; fi
+    fi
+    conf=""
+    for f in /etc/nginx/conf.d/gitreflector.conf /etc/nginx/sites-available/gitreflector; do [ -f "$f" ] && conf="$conf $f"; done
+    if [ -n "$conf" ]; then
+        # shellcheck disable=SC2086
+        grep -q 'gitreflector-tree.inc' $conf || warn "the nginx site doesn't include the tree view's locations" "run tools/install-tree.sh"
+        # shellcheck disable=SC2086
+        grep -q '@gitreflector_rest' $conf || warn "the nginx site has no @gitreflector_rest fallback (needed by /.well-known/)" "run tools/install-tree.sh"
+    else
+        warn "no git-reflector nginx site found" "re-run setup, or tools/split-domains.sh for several domains"
+    fi
+fi
+if [ -r /etc/cgitrc ]; then
+    sp=$(sed -n 's/^scan-path=//p' /etc/cgitrc | tail -1)
+    if [ "$sp" = "${MIRROR_ROOT:-}" ]; then ok "cgit reads $sp"
+    else bad "cgit's scan-path ($sp) is not MIRROR_ROOT (${MIRROR_ROOT:-})" "set scan-path=$MIRROR_ROOT in /etc/cgitrc"; fi
+    cache=$(sed -n 's/^cache-root=//p' /etc/cgitrc | tail -1); cache=${cache%/\$HTTP_HOST}
+    [ -n "$cache" ] && [ ! -d "$cache" ] && warn "cgit's cache folder $cache is missing, so every page is rendered again" "install -d -o <web user> $cache"
+else
+    bad "/etc/cgitrc is missing" "re-run setup"
+fi
+# What a visitor gets, asked of this machine (so DNS and the firewall don't matter)
+if have curl && have nginx && [ -n "${DOMAIN:-}" ]; then
+    port=443; [ "${SCHEME:-https}" = http ] && port=80
+    for path in / /repos/ /torrents/stats.json /tree/; do
+        code=$(curl -sk -o /dev/null -w '%{http_code}' --max-time 15 --resolve "$DOMAIN:$port:127.0.0.1" "${SCHEME:-https}://$DOMAIN$path" 2>/dev/null)
+        case "$code" in
+            200|301|302|304) ok "$path answers $code" ;;
+            000) bad "$path: no answer from nginx on port $port" "systemctl status nginx" ;;
+            *) bad "$path answers $code" "tail /var/log/nginx/error.log" ;;
+        esac
+    done
+    if [ "${SCHEME:-https}" = https ] && have openssl; then
+        end=$(echo | timeout 10 openssl s_client -connect 127.0.0.1:443 -servername "$DOMAIN" 2>/dev/null | openssl x509 -noout -enddate 2>/dev/null | cut -d= -f2)
+        if [ -n "$end" ]; then
+            days=$(( ($(date -d "$end" +%s) - $(date +%s)) / 86400 ))
+            if [ "$days" -lt 0 ]; then bad "the TLS certificate expired $((-days)) days ago" "certbot renew"
+            elif [ "$days" -lt 14 ]; then warn "the TLS certificate expires in $days days" "certbot renew; check certbot.timer is on"
+            else ok "TLS certificate valid for $days more days"; fi
+        else
+            warn "could not read the TLS certificate" "certbot --nginx -d $DOMAIN"
+        fi
+    fi
+fi
+
+# --- SELinux (Fedora and RHEL) --------------------------------------------------
+if have getenforce && [ "$(getenforce 2>/dev/null)" = Enforcing ]; then
+    head_ "SELinux"
+    ok "enforcing"
+    if [ "$(id -u)" = 0 ] && have ausearch; then
+        n=$(ausearch -m avc -ts today 2>/dev/null | grep -cE 'comm="(nginx|cgit|git|fcgiwrap|git-http-backend)' || true)
+        if [ "$n" -gt 0 ]; then warn "$n SELinux denial(s) today for the web side" "tools/selinux-fix.sh --check"
+        else ok "no denials today for nginx, cgit or git"; fi
+    fi
+fi
+
+# --- Summary --------------------------------------------------------------------
+echo
+if [ "$problems" -gt 0 ]; then
+    printf '%s%d problem(s)%s, %d warning(s)\n' "$R" "$problems" "$N" "$warnings"; exit 1
+elif [ "$warnings" -gt 0 ]; then
+    printf '%sNo problems%s, %d warning(s)\n' "$G" "$N" "$warnings"
+else
+    printf '%sAll good%s\n' "$G" "$N"
+fi
