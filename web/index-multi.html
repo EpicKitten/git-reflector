@@ -226,13 +226,17 @@
     if (s < 90) return "any minute";
     var m = Math.round(s / 60); if (m < 90) return "in " + m + " min";
     var h = Math.round(m / 60); if (h < 36) return "in " + h + " h";
-    return "on " + date.toLocaleDateString();
+    return "on " + day(date) + " UTC";
   }
-  // Time of day, with the day when it is not today
+  // Every time on this page is in UTC, the same for every visitor, and says so.
+  // 2026-12-04 05:38 UTC
+  function pad(n) { return (n < 10 ? "0" : "") + n; }
+  function day(date) { return date.getUTCFullYear() + "-" + pad(date.getUTCMonth() + 1) + "-" + pad(date.getUTCDate()); }
+  function hm(date) { return pad(date.getUTCHours()) + ":" + pad(date.getUTCMinutes()); }
+  function utc(date) { return day(date) + " " + hm(date) + " UTC"; }
+  // Time of day in UTC, with the date when it is not today (in UTC)
   function clock(date) {
-    var t = date.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
-    return date.toDateString() === new Date().toDateString() ? t :
-      date.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" }) + " " + t;
+    return day(date) === day(new Date()) ? hm(date) + " UTC" : utc(date);
   }
   function bold(v) { var b = document.createElement("b"); b.textContent = v; return b; }
   function text(url) {
@@ -258,11 +262,11 @@
     set("st-size", size(st.size_bytes));
     var when = new Date(st.last_sync);
     set("st-sync", ago(when));
-    document.getElementById("st-sync").parentNode.title = when.toLocaleString();
+    document.getElementById("st-sync").parentNode.title = "Finished " + utc(when);
     if (st.next_sync) {
       var next = new Date(st.next_sync);
       set("st-next", soon(next));
-      document.getElementById("st-next-box").title = "Every hour; next around " + next.toLocaleString();
+      document.getElementById("st-next-box").title = "Every hour; next around " + utc(next);
       document.getElementById("st-next-box").hidden = false;
     }
     set("st-gone", st.gone.toLocaleString());
@@ -283,7 +287,7 @@
     var el = document.getElementById("torrent-stat");
     el.textContent = "";
     el.append("Latest snapshot ", bold(ago(last)));
-    el.title = "Built " + last.toLocaleString();
+    el.title = "Built " + utc(last);
     if (!next) return;
     if (next.getTime() > Date.now()) el.append(" · next after ", bold(clock(next)));
     else el.append(" · next at the next sync with changes");
@@ -309,7 +313,7 @@
     if (archived) el.append(" · " + archived.toLocaleString() + " rewritten versions kept");
     var built = new Date(meta.checked * 1000);
     el.append(" · updated ", bold(ago(built)));
-    el.title = "Built " + built.toLocaleString() + ", after each sync";
+    el.title = "Built " + utc(built) + ", after each sync";
     var marks = (meta.milestones || []).length, tl = document.getElementById("timeline-stat");
     tl.textContent = "";
     tl.append(bold(meta.repos.length.toLocaleString()), " projects");
@@ -332,7 +336,7 @@
     el.append(b1, " release files (" + size(bytes) + ") · ", b2, " issues and pull requests");
     if (idx.updated) {
       el.append(" · checked ", bold(ago(new Date(idx.updated))));
-      el.title = "Checked " + new Date(idx.updated).toLocaleString() + "; each repo once a day, after the hourly sync";
+      el.title = "Checked " + utc(new Date(idx.updated)) + "; each repo once a day, after the hourly sync";
     }
     document.getElementById("archive").hidden = false;
   }).catch(function () {});
@@ -343,19 +347,15 @@
     var signed = /^Signed: (\d{4}-\d{2}-\d{2})\s*$/m.exec(t);
     var next = /^Next update by: (\d{4}-\d{2}-\d{2})\s*$/m.exec(t);
     if (t.indexOf("-----BEGIN PGP SIGNED MESSAGE-----") !== 0 || !signed || !next) return;
-    function day(s) {
-      return new Date(s + "T00:00:00Z").toLocaleDateString(undefined,
-        { timeZone: "UTC", day: "numeric", month: "short", year: "numeric" });
-    }
     var card = document.getElementById("canary"), el = document.getElementById("canary-stat");
     var b1 = document.createElement("b"), b2 = document.createElement("b");
-    b1.textContent = day(signed[1]); b2.textContent = day(next[1]);
+    b1.textContent = signed[1]; b2.textContent = next[1];
     el.textContent = "";
     if (Date.now() > new Date(next[1] + "T23:59:59Z").getTime()) {
       card.classList.add("lapsed");
-      el.append("Overdue: it was due by ", b2, ". Treat the statement as withdrawn.");
+      el.append("Overdue: it was due by ", b2, " UTC. Treat the statement as withdrawn.");
     } else {
-      el.append("Signed ", b1, " · next update by ", b2);
+      el.append("Signed ", b1, " · next update by ", b2, " UTC");
     }
     document.getElementById("canary-links").hidden = false;
     document.getElementById("canary-verify").hidden = false;
