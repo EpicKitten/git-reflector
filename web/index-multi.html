@@ -61,7 +61,7 @@
   .btn:hover { filter: brightness(1.08); }
   .btn[aria-disabled="true"] { opacity: .45; pointer-events: none; }
   .btn[hidden] { display: none; }
-  .card[hidden] { display: none; }
+  .card[hidden], .actions[hidden] { display: none; }
   .card code {
     background: var(--code); border-radius: 4px; padding: 1px 5px; font-size: 0.82rem;
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; overflow-wrap: anywhere;
@@ -164,16 +164,16 @@
       <div class="actions"><a class="btn primary" href="/archive/">Open archive</a></div>
     </div>
 
-    <!-- Shown only once /canary.txt exists (tools/sign-canary.sh) -->
-    <div class="card" id="canary" hidden>
+    <!-- Always shown; the links appear once /canary.txt is signed (tools/sign-canary.sh) -->
+    <div class="card" id="canary">
       <h2>Warrant canary</h2>
       <p>A signed statement that this site has received no secret warrants, gag orders or demands for visitor data, renewed regularly. If it lapses, assume that has changed.</p>
-      <div class="stat" id="canary-stat">&nbsp;</div>
-      <div class="actions">
+      <div class="stat" id="canary-stat">No signed statement has been published yet.</div>
+      <div class="actions" id="canary-links" hidden>
         <a class="btn primary" href="/canary.txt">Read statement</a>
         <a class="btn" href="/canary-key.asc">Signing key</a>
       </div>
-      <p>This page only reads the dates. Check the signature yourself:
+      <p id="canary-verify" hidden>This page only reads the dates. Check the signature yourself:
         <code>gpg --import canary-key.asc</code> then <code>gpg --verify canary.txt</code></p>
     </div>
   </div>
@@ -355,7 +355,8 @@
     } else {
       el.append("Signed ", b1, " · next update by ", b2);
     }
-    card.hidden = false;
+    document.getElementById("canary-links").hidden = false;
+    document.getElementById("canary-verify").hidden = false;
   }).catch(function () {});
 
   // Magnet link (only exists if the server has transmission-show)

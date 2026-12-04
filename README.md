@@ -255,8 +255,9 @@ large histories. If the other tool already counted them in the same format (a
 
 A signed statement (`canary-statement.txt`, edit it to suit) that the site has had
 no secret legal demands, served at `/canary.txt` with its key at `/canary-key.asc`.
-The homepage shows a card with its dates once it exists, and turns it red when the
-next update is overdue.
+The homepage always has a canary panel: until one is signed it says none has been
+published; after that it shows the dates and links to the statement and key, and
+turns red when the next update is overdue.
 
 Sign it on **your own computer**, never on the server: a canary the server can renew
 by itself keeps saying "all clear" for whoever controls the server. In Git Bash on
