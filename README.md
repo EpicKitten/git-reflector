@@ -98,7 +98,8 @@ already in the nginx config. Also set `CGIT_URL=https://git.<first domain>/` in
 | `/torrents/latest.torrent`, `latest.magnet` | newest snapshot torrent |
 | `/torrents/feed.xml` | RSS of snapshot torrents (for torrent clients) |
 | `/torrents/updates.xml` | RSS of repository updates (new backups, commits, removals) |
-| `/torrents/stats.json` | stats shown on the homepage |
+| `/torrents/stats.json` | stats shown on the homepage, with the last and next sync |
+| `/torrents/schedule.json` | when the last snapshot was built and when the next is due |
 | `/snapshots/latest/<owner>/<repo>.git` | clone the latest snapshot over plain HTTP |
 
 ## How it works

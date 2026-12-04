@@ -97,6 +97,7 @@
     <div><b id="st-repos">&ndash;</b><span>repositories</span></div>
     <div><b id="st-size">&ndash;</b><span>mirrored</span></div>
     <div><b id="st-sync">&ndash;</b><span>last sync</span></div>
+    <div id="st-next-box" hidden><b id="st-next">&ndash;</b><span>next sync</span></div>
     <div id="st-gone-box" title="Deleted, made private or taken down on GitHub"><b id="st-gone">&ndash;</b><span>inaccessible on GitHub</span></div>
   </div>
 
@@ -110,13 +111,26 @@
 
     <div class="card">
       <h2>Tree view</h2>
-      <p>Every project's history side by side: branch lines, forks and merges between projects, a timeline and contributors.</p>
+      <p>Every project's history side by side, as a list or as one zoomable tree, with branch lines and the forks and merges between projects.</p>
       <div class="stat" id="tree-stat">&nbsp;</div>
       <div class="actions">
-        <a class="btn primary" href="/tree/">Open tree view</a>
-        <a class="btn" href="/tree/timeline/">Timeline</a>
-        <a class="btn" href="/tree/contributors/">Contributors</a>
+        <a class="btn primary" href="/tree/">Open list</a>
+        <a class="btn" href="/tree/graph/">Full tree</a>
       </div>
+    </div>
+
+    <div class="card">
+      <h2>Timeline</h2>
+      <p>The commits of every project played back over time, with the moments that mattered marked along the way.</p>
+      <div class="stat" id="timeline-stat">&nbsp;</div>
+      <div class="actions"><a class="btn primary" href="/tree/timeline/">Open timeline</a></div>
+    </div>
+
+    <div class="card">
+      <h2>Contributors</h2>
+      <p>Who wrote how many lines, across all projects or one, for any period. Bots and bulk commits can be left out.</p>
+      <div class="stat" id="people-stat">&nbsp;</div>
+      <div class="actions"><a class="btn primary" href="/tree/contributors/">Open contributors</a></div>
     </div>
 
     <div class="card">
@@ -201,6 +215,22 @@
     var h = Math.round(m / 60); if (h < 36) return h + " h ago";
     return Math.round(h / 24) + " days ago";
   }
+  // A time still to come: "in 40 min", "in 5 h"; one already past says when it was due
+  function soon(date) {
+    var s = Math.round((date.getTime() - Date.now()) / 1000);
+    if (s < -600) return "was due " + clock(date);
+    if (s < 90) return "any minute";
+    var m = Math.round(s / 60); if (m < 90) return "in " + m + " min";
+    var h = Math.round(m / 60); if (h < 36) return "in " + h + " h";
+    return "on " + date.toLocaleDateString();
+  }
+  // Time of day, with the day when it is not today
+  function clock(date) {
+    var t = date.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+    return date.toDateString() === new Date().toDateString() ? t :
+      date.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" }) + " " + t;
+  }
+  function bold(v) { var b = document.createElement("b"); b.textContent = v; return b; }
   function text(url) {
     return fetch(url, { cache: "no-store" }).then(function (r) {
       if (!r.ok) throw new Error(r.status); return r.text();
@@ -225,6 +255,12 @@
     var when = new Date(st.last_sync);
     set("st-sync", ago(when));
     document.getElementById("st-sync").parentNode.title = when.toLocaleString();
+    if (st.next_sync) {
+      var next = new Date(st.next_sync);
+      set("st-next", soon(next));
+      document.getElementById("st-next-box").title = "Every hour; next around " + next.toLocaleString();
+      document.getElementById("st-next-box").hidden = false;
+    }
     set("st-gone", st.gone.toLocaleString());
     document.getElementById("st-gone-box").title =
       "Deleted, made private or taken down on GitHub. " +
@@ -237,18 +273,27 @@
     }).catch(function () {});
   });
 
-  // Latest snapshot time from the RSS feed
-  text("/torrents/feed.xml").then(function (t) {
-    var doc = new DOMParser().parseFromString(t, "application/xml");
-    var item = doc.querySelector("item");
-    if (!item) return;
-    var when = new Date(item.querySelector("pubDate").textContent);
+  // Latest snapshot and when the next is due (schedule.json, written by every torrent
+  // run); older servers only have the RSS feed, which gives the latest one
+  function snapshot(last, next, every) {
     var el = document.getElementById("torrent-stat");
     el.textContent = "";
-    var b = document.createElement("b"); b.textContent = ago(when);
-    el.append("Latest snapshot ", b);
-    el.title = when.toLocaleString();
-  }).catch(function () {});
+    el.append("Latest snapshot ", bold(ago(last)));
+    el.title = "Built " + last.toLocaleString();
+    if (!next) return;
+    if (next.getTime() > Date.now()) el.append(" · next after ", bold(clock(next)));
+    else el.append(" · next at the next sync with changes");
+    el.title += ". One every " + every + " hours, counted from midnight UTC, when something changed.";
+  }
+  text("/torrents/schedule.json").then(function (t) {
+    var sc = JSON.parse(t);
+    snapshot(new Date(sc.last_snapshot), new Date(sc.next_after), sc.every_hours);
+  }).catch(function () {
+    text("/torrents/feed.xml").then(function (t) {
+      var item = new DOMParser().parseFromString(t, "application/xml").querySelector("item");
+      if (item) snapshot(new Date(item.querySelector("pubDate").textContent), null);
+    }).catch(function () {});
+  });
 
   // Tree view: how many projects and commits it shows, from its last hourly build
   text("/tree/data/meta.json").then(function (t) {
@@ -258,18 +303,33 @@
     var b = document.createElement("b"); b.textContent = meta.repos.length.toLocaleString();
     el.append(b, " projects");
     if (archived) el.append(" · " + archived.toLocaleString() + " rewritten versions kept");
-    el.title = "Built " + new Date(meta.checked * 1000).toLocaleString();
+    var built = new Date(meta.checked * 1000);
+    el.append(" · updated ", bold(ago(built)));
+    el.title = "Built " + built.toLocaleString() + ", after each sync";
+    var marks = (meta.milestones || []).length, tl = document.getElementById("timeline-stat");
+    tl.textContent = "";
+    tl.append(bold(meta.repos.length.toLocaleString()), " projects");
+    if (marks) tl.append(" · ", bold(marks.toLocaleString()), " milestone" + (marks === 1 ? "" : "s"));
+    if (meta.contributors != null) {
+      var pe = document.getElementById("people-stat");
+      pe.textContent = "";
+      pe.append(bold(meta.contributors.toLocaleString()), " contributors");
+    }
   }).catch(function () {});
 
   // GitHub archive: shown once gitreflector-github has saved something
   text("/archive/index.json").then(function (t) {
-    var repos = JSON.parse(t).repos, files = 0, bytes = 0, talk = 0;
+    var idx = JSON.parse(t), repos = idx.repos, files = 0, bytes = 0, talk = 0;
     if (!repos.length) return;
     repos.forEach(function (r) { files += r.files || 0; bytes += r.bytes || 0; talk += (r.issues || 0) + (r.pulls || 0); });
     var el = document.getElementById("archive-stat"), b1 = document.createElement("b"), b2 = document.createElement("b");
     b1.textContent = files.toLocaleString(); b2.textContent = talk.toLocaleString();
     el.textContent = "";
     el.append(b1, " release files (" + size(bytes) + ") · ", b2, " issues and pull requests");
+    if (idx.updated) {
+      el.append(" · checked ", bold(ago(new Date(idx.updated))));
+      el.title = "Checked " + new Date(idx.updated).toLocaleString() + "; each repo once a day, after the hourly sync";
+    }
     document.getElementById("archive").hidden = false;
   }).catch(function () {});
 

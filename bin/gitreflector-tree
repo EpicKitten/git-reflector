@@ -713,7 +713,8 @@ def build(cfg, force=False):
     write_pages(cfg, new)
     # meta.json last: the pages read it first, and it names the build the other files belong to.
     write_json(new / "data" / "meta.json", {"fp": fp, "checked": int(time.time()), "repos": repos, "sections": sections,
-                                            "deaths": died, "news": [], "links": links, "milestones": marks})
+                                            "deaths": died, "news": [], "links": links, "milestones": marks,
+                                            "contributors": sum(not f["bot"] for f in folks)})
     for f in new.rglob("*"):
         os.chmod(f, 0o755 if f.is_dir() else 0o644)
 

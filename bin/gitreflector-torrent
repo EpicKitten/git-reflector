@@ -33,8 +33,18 @@ if ! [[ "$every" =~ ^[0-9]+$ ]] || [ "$every" -lt 1 ]; then
 fi
 last=$(stat -c %Y "$STATE_DIR/last-snapshot" 2>/dev/null || echo 0)
 window=$(( every * 3600 ))
+# Public: when the last snapshot was built and from when the next may be (shown on the
+# homepage). Written on every run, so it is right whether or not one is built.
+schedule() {
+    local t; t=$(stat -c %Y "$STATE_DIR/last-snapshot" 2>/dev/null || echo 0)
+    [ "$t" -gt 0 ] || return 0
+    printf '{"last_snapshot": "%s", "next_after": "%s", "every_hours": %d}\n' "$(date -u -d "@$t" +%FT%TZ)" \
+        "$(date -u -d "@$(( (t / window + 1) * window ))" +%FT%TZ)" "$every" > "$TORRENT_ROOT/schedule.json.tmp" &&
+        chmod 644 "$TORRENT_ROOT/schedule.json.tmp" && mv "$TORRENT_ROOT/schedule.json.tmp" "$TORRENT_ROOT/schedule.json"
+}
 if [ "${FORCE_TORRENT:-0}" != 1 ] && [ $(( last / window )) -eq $(( $(date +%s) / window )) ]; then
     log "torrent built $(date -u -d "@$last" +%FT%TZ); next one after $(date -u -d "@$(( (last / window + 1) * window ))" +%FT%TZ)"
+    schedule
     exit 0
 fi
 
@@ -72,6 +82,7 @@ prev=$(cat "$STATE_DIR/last-snapshot" 2>/dev/null || true)
 if [ -n "$prev" ] && [ -d "$SNAPSHOT_ROOT/$prev" ] && \
    [ "$fingerprint" = "$(cat "$STATE_DIR/last-fingerprint" 2>/dev/null || true)" ]; then
     log "no changes since $prev — skipping torrent build"
+    schedule
     exit 0
 fi
 
@@ -258,6 +269,7 @@ fi
 
 printf '%s\n' "$fingerprint" > "$STATE_DIR/last-fingerprint"
 printf '%s\n' "$name" > "$STATE_DIR/last-snapshot"
+schedule
 
 # --- 5. Prune old snapshots ----------------------------------------------------
 mapfile -t all < <(find "$SNAPSHOT_ROOT" -mindepth 1 -maxdepth 1 -type d -name 'git-mirrors-*' -printf '%f\n' | LC_ALL=C sort)

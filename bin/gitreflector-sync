@@ -254,8 +254,15 @@ if [ -n "${TORRENT_ROOT:-}" ] && [ -d "$(dirname "$STATS_FILE")" ]; then
         [ -d "$MIRROR_ROOT/${m%%@*}/${m#*@}.git" ] && preserved=$((preserved+1))
     done
     size_bytes=$(du -sb "$MIRROR_ROOT" | cut -f1)
-    printf '{"repos": %d, "size_bytes": %d, "last_sync": "%s", "ok": %d, "gone": %d, "preserved": %d, "failed": %d}\n' \
-        "$repos" "$size_bytes" "$(date -u +%FT%TZ)" "$ok" "$gone" "$preserved" "$failed" > "$STATS_FILE.tmp" \
+    # When the timer runs next (it is set as soon as this run started); else the next hour
+    now=$(date +%s) next_sync=""
+    t=$(systemctl show -p NextElapseUSecRealtime --value gitreflector.timer 2>/dev/null || true)
+    if [ -n "$t" ] && [ "$t" != n/a ] && t=$(date -d "$t" +%s 2>/dev/null) && [ "$t" -gt "$now" ]; then
+        next_sync=$(date -u -d "@$t" +%FT%TZ)
+    fi
+    [ -n "$next_sync" ] || next_sync=$(date -u -d "@$(( (now / 3600 + 1) * 3600 ))" +%FT%TZ)
+    printf '{"repos": %d, "size_bytes": %d, "last_sync": "%s", "next_sync": "%s", "ok": %d, "gone": %d, "preserved": %d, "failed": %d}\n' \
+        "$repos" "$size_bytes" "$(date -u +%FT%TZ)" "$next_sync" "$ok" "$gone" "$preserved" "$failed" > "$STATS_FILE.tmp" \
         && chmod 644 "$STATS_FILE.tmp" && mv "$STATS_FILE.tmp" "$STATS_FILE"
 fi
 
