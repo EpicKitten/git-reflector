@@ -24,7 +24,9 @@
     margin: 0; background: var(--bg); color: var(--fg);
     font: 16px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif;
   }
-  main { max-width: 860px; margin: 0 auto; padding: 48px 20px 32px; }
+  /* Full width on every screen; the cards and stats add columns as it widens */
+  main { padding: clamp(24px, 4vw, 48px) clamp(14px, 4vw, 56px) 32px; }
+  .lede, .how p { max-width: 80ch; }
   h1 { font-size: 1.6rem; margin: 0 0 4px; letter-spacing: -0.01em; }
   h1 .host { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
   .lede { color: var(--muted); margin: 0 0 20px; }
