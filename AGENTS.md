@@ -1,0 +1,92 @@
+# AGENTS.md
+
+Notes for AI coding agents (and people) changing gitreflector. README.md covers what it
+does and how to run it; this file covers how to change it safely.
+
+## What this is
+
+A read-only mirror server for public git repos from any git host. There is no
+database, no build step and no package manager. The only daemon is nginx; the rest is
+one hourly systemd oneshot (`gitreflector.service`) that runs, in order:
+`gitreflector-sync` → `gitreflector-github` → `gitreflector-tree` → `gitreflector-torrent`.
+
+- `bin/`: the hourly jobs. Bash (`gitreflector-sync`, `gitreflector-torrent`) and
+  Python 3 with the standard library only (`gitreflector-tree`, `gitreflector-github`).
+- `web/`: the homepage. `tree/`: tree view, timeline and contributors pages.
+  `archive/`: the repo archive page. All plain HTML, CSS and JavaScript, no frameworks.
+- `nginx/`, `cgit/`, `systemd/`: config templates the installers fill in.
+- `setup-debian.sh`, `setup-fedora.sh`: fresh installs. `update.sh`: updates a running
+  server. `tools/install-tree.sh`: brings an older install up to date (config, nginx,
+  folders). `tools/`: one-off helpers.
+
+## Pushing `main` deploys
+
+Servers with `AUTO_UPDATE=1` pull `main` and run `update.sh --auto` before every
+hourly sync. A push to `main` is a release: don't push anything that is half done or
+breaks a running server. Every change has to work on an existing install, not just a
+fresh one. If it needs new config, folders or nginx changes, add them to `update.sh`
+or `tools/install-tree.sh` so they are applied in place, and don't overwrite what the
+operator already has.
+
+## Rules
+
+- **Don't commit the example lists by accident.** `repos.txt`, `categories.txt` and
+  `milestones.txt` are examples, and a maintainer's checkout often has local edits to
+  them. Stage files by name, never `git add -A` or `git add .`. The installers never
+  overwrite the copies in `/etc/gitreflector/`; keep it that way.
+- **Line endings are LF** (`.gitattributes`). Everything runs on Linux. Editors and
+  scripts on Windows must not write CRLF (in Python, `open(..., newline="\n")`).
+- **Keep the two homepages in step.** `web/index.html` (one site) and
+  `web/index-multi.html` (several domains) share most of their markup, CSS and script.
+  A change to one almost always belongs in both.
+- **Keep pages CSP-clean.** The tree view, timeline, contributors and archive are
+  served with a strict Content-Security-Policy (`nginx/tree.inc`): no inline scripts,
+  no inline styles, no outside requests. Scripts and styles go in their own files under
+  `tree/` or `archive/`. A file added under `tree/` also goes in `ASSETS` or `PAGES`
+  in `bin/gitreflector-tree`, so it is installed and its version hash changes.
+- **No new dependencies.** Bash, coreutils, git, curl and Python's standard library
+  are what's there. Both Debian/Ubuntu and Fedora/RHEL must keep working.
+- **Mirrors are never deleted or rewritten.** Work that upstream rewrites or deletes is
+  kept (`refs/archive/`, `refs/forks/`), and repos that disappear are frozen, not
+  removed. Don't add pruning.
+- **Not only GitHub.** The mirror works with any host that serves
+  `https://<host>/<owner>/<repo>`. Text that users see says "git host", not "GitHub".
+  The exception is something that really is about GitHub: the repo archive
+  (`gitreflector-github`, GitHub's API) and the DMCA notices.
+- **Times:** the homepage toggle sets the site-wide choice in localStorage
+  `gitreflector.time` (`"utc"`, the default, or `"local"`). Every page that shows a time
+  follows it, and labels the time with its zone. The timeline can also pick another
+  zone (`tree.zone`). New pages that show times should follow `gitreflector.time` too.
+- **Private data stays private.** Author emails stay in `$STATE_DIR` and never reach
+  published files. Tokens live in files under `/etc/gitreflector/`, never in the repo.
+- **Docs move with the code.** A new setting goes in `config.env` (commented) and in
+  README's settings table; a new file goes in README's Layout list; a new address goes
+  in the "What you get" table.
+
+## Checking a change
+
+There is no test suite. Before committing:
+
+```sh
+for f in bin/gitreflector-sync bin/gitreflector-torrent update.sh setup-*.sh tools/*.sh; do bash -n "$f"; done
+python3 -B -m py_compile bin/gitreflector-tree bin/gitreflector-github tools/nginx-well-known.py
+node --check tree/*.js archive/archive.js
+```
+
+- **Sync:** run it against a few local repos: put `file://` URLs in a test `repos.txt`
+  and point `MIRROR_ROOT`, `STATE_DIR` and the other paths at a scratch folder.
+- **Pages:** serve the folder with `python3 -m http.server --bind 127.0.0.1` and look
+  in a browser at phone (375px) and desktop widths. Check UTC and local time if the page
+  shows times.
+- **nginx changes:** run `nginx -t` with the change on a real install. Say plainly if
+  you couldn't.
+
+## Style
+
+- Comments and user-facing text are plain, short sentences that say what happens and
+  why. Avoid jargon on the pages.
+- Shell scripts use `set -euo pipefail`, except `gitreflector-sync` (`set -uo pipefail`),
+  which has to carry on past one repo's failure. Keep to what both GNU tools and the target
+  distros' bash support.
+- Commit messages: a one-line summary of the change, a short body when the reason
+  isn't obvious.
