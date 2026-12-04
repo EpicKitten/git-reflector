@@ -99,7 +99,7 @@ def config():
         "web": (c.get("GITHUB_WEB") or "https://github.com").rstrip("/"),
         "token": token,
         "every": num("GITHUB_EVERY_HOURS", 24) * 3600,
-        "minutes": num("GITHUB_MAX_MINUTES", 20),
+        "minutes": num("GITHUB_MAX_MINUTES", 30),
         "releases": c.get("SAVE_RELEASES", "1") != "0",
         "issues": c.get("SAVE_ISSUES", "1") != "0",
         "forks": c.get("SAVE_FORKS", "1") != "0",

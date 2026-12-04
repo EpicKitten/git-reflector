@@ -217,7 +217,7 @@ sudo install -m 640 -o root -g gitreflector /dev/null /etc/gitreflector/github-t
 sudo nano /etc/gitreflector/github-token     # paste the token, save
 ```
 
-Each run stops after `GITHUB_MAX_MINUTES` (20) and carries on after the next sync, so
+Each run stops after `GITHUB_MAX_MINUTES` (30) and carries on after the next sync, so
 the first pass, which downloads every release file, never holds up the sync or the
 torrent. After that each repo is checked once every `GITHUB_EVERY_HOURS` (24).
 `sudo -u gitreflector gitreflector-github owner/repo` checks one repo now, without a
@@ -359,7 +359,7 @@ is served for any domain without its own file.
 | `RELEASE_MAX_MB` | `2048` | release files bigger than this are listed, not saved |
 | `GITHUB_TOKEN_FILE` | `/etc/gitreflector/github-token` | file holding a GitHub token (recommended) |
 | `GITHUB_EVERY_HOURS` | `24` | how often each repo's GitHub data is checked |
-| `GITHUB_MAX_MINUTES` | `20` | longest a repo archive run may take |
+| `GITHUB_MAX_MINUTES` | `30` | longest a repo archive run may take |
 | `FORK_RESCUE` | `5` | forks fetched when a repo disappears (`0` = off) |
 | `TORRENT_ARCHIVE` | `1` | put the repo archive in the torrent |
 | `AUTO_UPDATE` | `1` | update git-reflector from its repository before every sync |
