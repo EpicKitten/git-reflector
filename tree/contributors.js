@@ -102,7 +102,7 @@ function syncUrl() {
   const q = Object.entries({ repos: opts.project, mode: opts.mode === "all" ? "all" : "", since: opts.since,
     bulk: opts.bulk ? "1" : "", bots: opts.bots ? "1" : "", sort: opts.sort === "total" ? "" : opts.sort }).filter(([, v]) => v);
   history.replaceState(null, "", location.pathname + (q.length ? `?${new URLSearchParams(q)}` : ""));
-  $("back").href = `${LIST_URL}?${new URLSearchParams(q.filter(([k]) => k === "repos" || k === "mode"))}`;
+  if ($("back")) $("back").href = `${LIST_URL}?${new URLSearchParams(q.filter(([k]) => k === "repos" || k === "mode"))}`;
   $("mode-default").setAttribute("aria-pressed", String(opts.mode === "default"));
   $("mode-all").setAttribute("aria-pressed", String(opts.mode === "all"));
 }

@@ -113,7 +113,9 @@ already in the nginx config. Also set `CGIT_URL=https://git.<first domain>/` in
 | URL | What |
 |---|---|
 | `/` | homepage: links, live stats, clone commands, feeds (the site's address is written into the page at install, so copies on archive.org still name this site) |
-| `/tree/` | tree view: list, `graph/`, `timeline/`, `contributors/` |
+| `/tree/` | tree view: list, and `graph/` for the full tree |
+| `/timeline/` | timeline (built with the tree view) |
+| `/contributors/` | contributors (built with the tree view) |
 | `/archive/` | GitHub archive: releases with their files, issues, pull requests, forks |
 | cgit (`/repos/`, or `git.<domain>/` with split domains) | web viewer |
 | `/git/<owner>/<repo>.git` | `git clone` endpoint (read-only) |
@@ -205,8 +207,8 @@ run as a page on your site.
   a project sidebar sorted into categories, search, and a hover card per project
 - **Full-page tree** (`/tree/graph/`): the whole history as one zoomable tree, with
   where projects start, fork from each other, merge each other's work, and end
-- **Timeline** (`/tree/timeline/`): commits played back over time, per project
-- **Contributors** (`/tree/contributors/`): lines added and removed per person
+- **Timeline** (`/timeline/`, its own site): commits played back over time, per project
+- **Contributors** (`/contributors/`, its own site): lines added and removed per person
 
 Commit links open in cgit (`CGIT_URL`). Projects gone upstream are marked with when
 they went; work that upstream force-pushed over or deleted shows as archived (tick

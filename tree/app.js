@@ -147,9 +147,9 @@ function drawView() {
   $("view-tree").setAttribute("aria-pressed", String(state.view === "tree"));
   $("graph-size").hidden = $("graph-scroll").hidden = !treeShown();
   const only = [...state.selected];
-  $("contributors").href = `${PEOPLE_URL}?${new URLSearchParams({ ...(only.length === 1 ? { repos: only[0] } : {}),
+  if ($("contributors")) $("contributors").href = `${PEOPLE_URL}?${new URLSearchParams({ ...(only.length === 1 ? { repos: only[0] } : {}),
     ...(state.mode === "all" ? { mode: "all" } : {}) })}`;
-  $("timeline").href = `${TIME_URL}?${new URLSearchParams({ ...(only.length ? { repos: only.join(",") } : {}),
+  if ($("timeline")) $("timeline").href = `${TIME_URL}?${new URLSearchParams({ ...(only.length ? { repos: only.join(",") } : {}),
     ...(state.mode === "all" ? { mode: "all" } : {}) })}`;
   $("full-tree").href = `${TREE_URL}?${new URLSearchParams(Object.entries({ repos: [...state.selected].join(","),
     mode: state.mode === "all" ? "all" : "", branch: state.branch, archived: state.archived ? "1" : "",

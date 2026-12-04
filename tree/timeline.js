@@ -678,7 +678,7 @@ $("zone-pick").addEventListener("change", (e) => { remember("zone", e.target.val
 function syncUrl() {
   const q = Object.entries({ repos: opts.repos.join(","), mode: opts.mode === "all" ? "all" : "" }).filter(([, v]) => v);
   history.replaceState(null, "", location.pathname + (q.length ? `?${new URLSearchParams(q)}` : ""));
-  $("back").href = `${LIST_URL}?${new URLSearchParams(q)}`;
+  if ($("back")) $("back").href = `${LIST_URL}?${new URLSearchParams(q)}`;
   $("mode-default").setAttribute("aria-pressed", String(opts.mode === "default"));
   $("mode-all").setAttribute("aria-pressed", String(opts.mode === "all"));
 }

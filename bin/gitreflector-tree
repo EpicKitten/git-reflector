@@ -5,11 +5,12 @@
   gitreflector-tree --force    # rebuild every file, even when nothing changed
   gitreflector-tree --pages    # only refresh the pages and scripts (after an update)
 
-Writes static pages plus data files to TREE_ROOT (default /srv/www/tree):
-  /tree/               every project's commits in one list, with branch lines
-  /tree/graph/         the whole history as one zoomable tree
-  /tree/timeline/      commits played back over time
-  /tree/contributors/  who wrote how many lines
+Writes static pages plus data files to TREE_ROOT (default /srv/www/tree). Three
+separate sites share that one build and its data (/tree/data/):
+  /tree/               tree view: every project's commits in one list, with branch lines
+  /tree/graph/         tree view: the whole history as one zoomable tree
+  /timeline/           commits played back over time       (TREE_ROOT/timeline/)
+  /contributors/       who wrote how many lines             (TREE_ROOT/contributors/)
 
 It reads the mirrors only. All their branches and tags, and any work upstream
 rewrote or deleted (refs/archive/*, kept by gitreflector-sync), are gathered in
@@ -44,7 +45,10 @@ CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'se
        "img-src data:; base-uri 'none'; form-action 'none'")
 # Source page -> folder under TREE_ROOT. Folders give clean addresses with no server rules.
 PAGES = {"index.html": "", "tree.html": "graph", "contributors.html": "contributors", "timeline.html": "timeline"}
-LINKS = {"/tree": "graph", "/contributors": "contributors", "/timeline": "timeline"}
+# Where each page is served (nginx: gitreflector-tree.inc); pages link by these
+BASE = "/tree/"
+LINKS = {"/tree": "/tree/graph/", "/contributors": "/contributors/", "/timeline": "/timeline/"}
+SITES = ("/tree/", "/timeline/", "/contributors/")
 ASSETS = ("app.js", "common.js", "static.js", "tree.js", "contributors.js", "timeline.js", "style.css")
 REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}")
 OTHER = {"key": "other", "label": "Other", "icon": "\U0001f4e6"}
@@ -536,7 +540,8 @@ def write_json(path, obj):
 
 
 def static_page(html, base, ver, cgit):
-    """Makes a page work from files: relative links, the CSP, and where cgit is."""
+    """Makes a page work from files: links to where each site is served, the CSP,
+    and where cgit is. Data, scripts and styles all come from the tree view (base)."""
     def sub(text, a, b):
         if a not in text:
             raise RuntimeError(f"page changed: cannot find {a!r}")
@@ -547,15 +552,15 @@ def static_page(html, base, ver, cgit):
                f'<meta charset="utf-8">\n<meta http-equiv="Content-Security-Policy" content="{CSP}">\n'
                '<meta name="referrer" content="no-referrer">\n<meta name="robots" content="noindex">')
     html = sub(html, '<script src="/common.js"></script>', '<script src="/common.js"></script>\n<script src="/static.js"></script>')
-    html = html.replace('id="back" class="button" href="/"', f'id="back" class="button" href="{base or "./"}"')
-    for link, folder in LINKS.items():
-        html = html.replace(f'href="{link}"', f'href="{base}{folder}/"')
+    html = html.replace('id="back" class="button" href="/"', f'id="back" class="button" href="{base}"')
+    for link, target in LINKS.items():
+        html = html.replace(f'href="{link}"', f'href="{target}"')
     html = html.replace('href="@HOME@"', 'href="/"')  # the gitreflector homepage
     for name in ver:
         html = re.sub(rf'\b(href|src)="/{re.escape(name)}"', rf'\1="{base}{name}?v={ver[name]}"', html)
-    left = [m for m in re.findall(r'\b(?:href|src)="(/[^"]*)"', html) if m != "/"]
+    left = [m for m in re.findall(r'\b(?:href|src)="(/[^"]*)"', html) if m != "/" and not m.startswith(SITES)]
     if left:
-        raise RuntimeError(f"a link on the page was not made relative: {left[0]}")
+        raise RuntimeError(f"a link on the page was not converted: {left[0]}")
     return html
 
 
@@ -570,7 +575,7 @@ def write_pages(cfg, dest):
     ver = {n: hashlib.sha1((cfg["assets"] / n).read_bytes()).hexdigest()[:8] for n in ASSETS}
     files = {n: (cfg["assets"] / n).read_bytes() for n in ASSETS}
     for page, folder in PAGES.items():
-        html = static_page((cfg["assets"] / page).read_text("utf-8"), "../" if folder else "", ver, cfg["cgit"])
+        html = static_page((cfg["assets"] / page).read_text("utf-8"), BASE, ver, cfg["cgit"])
         files[f"{folder}/index.html" if folder else "index.html"] = html.encode("utf-8")
     for name, body in files.items():
         f = dest / name

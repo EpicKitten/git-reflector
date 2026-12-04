@@ -5,7 +5,7 @@
 
 location = /tree { return 301 /tree/; }
 
-# Pages: /tree/, /tree/graph/, /tree/timeline/, /tree/contributors/
+# Pages: /tree/ (list), /tree/graph/ (full tree)
 location /tree/ {
     alias @TREE_ROOT@/;
     index index.html;
@@ -14,6 +14,32 @@ location /tree/ {
     add_header X-Content-Type-Options nosniff always;
     add_header Referrer-Policy no-referrer always;
 }
+
+# Timeline and contributors: sites of their own, built with the tree view and
+# reading its data (/tree/data/)
+location = /timeline { return 301 /timeline/$is_args$args; }
+location = /contributors { return 301 /contributors/$is_args$args; }
+location ^~ /timeline/ {
+    alias @TREE_ROOT@/timeline/;
+    index index.html;
+    charset utf-8;
+    add_header Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" always;
+    add_header X-Content-Type-Options nosniff always;
+    add_header Referrer-Policy no-referrer always;
+}
+location ^~ /contributors/ {
+    alias @TREE_ROOT@/contributors/;
+    index index.html;
+    charset utf-8;
+    add_header Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" always;
+    add_header X-Content-Type-Options nosniff always;
+    add_header Referrer-Policy no-referrer always;
+}
+# Their old addresses inside the tree view (links shared before they moved)
+location = /tree/timeline { return 301 /timeline/$is_args$args; }
+location = /tree/timeline/ { return 301 /timeline/$is_args$args; }
+location = /tree/contributors { return 301 /contributors/$is_args$args; }
+location = /tree/contributors/ { return 301 /contributors/$is_args$args; }
 
 # Data changes with every hourly build.
 location ^~ /tree/data/ {
