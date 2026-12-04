@@ -349,6 +349,37 @@ ls /var/lib/gitreflector/gone                      # repos gone upstream
 sudo du -sh /srv/git/mirrors /srv/snapshots     # real disk use (one du counts hard links once)
 ```
 
+### Running a sync now
+
+The same run the hourly timer starts:
+
+```sh
+sudo systemctl start gitreflector.service && journalctl -fu gitreflector
+```
+
+In order: the self-update (only does anything when the repository has new commits),
+the sync of every repo, the GitHub archive (only the repos that are due, each once a
+day by default), the tree view, and the torrent (only when a new 12-hour window has
+begun and something changed). If a run is already going, this waits for it instead of
+starting a second one. Ctrl+C stops following the log, not the run. The homepage's
+"last sync" and "next sync" change when the sync step finishes.
+
+To make the parts that usually skip run anyway:
+
+```sh
+sudo -u gitreflector FORCE_TORRENT=1 gitreflector-torrent       # a torrent snapshot now
+sudo -u gitreflector gitreflector-github owner/repo other/repo   # archive these repos now, no time limit
+sudo -u gitreflector gitreflector-tree --force                  # rebuild the whole tree view
+```
+
+Only the self-update:
+
+```sh
+sudo systemctl start gitreflector-update.service && journalctl -u gitreflector-update -n 30
+```
+
+To reinstall when there are no new commits, run `sudo ./update.sh` from the checkout.
+
 - **Add a repo:** add its URL to `/etc/gitreflector/repos.txt`.
 - **Dead repo you have a copy of:** remove it from `repos.txt` to freeze it; it stays
   in cgit and in the torrent.
