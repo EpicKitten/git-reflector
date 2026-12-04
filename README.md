@@ -77,6 +77,9 @@ If an update ever needs the data rebuilt, run
 `gitreflector-update.service` runs `update.sh --auto` as root before every hourly sync.
 It fetches from the repository the checkout was cloned from and, only when there are
 new commits, fast-forwards and reinstalls; the sync then runs with the new version.
+Your `repos.txt`, `categories.txt` and `milestones.txt` are never overwritten: the
+server uses its own copies in `/etc/gitreflector/` (installed once, never replaced), and
+any you edited in the checkout are put aside during an update and put back as they were.
 It never overwrites local commits or edits in the checkout, never asks for anything,
 and if it fails the sync runs anyway with what is installed:
 

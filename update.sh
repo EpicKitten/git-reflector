@@ -28,11 +28,34 @@ if [ "$(as_owner git rev-parse HEAD)" = "$(as_owner git rev-parse '@{u}')" ]; th
     # By hand, reinstall anyway (e.g. after editing a file here); unattended, stop here
     [ "$auto" = 1 ] && exit 0
 else
-    # Fast-forward only: local commits or edits that clash are never overwritten
+    # Your own lists in this checkout are never replaced: any you changed are put aside,
+    # the update runs, and they go back exactly as they were (whatever the update did).
+    # The copies the server uses, in /etc/gitreflector, are never touched by updates.
+    keep=(repos.txt categories.txt milestones.txt)
+    aside=$(mktemp -d)
+    restore() {
+        local f
+        for f in "${keep[@]}"; do
+            if [ -e "$aside/$f" ]; then cp -p "$aside/$f" "$f"
+            elif [ -e "$aside/$f.deleted" ]; then rm -f "$f"; fi
+        done
+        rm -rf "$aside"
+    }
+    trap restore EXIT
+    for f in "${keep[@]}"; do
+        as_owner git ls-files --error-unmatch "$f" >/dev/null 2>&1 || continue
+        as_owner git diff --quiet HEAD -- "$f" && continue
+        if [ -e "$f" ]; then cp -p "$f" "$aside/$f"; else touch "$aside/$f.deleted"; fi
+        as_owner git checkout -q HEAD -- "$f"
+        echo "keeping your $f"
+    done
+    # Fast-forward only: local commits, or edits to other files that clash, are never overwritten
     if ! as_owner git merge --ff-only --quiet '@{u}'; then
         echo "cannot fast-forward $(pwd) to the repository's version: it has local commits or changes"
         exit 1
     fi
+    restore
+    trap - EXIT
     echo "updated to $(as_owner git log -1 --format='%h %s')"
 fi
 # The new copy of the installer does the rest; with a tree view already built it only
