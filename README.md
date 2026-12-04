@@ -38,6 +38,7 @@ nginx/                 single-site configs (debian.conf, fedora.conf), the share
 cgit/                  cgitrc template and the header bar snippet
 web/index.html         homepage for a single site
 web/index-multi.html   homepage for several domains (edit the site list near the top)
+tools/render-homepage.sh  writes the homepage with the site's address in it (one per domain)
 tools/split-domains.sh homepage on <domain>, cgit on git.<domain>, for one or more domains
 update.sh              update a running server from this checkout (no rebuild)
 canary-statement.txt   the warrant canary's wording, signed by tools/sign-canary.sh
@@ -89,7 +90,7 @@ already in the nginx config. Also set `CGIT_URL=https://git.<first domain>/` in
 
 | URL | What |
 |---|---|
-| `/` | homepage: links, live stats, clone commands, feeds |
+| `/` | homepage: links, live stats, clone commands, feeds (the site's address is written into the page at install, so copies on archive.org still name this site) |
 | `/tree/` | tree view: list, `graph/`, `timeline/`, `contributors/` |
 | `/archive/` | GitHub archive: releases with their files, issues, pull requests, forks |
 | cgit (`/repos/`, or `git.<domain>/` with split domains) | web viewer |

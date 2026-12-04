@@ -80,7 +80,7 @@ subst() {
 
 echo "==> Homepage"
 install -d -m 755 /srv/www/home
-install -m 644 web/index.html /srv/www/home/index.html
+tools/render-homepage.sh single "$SCHEME" /srv/www/home "$DOMAIN"
 install -d /etc/gitreflector
 install -m 644 cgit/header.html /etc/gitreflector/cgit-header.html
 

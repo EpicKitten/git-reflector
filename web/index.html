@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Git mirrors</title>
+<title>@DOMAIN@</title>
 <meta name="robots" content="noindex">
 <link rel="icon" href="/cgit-static/favicon.ico">
 <link rel="alternate" type="application/rss+xml" title="Repository updates" href="/torrents/updates.xml">
@@ -80,7 +80,7 @@
 </head>
 <body>
 <main>
-  <h1><span class="host" id="host">Git mirrors</span></h1>
+  <h1><span class="host">@DOMAIN@</span></h1>
   <p class="lede">Read-only mirrors of public GitHub repositories, synced hourly and also published as a torrent.</p>
 
   <div class="stats" id="stats" hidden>
@@ -157,9 +157,9 @@
   <section class="how">
     <h2>Using the mirrors</h2>
     <p>Clone a repository:</p>
-    <pre id="clone-cmd">git clone https://&lt;this site&gt;/git/&lt;owner&gt;/&lt;repo&gt;.git</pre>
+    <pre>git clone @SCHEME@://@DOMAIN@/git/&lt;owner&gt;/&lt;repo&gt;.git</pre>
     <p>Clone from the latest snapshot instead, frozen at the time it was taken (no torrent client needed):</p>
-    <pre id="snap-cmd">git clone https://&lt;this site&gt;/snapshots/latest/&lt;owner&gt;/&lt;repo&gt;.git</pre>
+    <pre>git clone @SCHEME@://@DOMAIN@/snapshots/latest/&lt;owner&gt;/&lt;repo&gt;.git</pre>
     <p>Or use a repository from a downloaded torrent (each <code>.git</code> folder is a full repo):</p>
     <pre>git clone &lt;owner&gt;/&lt;repo&gt;.git</pre>
     <p>The snapshot's <code>MANIFEST.tsv</code> lists every repo with its original GitHub URL.</p>
@@ -173,18 +173,15 @@
     <a href="/snapshots/">Snapshot files (HTTP)</a>
     <a href="/torrents/updates.xml">Updates RSS</a>
     <a href="/torrents/feed.xml">Torrent RSS</a>
+    <a href="https://github.com/EpicKitten/gitreflector">Source code (gitreflector on GitHub)</a>
   </footer>
 </main>
 
 <script>
 (function () {
-  // Use whichever address the visitor came in on (the site is served on several)
-  var host = location.hostname;
-  var origin = location.protocol + "//" + location.host;
-  document.title = host;
-  document.getElementById("host").textContent = host;
-  document.getElementById("clone-cmd").textContent =
-    "git clone " + origin + "/git/<owner>/<repo>.git";
+  // This site's address is written in when the page is installed (tools/render-homepage.sh),
+  // never read from the browser: a copy kept by archive.org must still name this site.
+  var origin = "@SCHEME@://@DOMAIN@";
 
   function ago(date) {
     var s = Math.round((Date.now() - date.getTime()) / 1000);
@@ -198,9 +195,6 @@
       if (!r.ok) throw new Error(r.status); return r.text();
     });
   }
-
-  document.getElementById("snap-cmd").textContent =
-    "git clone " + origin + "/snapshots/latest/<owner>/<repo>.git";
 
   function size(bytes) {
     var u = ["B", "KB", "MB", "GB", "TB"], i = 0;

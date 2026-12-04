@@ -22,7 +22,7 @@ for d in "$@"; do
     [[ "$d" =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ ]] || { echo "ERROR: invalid domain: $d"; exit 1; }
     [[ "$d" != git.* ]] || { echo "ERROR: give main domains only ($d); git.<domain> is added automatically"; exit 1; }
 done
-for f in nginx/gitreflector-common.inc nginx/tree.inc nginx/download.inc web/index-multi.html; do
+for f in nginx/gitreflector-common.inc nginx/tree.inc nginx/download.inc web/index-multi.html tools/render-homepage.sh; do
     [ -f "$f" ] || { echo "ERROR: $f missing (run from the repo)"; exit 1; }
 done
 
@@ -98,7 +98,8 @@ restore() {
 
 echo "==> Homepage -> $HOME_DIR"
 install -d -m 755 "$HOME_DIR"
-install -m 644 web/index-multi.html "$HOME_DIR/index.html"
+# One copy per domain, each with its own address written in
+tools/render-homepage.sh multi https "$HOME_DIR" "$@"
 if command -v selinuxenabled >/dev/null && selinuxenabled; then
     if ! matchpathcon -n "$HOME_DIR/index.html" 2>/dev/null | grep -q httpd_sys_content_t; then
         semanage fcontext -a -t httpd_sys_content_t "$HOME_DIR(/.*)?"
@@ -183,7 +184,7 @@ server {
 
     location = / {
         root $HOME_DIR;
-        try_files /index.html =404;
+        try_files /index-\$host.html /index.html =404;
     }
     # The repo browser lives on $g; old links follow it there
     location = /repos { return 301 https://$g/; }

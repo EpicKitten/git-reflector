@@ -15,7 +15,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."   # repo root
 [ "$(id -u)" -eq 0 ] || { echo "run as root"; exit 1; }
-for f in bin/gitreflector-tree bin/gitreflector-github nginx/tree.inc nginx/download.inc archive/index.html web/index.html; do
+for f in bin/gitreflector-tree bin/gitreflector-github nginx/tree.inc nginx/download.inc archive/index.html web/index.html tools/render-homepage.sh; do
     [ -f "$f" ] || { echo "ERROR: $f missing (run from the repo)"; exit 1; }
 done
 CONFIG=/etc/gitreflector/config.env
@@ -110,10 +110,28 @@ fi
 systemctl reload nginx
 
 echo "==> Homepage"
-if [ -f /etc/nginx/gitreflector-common.inc ]; then page=web/index-multi.html; else page=web/index.html; fi
+# The site's address is written into the page (archive.org copies keep naming this site)
 cp -p /srv/www/home/index.html "/srv/www/home/index.html.bak-$stamp" 2>/dev/null || true
-install -m 644 "$page" /srv/www/home/index.html
-echo "    $page -> /srv/www/home/index.html"
+MULTI_CONF=/etc/nginx/conf.d/gitreflector.conf
+if [ -f /etc/nginx/gitreflector-common.inc ] && [ -f "$MULTI_CONF" ]; then
+    # Several domains: one page per domain named in the nginx config (not git.<domain>)
+    mapfile -t sites < <(sed -n 's/^[[:space:]]*server_name[[:space:]]\+\([^;]*\);.*/\1/p' "$MULTI_CONF" |
+                         tr ' ' '\n' | grep -E '^[A-Za-z0-9.-]+$' | grep -v '^git\.' | awk '!seen[$0]++')
+    tools/render-homepage.sh multi "${SCHEME:-https}" /srv/www/home "${sites[@]}"
+    if grep -q 'try_files /index.html =404;' "$MULTI_CONF"; then
+        cp -p "$MULTI_CONF" "$MULTI_CONF.bak-home-$stamp"
+        sed -i 's|try_files /index.html =404;|try_files /index-$host.html /index.html =404;|' "$MULTI_CONF"
+        if nginx -t 2>/dev/null; then
+            systemctl reload nginx
+            echo "    nginx: each domain gets its own homepage"
+        else
+            cp -p "$MULTI_CONF.bak-home-$stamp" "$MULTI_CONF"
+            echo "!!  nginx rejected the per-domain homepage; every domain shows ${sites[0]}'s"
+        fi
+    fi
+else
+    tools/render-homepage.sh single "$SCHEME" /srv/www/home "$DOMAIN"
+fi
 
 echo "==> cgit"
 # Every repo on one index page. Only the old default (100 per page) is replaced, so a
