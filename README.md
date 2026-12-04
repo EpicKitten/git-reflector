@@ -6,13 +6,13 @@ A minimal, read-only mirror of public repositories from git hosts:
 - **cgit** web viewer and read-only **`git clone`** over HTTPS, served by **nginx**
 - **Homepage** with live stats, plus **RSS feeds** for repository updates and torrent snapshots
 - **Torrent snapshot** of all repos **every 12 hours**, served by an HTTP **web seed**, that clients can **update in place**
-- Repos deleted or taken down on GitHub are detected, kept if a copy exists, and rechecked daily
+- Repos deleted or taken down upstream are detected, kept if a copy exists, and rechecked daily
 - Branches **force-pushed over or deleted** upstream keep their old version (`refs/archive/`)
 - **Tree view** at `/tree/`: every project's history side by side as a list, a zoomable
   tree, a timeline and a contributors table, with forks and merges between projects
 - **Repo archive** at `/archive/`: release files, issues and pull request discussions,
-  repo details and forks, kept after GitHub loses them; when a repo disappears, its
-  forks are searched for newer work
+  repo details and forks, kept after the host loses them; when a repo disappears, its
+  forks are searched for newer work (GitHub repos for now; see [Git hosts](#git-hosts))
 
 No database. Only nginx runs all the time; everything else is an hourly systemd job.
 
@@ -26,7 +26,7 @@ repos.txt              example repo list, installed to /etc/gitreflector/repos.t
 bin/gitreflector-sync     hourly: fetch every repo, record events, write stats + updates feed
 bin/gitreflector-torrent  every 12h: hard-linked snapshot, torrent, magnet link, torrent RSS feed
 bin/gitreflector-tree     hourly: the tree view's pages and data, from the mirrors
-bin/gitreflector-github   hourly: release files, issues, forks from the GitHub API (time-limited)
+bin/gitreflector-github   hourly: the repo archive: release files, issues, forks from the GitHub API (time-limited)
 archive/               the repo archive's page, installed to ARCHIVE_ROOT
 tree/                  tree view pages and scripts, installed to /usr/local/share/gitreflector/tree
 categories.txt         example tree view categories, installed to /etc/gitreflector/
@@ -130,6 +130,26 @@ already in the nginx config. Also set `CGIT_URL=https://git.<first domain>/` in
 | `/torrents/schedule.json` | when the last snapshot was built and when the next is due |
 | `/snapshots/latest/<owner>/<repo>.git` | clone the latest snapshot over plain HTTP |
 
+## Git hosts
+
+Any public git host that serves `https://<host>/<owner>/<repo>(.git)` works: GitHub,
+GitLab, Codeberg, Gitea, Forgejo, sourcehut, self-hosted servers, and so on. One URL per
+line in `repos.txt`; hosts can be mixed.
+
+| | GitHub | Gitea / Forgejo / Codeberg | GitLab | Other hosts |
+|---|---|---|---|---|
+| Mirror: branches, tags, cgit, clone, torrent, tree view | yes | yes | yes | yes |
+| Old versions of force-pushed branches (`refs/archive/`) | yes | yes | yes | yes |
+| Pull request commits (`refs/pull/<n>/head`) | yes | yes | no (merge requests use other refs) | no |
+| Wiki (`<repo>.wiki.git`) | yes | yes | yes | if served there |
+| Gone detection (deleted, private, taken down) | yes | yes | yes | from git errors and HTTP 404/410/451 |
+| Repo archive (releases, issues, forks) | yes | not yet | not yet | no |
+| DMCA notices in the tree view | yes | no | no | no |
+
+A repo is named by the last two parts of its URL, `<owner>/<repo>`, whatever the host.
+Two repos with the same owner and name on different hosts would share one mirror, so
+keep those apart; a GitLab project in a subgroup (`group/sub/repo`) is named `sub/repo`.
+
 ## How it works
 
 **Sync** (`bin/gitreflector-sync`) fetches each repo into a bare mirror under
@@ -142,8 +162,8 @@ When upstream force-pushes over a branch, deletes it or moves a tag, the old tip
 kept as `refs/archive/<UTC time>/heads/<branch>` (or `tags/...`) before anything is
 repacked, so that work stays in the mirror, the snapshots and the tree view.
 Every pull request's commits are fetched as `refs/pull/<n>/head` (`FETCH_PULLS`),
-including pull requests from forks that were later deleted; GitHub's ever-changing
-`refs/pull/<n>/merge` are not. A repo's wiki, if it has one, is mirrored next to it
+including pull requests from forks that were later deleted, on hosts that publish
+them (GitHub, Gitea, Forgejo); GitHub's ever-changing `refs/pull/<n>/merge` are not. A repo's wiki, if it has one, is mirrored next to it
 as `<repo>.wiki.git` (`SAVE_WIKIS`): it shows in cgit and goes in the torrent.
 
 **Snapshots** (`bin/gitreflector-torrent`) run after the sync but are built once every
@@ -161,8 +181,9 @@ own snapshot, so nginx alone can serve it; transmission seeding is optional.
 
 ## Repo archive
 
-Git keeps the code; the rest of a GitHub project lives only on GitHub.
-`bin/gitreflector-github` runs after each sync and saves, per repo, under
+Git keeps the code; the rest of a project (releases, issues, forks) lives only on its
+host. For now the archive covers GitHub repos; repos on other hosts are mirrored but
+not archived. `bin/gitreflector-github` runs after each sync and saves, per repo, under
 `/srv/archive/<owner>/<repo>/`:
 
 - **Release files** (`releases/<tag>/`), newest release first, checked against
