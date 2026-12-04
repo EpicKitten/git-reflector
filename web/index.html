@@ -109,14 +109,14 @@
       <h2>Browse repositories</h2>
       <p>Explore code, history and branches in the web viewer, or clone any repo directly.</p>
       <div class="stat" id="repo-stat">&nbsp;</div>
-      <div class="actions"><a class="btn primary" href="/repos/">Open repositories</a></div>
+      <div class="actions"><a class="btn primary" href="/repos/"><span class="emo" aria-hidden="true">📂</span> Open repositories</a></div>
     </div>
 
     <div class="card" id="archive" hidden>
       <h2>Repo archive</h2>
       <p>What git does not carry: release downloads, issue and pull request discussions, and forks. Kept even if the git host loses them.</p>
       <div class="stat" id="archive-stat">&nbsp;</div>
-      <div class="actions"><a class="btn primary" href="/archive/">Open archive</a></div>
+      <div class="actions"><a class="btn primary" href="/archive/"><span class="emo" aria-hidden="true">🗄️</span> Open archive</a></div>
     </div>
 
     <div class="card">
@@ -124,8 +124,8 @@
       <p>Every project's history side by side, as a list or as one zoomable tree, with branch lines and the forks and merges between projects.</p>
       <div class="stat" id="tree-stat">&nbsp;</div>
       <div class="actions">
-        <a class="btn primary" href="/tree/">Open list</a>
-        <a class="btn" href="/tree/graph/">Full tree</a>
+        <a class="btn primary" href="/tree/"><span class="emo" aria-hidden="true">📜</span> Open list</a>
+        <a class="btn" href="/tree/graph/"><span class="emo" aria-hidden="true">🌳</span> Full tree</a>
       </div>
     </div>
 
@@ -133,14 +133,14 @@
       <h2>Timeline</h2>
       <p>The commits of every project played back over time, with the moments that mattered marked along the way.</p>
       <div class="stat" id="timeline-stat">&nbsp;</div>
-      <div class="actions"><a class="btn primary" href="/timeline/">Open timeline</a></div>
+      <div class="actions"><a class="btn primary" href="/timeline/"><span class="emo" aria-hidden="true">⏱️</span> Open timeline</a></div>
     </div>
 
     <div class="card">
       <h2>Contributors</h2>
       <p>Who wrote how many lines, across all projects or one, for any period. Bots and bulk commits can be left out.</p>
       <div class="stat" id="people-stat">&nbsp;</div>
-      <div class="actions"><a class="btn primary" href="/contributors/">Open contributors</a></div>
+      <div class="actions"><a class="btn primary" href="/contributors/"><span class="emo" aria-hidden="true">👥</span> Open contributors</a></div>
     </div>
 
     <div class="card">
@@ -148,8 +148,8 @@
       <p>Every repo as a ready-to-clone folder in one torrent. Download it all, or pick the repos you want.</p>
       <div class="stat" id="torrent-stat">&nbsp;</div>
       <div class="actions">
-        <a class="btn primary" href="/torrents/latest.torrent" download>Download .torrent</a>
-        <a class="btn" id="magnet" href="#" hidden title="Includes the web seed and a link to the .torrent file. If your client waits for peers, use Download .torrent instead.">Magnet link</a>
+        <a class="btn primary" href="/torrents/latest.torrent" download><span class="emo" aria-hidden="true">⬇️</span> Download .torrent</a>
+        <a class="btn" id="magnet" href="#" hidden title="Includes the web seed and a link to the .torrent file. If your client waits for peers, use Download .torrent instead."><span class="emo" aria-hidden="true">🧲</span> Magnet link</a>
       </div>
     </div>
 
@@ -157,13 +157,13 @@
       <h2>RSS feeds</h2>
       <p><b>Repository updates:</b> new backups, new commits and tags, and repos that disappear from their git host.</p>
       <div class="actions">
-        <a class="btn primary" href="/torrents/updates.xml">Updates feed</a>
-        <button class="btn copy-feed" type="button" data-feed="/torrents/updates.xml">Copy</button>
+        <a class="btn primary" href="/torrents/updates.xml"><span class="emo" aria-hidden="true">📰</span> Updates feed</a>
+        <button class="btn copy-feed" type="button" data-feed="/torrents/updates.xml">📋 Copy</button>
       </div>
       <p><b>Torrent snapshots:</b> add to your torrent client's RSS downloader and save every snapshot to the same folder. Each new one only downloads what changed.</p>
       <div class="actions">
-        <a class="btn" href="/torrents/feed.xml">Torrent feed</a>
-        <button class="btn copy-feed" type="button" data-feed="/torrents/feed.xml">Copy</button>
+        <a class="btn" href="/torrents/feed.xml"><span class="emo" aria-hidden="true">📡</span> Torrent feed</a>
+        <button class="btn copy-feed" type="button" data-feed="/torrents/feed.xml">📋 Copy</button>
       </div>
     </div>
 
@@ -173,8 +173,8 @@
       <p>A signed statement that this site has received no secret warrants, gag orders or demands for visitor data, renewed regularly. If it lapses, assume that has changed.</p>
       <div class="stat" id="canary-stat">No signed statement has been published yet.</div>
       <div class="actions" id="canary-links" hidden>
-        <a class="btn primary" href="/.well-known/canary.txt">Read statement</a>
-        <a class="btn" href="/.well-known/canary-key.asc">Signing key</a>
+        <a class="btn primary" href="/.well-known/canary.txt"><span class="emo" aria-hidden="true">📄</span> Read statement</a>
+        <a class="btn" href="/.well-known/canary-key.asc"><span class="emo" aria-hidden="true">🔑</span> Signing key</a>
       </div>
       <p id="canary-verify" hidden>This page only reads the dates. Check the signature yourself:
         <code>gpg --import canary-key.asc</code> then <code>gpg --verify canary.txt</code></p>
@@ -416,9 +416,9 @@
   document.querySelectorAll(".copy-feed").forEach(function (btn) {
     btn.addEventListener("click", function () {
       var url = origin + btn.dataset.feed;
-      function done(msg) { btn.textContent = msg; setTimeout(function () { btn.textContent = "Copy"; }, 1600); }
+      function done(msg) { btn.textContent = msg; setTimeout(function () { btn.textContent = "📋 Copy"; }, 1600); }
       if (navigator.clipboard) {
-        navigator.clipboard.writeText(url).then(function () { done("Copied"); }, function () { done(url); });
+        navigator.clipboard.writeText(url).then(function () { done("✅ Copied"); }, function () { done(url); });
       } else { done(url); }
     });
   });
