@@ -78,6 +78,15 @@ nav { width: 270px; flex: none; display: flex; flex-direction: column; border-ri
 #repo-card .foot { margin-top: 8px; padding-top: 6px; border-top: 1px solid var(--line); }
 #repo-card .off { color: var(--warn); }
 #repo-card .hint { color: var(--dim); font-size: 10px; margin-top: 4px; }
+#repo-dup { position: fixed; z-index: 6; width: 300px; padding: 8px 12px; border-radius: 10px; background: var(--panel);
+  border: 1px solid var(--line); border-left: 3px solid var(--x-fork); box-shadow: 0 8px 26px #0005; font-size: 12px; line-height: 1.4; }
+#repo-dup strong { color: var(--x-fork); }
+#repo-dup.same, #repo-dup.copy { border-left-color: var(--event-m1); }
+#repo-dup.same strong, #repo-dup.copy strong { color: var(--event-m1); }
+#repo-dup p { margin: 3px 0 4px; color: var(--dim); }
+#repo-dup ul { margin: 0; padding: 0; list-style: none; }
+#repo-dup li { display: flex; align-items: center; gap: 4px; margin: 2px 0; min-width: 0; }
+#repo-dup li a { color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .repo .n { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .repo .n small { color: var(--dim); display: block; font-size: 11px; overflow: hidden; text-overflow: ellipsis; }
 .repo .w { color: var(--dim); font-size: 11px; white-space: nowrap; text-align: right; }

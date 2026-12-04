@@ -58,7 +58,7 @@ function repoButton(r) {
   if (r.dup) owner.append(el("span", { className: `dup ${r.dup.kind}`, title: dupTitle(r.dup) }, dupText(r.dup)));
   const notices = state.deaths.filter((d) => d.kind === "dmca" && d.repo === r.name && d.url.startsWith("https://github.com/github/dmca/"));
   const takedown = !notices.length && state.deaths.find((d) => d.kind === "dead" && d.repo === r.name && (d.cause === "dmca" || d.cause === "disabled"));
-  const button = el("button", { className: "repo", type: "button", disabled: !r.backed_up, "aria-describedby": "repo-card",
+  const button = el("button", { className: "repo", type: "button", disabled: !r.backed_up, "aria-describedby": r.dup ? "repo-card repo-dup" : "repo-card",
     "aria-pressed": String(state.selected.has(r.name)), on: { click: (e) => pick(r.name, e.ctrlKey || e.metaKey) } },
     dot(r.name), el("span", { className: "n" }, short(r.name), owner), right);
   // Beside the button, not inside it, so it works even when the project cannot be opened.
@@ -85,7 +85,18 @@ function cardSoon(name, item, wait = 350) {
 }
 function cardLater() {
   clearTimeout(cardTimer);
-  cardTimer = setTimeout(() => { $("repo-card").hidden = true; cardFor = ""; }, 200);
+  cardTimer = setTimeout(hideCard, 200);
+}
+function hideCard() { $("repo-card").hidden = $("repo-dup").hidden = true; cardFor = ""; }
+// Under the card: how the project compares with others (the blue line in the list), in full,
+// with a link to each of them.
+function dupPanel(name) {
+  const d = state.repos.find((r) => r.name === name)?.dup, box = $("repo-dup");
+  if (!d?.of?.length) { box.hidden = true; return; }
+  box.className = d.kind;
+  box.replaceChildren(el("strong", {}, dupText(d, true)), el("p", {}, dupTitle(d)),
+    el("ul", {}, ...d.of.map((r) => el("li", {}, dot(r), el("a", { href: `${LIST_URL}?${new URLSearchParams({ repos: r })}`, title: `Show ${r}` }, r)))));
+  box.hidden = false;
 }
 async function showCard(name, item) {
   const card = $("repo-card");
@@ -107,15 +118,20 @@ async function showCard(name, item) {
     el("div", { className: "hint" }, "Ctrl+click to select several"),
   ]));
   card.hidden = false;
-  // Beside the list, level with the project, kept on screen.
-  const box = item.getBoundingClientRect(), h = card.offsetHeight;
-  card.style.left = `${Math.round(box.right + 8)}px`;
-  card.style.top = `${Math.round(Math.max(8, Math.min(box.top - 6, innerHeight - h - 8)))}px`;
+  dupPanel(name);
+  // Beside the list, level with the project, kept on screen, with the duplicate panel under it.
+  const dup = $("repo-dup"), box = item.getBoundingClientRect(), extra = dup.hidden ? 0 : dup.offsetHeight + 6, h = card.offsetHeight + extra;
+  const top = Math.round(Math.max(8, Math.min(box.top - 6, innerHeight - h - 8)));
+  card.style.left = dup.style.left = `${Math.round(box.right + 8)}px`;
+  card.style.top = `${top}px`;
+  dup.style.top = `${top + card.offsetHeight + 6}px`;
 }
-$("repo-card").addEventListener("mouseenter", () => clearTimeout(cardTimer));
-$("repo-card").addEventListener("mouseleave", cardLater);
-$("repos").addEventListener("scroll", () => { $("repo-card").hidden = true; cardFor = ""; });
-document.addEventListener("keydown", (e) => { if (e.key === "Escape") { $("repo-card").hidden = true; cardFor = ""; } });
+for (const id of ["repo-card", "repo-dup"]) {
+  $(id).addEventListener("mouseenter", () => clearTimeout(cardTimer));
+  $(id).addEventListener("mouseleave", cardLater);
+}
+$("repos").addEventListener("scroll", hideCard);
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") hideCard(); });
 function pick(name, multi) {
   if (!multi) { const only = state.selected.size === 1 && state.selected.has(name); state.selected.clear(); if (!only) state.selected.add(name); }
   else if (!state.selected.delete(name)) state.selected.add(name);
