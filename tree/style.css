@@ -275,7 +275,8 @@ a.event-name:hover { text-decoration: underline; }
 .time-page #panels .side { gap: 14px; }
 .time-page #panels .side > section { flex: 1; min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
 .time-page #feed, .time-page #race, .time-page .race { flex: 1; min-height: 0; overflow: hidden; }
-.time-page #updates-wrap { max-height: 40%; }
+.time-page #updates-wrap { max-height: 30vh; }   /* not a %: the row would keep room for every card it cut off */
+.time-page #updates { flex: 1; min-height: 0; overflow: hidden; display: grid; gap: 4px; align-content: start; }
 .splitter { flex: none; position: relative; touch-action: none; outline-offset: -2px; }
 .splitter::after { content: ""; position: absolute; border-radius: 2px; background: var(--line); }
 .splitter:hover::after, .splitter:focus-visible::after, .splitter.dragging::after { background: var(--accent); }
@@ -326,6 +327,8 @@ a.event-name:hover { text-decoration: underline; }
   .time-page #panels { flex: none; grid-template-columns: minmax(0, 1fr) !important; grid-template-rows: auto; }
   .time-page #panels > section, .time-page #panels .side, .time-page #panels .side > section,
   .time-page #feed, .time-page #race, .time-page .race { flex: none; overflow: visible; }
+  .time-page #updates-wrap { max-height: none; }
+  .time-page #updates { flex: none; overflow: visible; }
   #split-v { display: none; }
   #clock { font-size: 18px; }
   .card { grid-template-columns: minmax(0, 110px) minmax(0, 1fr) auto; }
