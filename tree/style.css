@@ -265,7 +265,6 @@ a.event-name:hover { text-decoration: underline; }
 .who { display: flex; gap: 6px; align-items: center; color: var(--dim); font-size: 11px; }
 #panels { display: grid; grid-template-columns: 3fr 2fr; gap: 14px; }
 #updates-wrap { grid-column: 1 / -1; }
-#updates-wrap .h-count { color: var(--dim); font-weight: 400; font-variant-numeric: tabular-nums; }
 /* The timeline fills the window and nothing scrolls: the strip has the height it is given (drag
    the bar under it), the panels share the rest, and the lists show as many rows as fit. */
 .time-page #stage { overflow: hidden; }
