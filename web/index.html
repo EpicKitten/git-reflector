@@ -36,7 +36,15 @@
     overflow: hidden; margin: 0 0 24px;
   }
   .stats[hidden] { display: none; }
-  .timepick { display: flex; align-items: center; gap: 6px; font-size: 0.85rem; color: var(--muted); margin: -8px 0 20px; }
+  /* Fixed in the bottom-right corner; the page leaves room for it below the footer */
+  .timepick {
+    position: fixed; z-index: 10;
+    right: max(12px, env(safe-area-inset-right)); bottom: max(12px, env(safe-area-inset-bottom));
+    display: flex; align-items: center; gap: 6px; padding: 6px 8px 6px 12px;
+    font-size: 0.85rem; color: var(--muted); background: var(--card);
+    border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 4px 18px rgba(0, 0, 0, .18);
+  }
+  body:has(.timepick:not([hidden])) main { padding-bottom: 80px; }
   .timepick[hidden] { display: none; }
   .timepick button {
     font: inherit; padding: 3px 10px; border-radius: 6px; border: 1px solid var(--line);
@@ -91,12 +99,6 @@
 <main>
   <h1><span class="host">@DOMAIN@</span></h1>
   <p class="lede">Read-only mirrors of public GitHub repositories, synced hourly and also published as a torrent.</p>
-  <!-- One setting for the whole site: the tree view, timeline, contributors and archive follow it -->
-  <div class="timepick" id="timepick" role="group" aria-label="Show times in" hidden>
-    Times in
-    <button type="button" data-time="utc" aria-pressed="true">UTC</button>
-    <button type="button" data-time="local" aria-pressed="false">Local time</button>
-  </div>
 
   <div class="stats" id="stats" hidden>
     <div><b id="st-repos">&ndash;</b><span>repositories</span></div>
@@ -206,6 +208,12 @@
     <a href="/torrents/feed.xml">Torrent RSS</a>
     <a href="https://github.com/EpicKitten/gitreflector">Source code (gitreflector on GitHub)</a>
   </footer>
+  <!-- One setting for the whole site: the tree view, timeline, contributors and archive follow it -->
+  <div class="timepick" id="timepick" role="group" aria-label="Show times in" hidden>
+    Times in
+    <button type="button" data-time="utc" aria-pressed="true">UTC</button>
+    <button type="button" data-time="local" aria-pressed="false">Local time</button>
+  </div>
 </main>
 
 <script>
