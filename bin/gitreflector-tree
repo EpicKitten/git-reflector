@@ -3,6 +3,7 @@
 
   gitreflector-tree            # run by gitreflector.service after the sync
   gitreflector-tree --force    # rebuild every file, even when nothing changed
+  gitreflector-tree --pages    # only refresh the pages and scripts (after an update)
 
 Writes static pages plus data files to TREE_ROOT (default /srv/www/tree):
   /tree/               every project's commits in one list, with branch lines
@@ -556,6 +557,40 @@ def static_page(html, base, ver, cgit):
     return html
 
 
+def page_hash(cfg):
+    """Changes when the pages or scripts in TREE_ASSETS change (a gitreflector update)."""
+    return hashlib.sha1("".join(hashlib.sha1((cfg["assets"] / n).read_bytes()).hexdigest()
+                                for n in (*ASSETS, *PAGES)).encode()).hexdigest()[:12]
+
+
+def write_pages(cfg, dest):
+    """Scripts and pages into dest; each file is swapped in whole, so readers never see half."""
+    ver = {n: hashlib.sha1((cfg["assets"] / n).read_bytes()).hexdigest()[:8] for n in ASSETS}
+    files = {n: (cfg["assets"] / n).read_bytes() for n in ASSETS}
+    for page, folder in PAGES.items():
+        html = static_page((cfg["assets"] / page).read_text("utf-8"), "../" if folder else "", ver, cfg["cgit"])
+        files[f"{folder}/index.html" if folder else "index.html"] = html.encode("utf-8")
+    for name, body in files.items():
+        f = dest / name
+        f.parent.mkdir(parents=True, exist_ok=True)
+        tmp = f.with_name(f".{f.name}.tmp")
+        tmp.write_bytes(body)
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, f)
+
+
+def refresh_pages(cfg):
+    """New pages and scripts over the last build's data, without rebuilding it."""
+    if not (cfg["out"] / "data" / "meta.json").is_file():
+        log("no build yet: the first build writes the pages")
+        return 0
+    write_pages(cfg, cfg["out"])
+    cfg["work"].mkdir(parents=True, exist_ok=True)
+    (cfg["work"] / "pages").write_text(page_hash(cfg) + "\n")
+    log("pages and scripts refreshed, data kept")
+    return 0
+
+
 def build(cfg, force=False):
     start = time.time()
     mirrors = find_mirrors(cfg["mirrors"])
@@ -580,12 +615,18 @@ def build(cfg, force=False):
     archived = {r: [e for e in by_repo[r] if e["kind"] == "archived"] for r in names}
     tips = "".join(e["ref"] + "\n" for r in names for e in branches[r] + archived[r])
 
-    # Nothing new since the last build: keep what is there.
+    # Nothing new since the last build: keep the data, and only refresh the pages if an
+    # update changed them. The pages are not part of fp, so an update never forces a rebuild.
     fp = hashlib.sha1(json.dumps([sorted((r, e["oid"]) for r, e in refs.items()), died, sections, section_of, marks,
-                                  cfg["cgit"], [hashlib.sha1((cfg["assets"] / n).read_bytes()).hexdigest()
-                                                for n in (*ASSETS, *PAGES)]], sort_keys=True).encode()).hexdigest()[:12]
-    stamp = cfg["work"] / "built"
-    if not force and stamp.is_file() and stamp.read_text().strip() == fp and (cfg["out"] / "data" / "meta.json").is_file():
+                                  cfg["cgit"]], sort_keys=True).encode()).hexdigest()[:12]
+    stamp, legacy = cfg["work"] / "built-data", cfg["work"] / "built"
+    have = (cfg["out"] / "data" / "meta.json").is_file()
+    if have and not stamp.is_file() and legacy.is_file() and changed == 0:
+        stamp.write_text(fp + "\n")  # built by an older version and no ref moved since: keep it
+    if not force and have and stamp.is_file() and stamp.read_text().strip() == fp:
+        pages = cfg["work"] / "pages"
+        if not pages.is_file() or pages.read_text().strip() != page_hash(cfg):
+            return refresh_pages(cfg)
         log(f"unchanged ({len(names)} projects), nothing to do")
         return 0
 
@@ -667,13 +708,7 @@ def build(cfg, force=False):
             shards.setdefault(c["h"][:2], {})[c["h"]] = [c["at"], c["cn"], c["ct"], c["b"], *n]
     for k, v in shards.items():
         write_json(new / "data" / "d" / f"{k}.json", v)
-    ver = {n: hashlib.sha1((cfg["assets"] / n).read_bytes()).hexdigest()[:8] for n in ASSETS}
-    for n in ASSETS:
-        shutil.copyfile(cfg["assets"] / n, new / n)
-    for page, folder in PAGES.items():
-        (new / folder).mkdir(exist_ok=True)
-        html = static_page((cfg["assets"] / page).read_text("utf-8"), "../" if folder else "", ver, cfg["cgit"])
-        (new / folder / "index.html").write_text(html, "utf-8", newline="\n")
+    write_pages(cfg, new)
     # meta.json last: the pages read it first, and it names the build the other files belong to.
     write_json(new / "data" / "meta.json", {"fp": fp, "checked": int(time.time()), "repos": repos, "sections": sections,
                                             "deaths": died, "news": [], "links": links, "milestones": marks})
@@ -696,6 +731,7 @@ def build(cfg, force=False):
             os.replace(p, dest)
     new.rmdir()
     stamp.write_text(fp + "\n")
+    (cfg["work"] / "pages").write_text(page_hash(cfg) + "\n")
     size = sum(f.stat().st_size for f in out.rglob("*") if f.is_file())
     log(f"{len(names)} projects, {len(commits)} commits ({len(files)} newly read, {new_lines} new line counts), {changed} ref changes, {size / 1e6:.1f} MB in {time.time() - start:.0f}s")
     return 0
@@ -707,6 +743,8 @@ def main():
         print(__doc__)
         return 0
     try:
+        if "--pages" in sys.argv[1:]:
+            return refresh_pages(config())
         return build(config(), force)
     except (RuntimeError, OSError, subprocess.SubprocessError, ValueError) as e:
         log(f"FAILED {e}")

@@ -35,6 +35,7 @@ web/index.html         homepage for a single site
 web/index-multi.html   homepage for several domains (edit the site list near the top)
 tools/split-domains.sh homepage on <domain>, cgit on git.<domain>, for one or more domains
 tools/install-homepage.sh  add the homepage to an existing single-site install
+update.sh              update a running server from this checkout (no rebuild)
 tools/install-tree.sh  add the tree view to an existing install
 tools/migrate-from-gitmirror.sh  move a server installed as gitmirror to the new names
 tools/import-mirrors.sh   import bare mirrors made elsewhere into the mirror tree
@@ -56,9 +57,14 @@ Run the scripts from the repo folder. The repo list on the server is
 ### Updating a server
 
 ```sh
-cd gitreflector && git pull
-sudo tools/install-tree.sh
+sudo gitreflector/update.sh
 ```
+
+It pulls, reinstalls the scripts, pages and settings, and swaps in the new tree view
+pages over the data already built. Nothing is rebuilt (with hundreds of repos the
+first build takes about an hour); the next hourly sync updates the data as usual.
+If an update ever needs the data rebuilt, run
+`sudo -u gitreflector gitreflector-tree --force` when it suits you.
 
 A server set up before the rename (`/etc/gitmirror`, `gitmirror.service`) needs
 `sudo tools/migrate-from-gitmirror.sh` once instead. It renames the user, folders,

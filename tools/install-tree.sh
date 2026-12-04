@@ -6,7 +6,8 @@
 # - adds TREE_ROOT, KEEP_REWRITTEN and TORRENT_EVERY_HOURS to config.env if missing
 # - adds the /tree/ locations to nginx next to /torrents/, in whichever layout is used
 # - adds the tree build to gitreflector.service, and the new homepage with its button
-# - builds the tree view once
+# - builds the tree view once (NO_BUILD=1: leave it to the next sync); if it is
+#   already built, only refreshes its pages
 # Backups are made first; if nginx rejects the new config, it is restored.
 set -euo pipefail
 cd "$(dirname "$0")/.."   # repo root
@@ -108,6 +109,15 @@ if [ "$covered" = 0 ]; then
 fi
 systemctl daemon-reload
 
+if [ -f "$TREE_ROOT/data/meta.json" ]; then
+    echo "==> Tree view pages (the data is kept; the next sync updates it)"
+    sudo -u gitreflector /usr/local/bin/gitreflector-tree --pages || true
+    echo
+    echo "Done."
+elif [ "${NO_BUILD:-0}" = 1 ]; then
+    echo
+    echo "Done. The tree view is built after the next sync (the pages say so until then)."
+else
 echo "==> First build (later builds run after every sync and only redo what changed)"
 if sudo -u gitreflector /usr/local/bin/gitreflector-tree; then
     echo
@@ -116,6 +126,7 @@ else
     echo
     echo "The tree view build failed (see above). It will be retried after the next sync;"
     echo "run it by hand with: sudo -u gitreflector /usr/local/bin/gitreflector-tree"
+fi
 fi
 cat <<EOF
 Optional: sort projects into categories in /etc/gitreflector/categories.txt and add
