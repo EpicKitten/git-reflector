@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Homepage on each main domain, cgit on each domain's git. subdomain.
-#   sudo tools/split-domains.sh fucktaketwo.com fuckedtaketwo.com
+#   sudo tools/split-domains.sh example.com example.org      (the main domain first)
 #
 #   <domain>      -> homepage
 #   git.<domain>  -> cgit repo browser (its own title, clone URLs, Home link)
@@ -16,7 +16,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."   # repo root
 [ "$(id -u)" -eq 0 ] || { echo "run as root"; exit 1; }
-[ $# -ge 1 ] || set -- fucktaketwo.com fuckedtaketwo.com
+[ $# -ge 1 ] || { echo "usage: $0 <domain>... (every domain, the main one first)"; exit 1; }
 
 for d in "$@"; do
     [[ "$d" =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ ]] || { echo "ERROR: invalid domain: $d"; exit 1; }

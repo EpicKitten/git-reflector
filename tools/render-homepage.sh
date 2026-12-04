@@ -5,9 +5,9 @@
 #
 #   tools/render-homepage.sh single <scheme> <dir> <domain>
 #       web/index.html -> <dir>/index.html
-#   tools/render-homepage.sh multi <scheme> <dir> [<domain>...]
-#       web/index-multi.html -> <dir>/index-<domain>.html for each domain (default: the
-#       sites listed in that page), plus <dir>/index.html (the first) for other names.
+#   tools/render-homepage.sh multi <scheme> <dir> <domain>...
+#       web/index-multi.html -> <dir>/index-<domain>.html for each domain, plus
+#       <dir>/index.html (the first) for other names. Each page links to every domain.
 #       nginx serves each domain its own: try_files /index-$host.html /index.html
 #
 # Called by the setup scripts, split-domains.sh and install-tree.sh (update.sh).
@@ -18,12 +18,13 @@ mode=${1:-} scheme=${2:-} dir=${3:-}
 shift 3
 [[ "$scheme" =~ ^https?$ ]] || { echo "ERROR: scheme must be http or https, not $scheme"; exit 1; }
 
+links=""   # several domains: a link to each, for the list at the top of the page
 render() {   # render <template> <domain> <out>
     local tmp; tmp="$(dirname "$3")/.$(basename "$3").tmp"
     # Domains are letters, digits, dots and dashes: safe in these sed expressions
     [[ "$2" =~ ^[A-Za-z0-9.-]+$ ]] || { echo "ERROR: not a domain name: $2"; exit 1; }
-    sed -e "s|@DOMAIN@|$2|g" -e "s|@SCHEME@|$scheme|g" \
-        -e "s|<a href=\"https://$2/\">|<a href=\"https://$2/\" aria-current=\"page\">|" "$1" > "$tmp"
+    sed -e "s|@SITES@|$links|" -e "s|@DOMAIN@|$2|g" -e "s|@SCHEME@|$scheme|g" \
+        -e "s|<a href=\"$scheme://$2/\">|<a href=\"$scheme://$2/\" aria-current=\"page\">|" "$1" > "$tmp"
     chmod 644 "$tmp"
     mv "$tmp" "$3"
 }
@@ -36,11 +37,12 @@ case $mode in
         ;;
     multi)
         sites=("$@")
-        if [ ${#sites[@]} -eq 0 ]; then
-            mapfile -t sites < <(sed -n '/<nav class="sites"/,/<\/nav>/p' web/index-multi.html |
-                                 grep -oE 'href="https?://[A-Za-z0-9.-]+/"' | sed -E 's|^href="https?://||; s|/"$||')
-        fi
-        [ ${#sites[@]} -gt 0 ] || { echo "ERROR: no domains given or listed in web/index-multi.html"; exit 1; }
+        [ ${#sites[@]} -gt 0 ] || { echo "ERROR: give the domains, the main one first"; exit 1; }
+        for d in "${sites[@]}"; do
+            [[ "$d" =~ ^[A-Za-z0-9.-]+$ ]] || { echo "ERROR: not a domain name: $d"; exit 1; }
+            links+="<a href=\"$scheme://$d/\">$d</a> "
+        done
+        links=${links% }
         for d in "${sites[@]}"; do
             render web/index-multi.html "$d" "$dir/index-$d.html"
             echo "    homepage for $d -> $dir/index-$d.html"

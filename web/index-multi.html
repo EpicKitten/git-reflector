@@ -97,11 +97,10 @@
 </head>
 <body>
 <main>
-  <!-- Sister sites (same mirrors). Edit this list to add or remove domains; each one
-       gets its own copy of this page (tools/render-homepage.sh), marked as current. -->
+  <!-- Sister sites (same mirrors): tools/render-homepage.sh puts a link to each domain
+       here, from the domains it is given, and marks this page's own as current. -->
   <nav class="sites" id="sites" aria-label="Sites">
-    <a href="https://fucktaketwo.com/">fucktaketwo.com</a>
-    <a href="https://fuckedtaketwo.com/">fuckedtaketwo.com</a>
+    @SITES@
   </nav>
   <h1><span class="host">@DOMAIN@</span></h1>
   <p class="lede">Read-only mirrors of public repositories from git hosts, synced hourly and also published as a torrent.</p>

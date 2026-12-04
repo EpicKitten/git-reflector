@@ -43,7 +43,7 @@ nginx/                 single-site configs (debian.conf, fedora.conf), the share
                        and the tree view's locations (tree.inc)
 cgit/                  cgitrc template and the header bar snippet
 web/index.html         homepage for a single site
-web/index-multi.html   homepage for several domains (edit the site list near the top)
+web/index-multi.html   homepage for several domains (links to every domain are filled in)
 tools/render-homepage.sh  writes the homepage with the site's address in it (one per domain)
 tools/split-domains.sh homepage on <domain>, cgit on git.<domain>, for one or more domains
 update.sh              update a running server from this checkout (no rebuild);
@@ -132,8 +132,7 @@ homepage, and cgit moves to that domain's `git.` subdomain:
    the certificate already in the nginx config. The script checks each certificate and
    changes nothing if one is missing.
 
-**Run it** with every domain, the main one first. Always name them: run without
-domains, it falls back to this project's own two.
+**Run it** with every domain, the main one first:
 
 ```sh
 sudo tools/split-domains.sh example.com example.org
@@ -147,10 +146,8 @@ rejects the new config. At the end it prints the commands to undo it.
 - In `/etc/gitreflector/config.env`, set `DOMAIN` to the main domain and
   `CGIT_URL=https://git.<main domain>/`, so feeds, clone URLs, web seeds and the tree
   view's commit links point at the right place.
-- The links to the other domains at the top of each homepage come from the list near
-  the top of `web/index-multi.html`, which names this project's own domains. Edit it to
-  match yours. That edit is a local change in the checkout: if a later version changes
-  the same file, `update.sh` stops rather than overwrite it, and you merge by hand.
+- Each homepage links to all the domains at the top, with its own marked. The list
+  comes from the domains you gave, so there is nothing to edit.
 - **Adding or removing a domain later:** run the script again with the whole new list.
   It writes the nginx config from scratch each time, so a domain you leave out is
   dropped.
