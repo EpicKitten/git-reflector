@@ -94,9 +94,10 @@ function prepare(stats, items) {
   sizeStrip();
   drawDensity();
 }
-// Milestones, deaths and, if shown, news, oldest first.
+// Milestones and news if shown, and deaths, oldest first.
 function setMarks(start = commits.length ? commits[0].t : 0) {
-  marks = [...timeline(deaths, opts.repos), ...($("news").checked ? news : [])].filter((e) => e.t >= start)
+  const shownEvents = timeline(deaths, opts.repos).filter((e) => $("milestones").checked || !EVENTS.includes(e));
+  marks = [...shownEvents, ...($("news").checked ? news : [])].filter((e) => e.t >= start)
     .sort((a, b) => a.t - b.t).map((e) => ({ ...e }));
   labelMarks();
 }
@@ -742,15 +743,19 @@ function setPop(on) {
 }
 $("pop").addEventListener("change", (e) => { remember("pop", e.target.checked ? "1" : "0"); setPop(e.target.checked); });
 setPop(recall("pop", calm.matches ? "0" : "1") === "1");
-$("news").addEventListener("change", (e) => {
-  remember("news", e.target.checked ? "1" : "0");
+// Showing or hiding news or milestones changes the marks, and the pacing around them.
+function marksChanged() {
   if (!commits.length) return;
+  // Keep the same moment on screen while the pacing around it changes (as "Shorten quiet gaps" does)
+  const n = upTo(V, pos), t = timeAt(pos);
   setMarks();
   buildTime();
   drawDensity();
   shown = -1;
-  seek(pos);
-});
+  seek(n ? V[n - 1] + Math.min($("skip").checked ? GAP : Infinity, Math.max(0, t - commits[n - 1].t)) : 0);
+}
+$("news").addEventListener("change", (e) => { remember("news", e.target.checked ? "1" : "0"); marksChanged(); });
+$("milestones").addEventListener("change", (e) => { remember("milestones", e.target.checked ? "1" : "0"); hideBanner(); marksChanged(); });
 $("jump").addEventListener("change", (e) => {
   const m = e.target.value !== "" && marks[Number(e.target.value)];
   e.target.value = "";
@@ -847,6 +852,8 @@ setZone(recall("zone", "") || (timePref() === "utc" ? "UTC" : ""));
     news = newsEvents(d.news);
     $("news").checked = recall("news", "1") !== "0";
     $("news").parentElement.hidden = !news.length;
+    $("milestones").checked = recall("milestones", "1") !== "0";
+    $("milestones").parentElement.hidden = !EVENTS.length;
     opts.repos = opts.repos.filter((r) => known.includes(r));
     $("project").replaceChildren(el("option", { value: "" }, "All projects"),
       ...(opts.repos.length > 1 ? [el("option", { value: "*" }, opts.repos.map(short).join(" + "))] : []),
