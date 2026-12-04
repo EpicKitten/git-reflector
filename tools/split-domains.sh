@@ -156,7 +156,7 @@ echo "==> nginx config"
 sed -e "s|@CGIT_STATIC@|$CGIT_STATIC|g" -e "s|@TORRENT_ROOT@|$TORRENT_ROOT|g" \
     -e "s|@SNAPSHOT_ROOT@|$SNAPSHOT_ROOT|g" -e "s|@GIT_HTTP_BACKEND@|$GIT_HTTP_BACKEND|g" \
     -e "s|@MIRROR_ROOT@|$MIRROR_ROOT|g" -e "s|@FCGI@|$FCGI|g" nginx/gitreflector-common.inc > "$INC"
-# The shared locations include the tree view's and the GitHub archive's
+# The shared locations include the tree view's and the repo archive's
 TREE_ROOT=$( . /etc/gitreflector/config.env; echo "${TREE_ROOT:-/srv/www/tree}")
 ARCHIVE_ROOT=$( . /etc/gitreflector/config.env; echo "${ARCHIVE_ROOT:-/srv/archive}")
 [ -f /etc/nginx/gitreflector-tree.inc ] || sed -e "s|@TREE_ROOT@|$TREE_ROOT|g" -e "s|@ARCHIVE_ROOT@|$ARCHIVE_ROOT|g" \

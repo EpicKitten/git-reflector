@@ -123,8 +123,8 @@
     </div>
 
     <div class="card" id="archive" hidden>
-      <h2>GitHub archive</h2>
-      <p>What git does not carry: release downloads, issue and pull request discussions, and forks. Kept even after GitHub loses them.</p>
+      <h2>Repo archive</h2>
+      <p>What git does not carry: release downloads, issue and pull request discussions, and forks. Kept even if the git host loses them.</p>
       <div class="stat" id="archive-stat">&nbsp;</div>
       <div class="actions"><a class="btn primary" href="/archive/">Open archive</a></div>
     </div>
@@ -207,7 +207,7 @@
     <a href="/tree/">Tree view</a>
     <a href="/timeline/">Timeline</a>
     <a href="/contributors/">Contributors</a>
-    <a href="/archive/">GitHub archive</a>
+    <a href="/archive/">Repo archive</a>
     <a href="/torrents/">All torrents</a>
     <a href="/snapshots/">Snapshot files (HTTP)</a>
     <a href="/torrents/updates.xml">Updates RSS</a>
@@ -357,7 +357,7 @@
     }
   }).catch(function () {});
 
-  // GitHub archive: shown once gitreflector-github has saved something
+  // Repo archive: shown once gitreflector-github has saved something
   text("/archive/index.json").then(function (t) {
     var idx = JSON.parse(t), repos = idx.repos, files = 0, bytes = 0, talk = 0;
     if (!repos.length) return;

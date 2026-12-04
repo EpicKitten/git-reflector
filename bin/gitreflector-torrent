@@ -3,7 +3,7 @@
 #
 # Each repo is published as a ready-to-clone bare repo folder whose object
 # files are hard links to the mirror's, so a snapshot costs almost no disk.
-# With TORRENT_ARCHIVE=1 the GitHub archive (release files, issues, forks; see
+# With TORRENT_ARCHIVE=1 the repo archive (release files, issues, forks; see
 # gitreflector-github) goes in too, under archive/, hard-linked the same way.
 # Everything goes in one multi-file torrent, so people can download it all or
 # pick individual repos.

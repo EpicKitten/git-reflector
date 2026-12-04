@@ -1,5 +1,5 @@
 # /etc/nginx/gitreflector-tree.inc
-# The tree view (/tree/), built hourly by gitreflector-tree, the GitHub archive
+# The tree view (/tree/), built hourly by gitreflector-tree, the repo archive
 # (/archive/, saved by gitreflector-github), /.well-known/ and the warrant canary in it.
 # Included in each gitreflector server block, next to the /torrents/ location.
 
@@ -61,7 +61,7 @@ location ~ ^/tree/([a-z]+\.(?:js|css))$ {
     add_header X-Content-Type-Options nosniff always;
 }
 
-# GitHub archive: the archive page, its JSON files and a plain listing of every folder
+# Repo archive: the archive page, its JSON files and a plain listing of every folder
 location = /archive { return 301 /archive/; }
 location /archive/ {
     alias @ARCHIVE_ROOT@/;

@@ -1,4 +1,4 @@
-// The GitHub archive page: every repo saved by gitreflector-github, and for one repo
+// The repo archive page: every repo saved by gitreflector-github, and for one repo
 // (#owner/repo) its releases with their files, issues, pull requests and forks.
 // Everything from upstream is shown as plain text (textContent), never as HTML.
 "use strict";
@@ -45,7 +45,7 @@ function show(...kids) { main.replaceChildren(...kids); window.scrollTo(0, 0); }
 // --- every repo ---------------------------------------------------------------
 
 async function list() {
-  document.title = "GitHub archive";
+  document.title = "Repo archive";
   const idx = await json("index.json", null);
   if (!idx || !idx.repos.length) {
     show(el("p", { class: "note", text: "Nothing saved yet: the archive fills in over the first runs after each sync." }));
@@ -83,7 +83,7 @@ async function list() {
 // --- one repo -------------------------------------------------------------------
 
 async function repo(name) {
-  document.title = name + " - GitHub archive";
+  document.title = name + " - Repo archive";
   document.getElementById("status").textContent = "";
   const [info, releases, forks, rescue, idx] = await Promise.all([
     json(path(name, "repo.json"), null), json(path(name, "releases.json"), []),

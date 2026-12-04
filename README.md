@@ -10,7 +10,7 @@ A minimal, read-only mirror of public GitHub repositories:
 - Branches **force-pushed over or deleted** upstream keep their old version (`refs/archive/`)
 - **Tree view** at `/tree/`: every project's history side by side as a list, a zoomable
   tree, a timeline and a contributors table, with forks and merges between projects
-- **GitHub archive** at `/archive/`: release files, issues and pull request discussions,
+- **Repo archive** at `/archive/`: release files, issues and pull request discussions,
   repo details and forks, kept after GitHub loses them; when a repo disappears, its
   forks are searched for newer work
 
@@ -27,7 +27,7 @@ bin/gitreflector-sync     hourly: fetch every repo, record events, write stats +
 bin/gitreflector-torrent  every 12h: hard-linked snapshot, torrent, magnet link, torrent RSS feed
 bin/gitreflector-tree     hourly: the tree view's pages and data, from the mirrors
 bin/gitreflector-github   hourly: release files, issues, forks from the GitHub API (time-limited)
-archive/               the GitHub archive's page, installed to ARCHIVE_ROOT
+archive/               the repo archive's page, installed to ARCHIVE_ROOT
 tree/                  tree view pages and scripts, installed to /usr/local/share/gitreflector/tree
 categories.txt         example tree view categories, installed to /etc/gitreflector/
 milestones.txt         example tree view milestones, installed to /etc/gitreflector/
@@ -118,7 +118,7 @@ already in the nginx config. Also set `CGIT_URL=https://git.<first domain>/` in
 | `/tree/` | tree view: list, and `graph/` for the full tree |
 | `/timeline/` | timeline (built with the tree view) |
 | `/contributors/` | contributors (built with the tree view) |
-| `/archive/` | GitHub archive: releases with their files, issues, pull requests, forks |
+| `/archive/` | Repo archive: releases with their files, issues, pull requests, forks |
 | `/.well-known/` | files you put in `/srv/www/home/.well-known/`, the warrant canary among them |
 | `/.well-known/keybase.txt`, `/keybase.txt` | this domain's Keybase proof (`tools/add-keybase.sh`) |
 | cgit (`/repos/`, or `git.<domain>/` with split domains) | web viewer |
@@ -159,7 +159,7 @@ client that saves each new snapshot (from the RSS feed) to the same folder reche
 what it has and downloads only what changed. Each torrent's web seed points at its
 own snapshot, so nginx alone can serve it; transmission seeding is optional.
 
-## GitHub archive
+## Repo archive
 
 Git keeps the code; the rest of a GitHub project lives only on GitHub.
 `bin/gitreflector-github` runs after each sync and saves, per repo, under
@@ -329,14 +329,14 @@ is served for any domain without its own file.
 | `FETCH_TIMEOUT` | `1800` | seconds before a single fetch is abandoned |
 | `FETCH_PULLS` | `1` | also fetch every pull request's commits (`refs/pull/<n>/head`) |
 | `SAVE_WIKIS` | `1` | mirror each repo's wiki as `<repo>.wiki.git` |
-| `ARCHIVE_ROOT` | `/srv/archive` | where the GitHub archive is written |
-| `SAVE_RELEASES`, `SAVE_ISSUES`, `SAVE_FORKS` | `1` | what the GitHub archive saves |
+| `ARCHIVE_ROOT` | `/srv/archive` | where the repo archive is written |
+| `SAVE_RELEASES`, `SAVE_ISSUES`, `SAVE_FORKS` | `1` | what the repo archive saves |
 | `RELEASE_MAX_MB` | `2048` | release files bigger than this are listed, not saved |
 | `GITHUB_TOKEN_FILE` | `/etc/gitreflector/github-token` | file holding a GitHub token (recommended) |
 | `GITHUB_EVERY_HOURS` | `24` | how often each repo's GitHub data is checked |
-| `GITHUB_MAX_MINUTES` | `20` | longest a GitHub archive run may take |
+| `GITHUB_MAX_MINUTES` | `20` | longest a repo archive run may take |
 | `FORK_RESCUE` | `5` | forks fetched when a repo disappears (`0` = off) |
-| `TORRENT_ARCHIVE` | `1` | put the GitHub archive in the torrent |
+| `TORRENT_ARCHIVE` | `1` | put the repo archive in the torrent |
 | `AUTO_UPDATE` | `1` | update gitreflector from its repository before every sync |
 
 ## Operations
@@ -358,7 +358,7 @@ sudo systemctl start --no-block gitreflector.service; journalctl -fu gitreflecto
 ```
 
 In order: the self-update (only does anything when the repository has new commits),
-the sync of every repo, the GitHub archive (only the repos that are due, each once a
+the sync of every repo, the repo archive (only the repos that are due, each once a
 day by default), the tree view, and the torrent (only when a new 12-hour window has
 begun and something changed). `--no-block` hands the run to systemd and gives your
 shell back at once; without it, `systemctl start` waits until the whole run is done

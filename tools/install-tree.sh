@@ -9,7 +9,7 @@
 # - lists every repo on one cgit page (unless max-repo-count was set by hand)
 # - installs gitreflector-update.service, which updates from this checkout's
 #   repository before every sync (AUTO_UPDATE)
-# - adds the GitHub archive (/archive/): gitreflector-github after the sync, its page,
+# - adds the repo archive (/archive/): gitreflector-github after the sync, its page,
 #   settings and folder, and serves upstream files (releases, snapshots) as downloads only
 # - serves /.well-known/ from /srv/www/home/.well-known/ (missing files still go to
 #   cgit) and moves the warrant canary there
@@ -49,9 +49,9 @@ if ! grep -q '^AUTO_UPDATE=' "$CONFIG"; then
     echo "    added AUTO_UPDATE=1 (gitreflector updates itself before every sync)"
 fi
 if ! grep -q '^ARCHIVE_ROOT=' "$CONFIG"; then
-    # The whole GitHub archive block, as it is in the repo's config.env
-    { echo; sed -n '/^# GitHub archive/,/^TORRENT_ARCHIVE=/p' config.env; } >> "$CONFIG"
-    echo "    added the GitHub archive settings (ARCHIVE_ROOT=/srv/archive; a token goes in GITHUB_TOKEN_FILE)"
+    # The whole repo archive block, as it is in the repo's config.env
+    { echo; sed -n '/^# Repo archive/,/^TORRENT_ARCHIVE=/p' config.env; } >> "$CONFIG"
+    echo "    added the repo archive settings (ARCHIVE_ROOT=/srv/archive; a token goes in GITHUB_TOKEN_FILE)"
 fi
 # shellcheck source=/dev/null
 . "$CONFIG"
@@ -202,8 +202,8 @@ if ! grep -q 'gitreflector-tree' "$UNIT"; then
 fi
 if ! grep -q 'gitreflector-github' "$UNIT"; then
     sed -i 's|^ExecStart=-/usr/local/bin/gitreflector-sync$|&\nExecStart=-/usr/local/bin/gitreflector-github|' "$UNIT"
-    grep -q 'gitreflector-github' "$UNIT" || { echo "ERROR: could not add the GitHub archive to $UNIT"; exit 1; }
-    echo "    GitHub archive added after the sync"
+    grep -q 'gitreflector-github' "$UNIT" || { echo "ERROR: could not add the repo archive to $UNIT"; exit 1; }
+    echo "    Repo archive added after the sync"
 fi
 # The service may only write where ReadWritePaths says; add each folder unless it's inside one
 for need in "$TREE_ROOT" "$ARCHIVE_ROOT"; do
