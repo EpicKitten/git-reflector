@@ -23,7 +23,8 @@ robots=noindex, nofollow
 enable-index-owner=0
 enable-log-filecount=0
 enable-log-linecount=0
-max-repo-count=100
+# Every repo on one index page (the cache serves it after the first load)
+max-repo-count=10000
 # On-demand tarballs cost CPU; enable if you want them:
 #snapshots=tar.gz
 

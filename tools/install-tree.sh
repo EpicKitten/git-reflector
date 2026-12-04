@@ -6,6 +6,7 @@
 # - adds TREE_ROOT, KEEP_REWRITTEN and TORRENT_EVERY_HOURS to config.env if missing
 # - adds the /tree/ locations to nginx next to /torrents/, in whichever layout is used
 # - adds the tree build to gitreflector.service, and the new homepage with its button
+# - lists every repo on one cgit page (unless max-repo-count was set by hand)
 # - builds the tree view once (NO_BUILD=1: leave it to the next sync); if it is
 #   already built, only refreshes its pages
 # Backups are made first; if nginx rejects the new config, it is restored.
@@ -91,6 +92,25 @@ if [ -f /etc/nginx/gitreflector-common.inc ]; then page=web/index-multi.html; el
 cp -p /srv/www/home/index.html "/srv/www/home/index.html.bak-$stamp" 2>/dev/null || true
 install -m 644 "$page" /srv/www/home/index.html
 echo "    $page -> /srv/www/home/index.html"
+
+echo "==> cgit"
+# Every repo on one index page. Only the old default (100 per page) is replaced, so a
+# value set by hand stays.
+CGITRC=/etc/cgitrc
+if [ -f "$CGITRC" ]; then
+    old=$(grep -E '^max-repo-count=' "$CGITRC" | tail -1 | cut -d= -f2 | tr -d '[:space:]')
+    if [ -z "$old" ] || [ "$old" = 100 ]; then
+        cp -p "$CGITRC" "$CGITRC.bak-$stamp"
+        if [ -z "$old" ]; then sed -i '1i max-repo-count=10000' "$CGITRC"
+        else sed -i -E 's/^max-repo-count=.*/max-repo-count=10000/' "$CGITRC"; fi
+        # Pages cached with the old paging would linger until they expire
+        cache=$(sed -n 's/^cache-root=//p' "$CGITRC" | tail -1)
+        [ -n "$cache" ] && [ -d "$cache" ] && find "$cache" -mindepth 1 -delete
+        echo "    repo list: every repo on one page"
+    else
+        echo "    repo list: keeping max-repo-count=$old"
+    fi
+fi
 
 echo "==> Service"
 cp -p "$UNIT" "$UNIT.bak-$stamp"
