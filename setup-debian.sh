@@ -86,6 +86,8 @@ fi
 
 echo "==> systemd timer"
 subst systemd/gitreflector.service > /etc/systemd/system/gitreflector.service
+# Runs before every sync and updates gitreflector from this checkout's repository
+sed "s|@CHECKOUT@|$(pwd)|g" systemd/gitreflector-update.service > /etc/systemd/system/gitreflector-update.service
 install -m 644 systemd/gitreflector.timer /etc/systemd/system/gitreflector.timer
 systemctl daemon-reload
 systemctl enable --now gitreflector.timer

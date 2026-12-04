@@ -2,11 +2,39 @@
 # Update a running server to the latest gitreflector:   sudo ./update.sh
 # Pulls, reinstalls scripts, pages and settings, and swaps in the new tree view pages.
 # Nothing is rebuilt: the next hourly sync brings the data up to date as usual.
+#
+#   update.sh --auto   what gitreflector-update.service runs before every sync: only
+#                      with AUTO_UPDATE=1 in config.env, and only when the repository
+#                      has new commits; never asks for anything
 set -euo pipefail
 cd "$(dirname "$0")"
 [ "$(id -u)" -eq 0 ] || { echo "run as root: sudo ./update.sh"; exit 1; }
-# Pull as the checkout's owner (git refuses a repo owned by someone else)
-sudo -u "$(stat -c %U .)" git pull --ff-only
+auto=0; [ "${1:-}" = --auto ] && auto=1
+if [ "$auto" = 1 ]; then
+    AUTO_UPDATE=$( . /etc/gitreflector/config.env 2>/dev/null; echo "${AUTO_UPDATE:-0}")
+    [ "$AUTO_UPDATE" = 1 ] || exit 0
+    export GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="ssh -o BatchMode=yes"
+fi
+# Git runs as the checkout's owner (git refuses a repo owned by someone else)
+owner=$(stat -c %U .)
+as_owner() { if [ "$owner" = root ]; then "$@"; else runuser -u "$owner" -- "$@"; fi; }
+
+if ! as_owner git fetch --quiet origin; then
+    echo "could not fetch from $(as_owner git remote get-url origin) (network, or credentials for a private repo?)"
+    exit 1
+fi
+if [ "$(as_owner git rev-parse HEAD)" = "$(as_owner git rev-parse '@{u}')" ]; then
+    echo "gitreflector is up to date ($(as_owner git log -1 --format='%h %s'))"
+    # By hand, reinstall anyway (e.g. after editing a file here); unattended, stop here
+    [ "$auto" = 1 ] && exit 0
+else
+    # Fast-forward only: local commits or edits that clash are never overwritten
+    if ! as_owner git merge --ff-only --quiet '@{u}'; then
+        echo "cannot fast-forward $(pwd) to the repository's version: it has local commits or changes"
+        exit 1
+    fi
+    echo "updated to $(as_owner git log -1 --format='%h %s')"
+fi
 # The new copy of the installer does the rest; with a tree view already built it only
 # refreshes its pages (gitreflector-tree --pages) instead of building
 exec tools/install-tree.sh

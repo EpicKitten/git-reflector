@@ -1,0 +1,16 @@
+[Unit]
+Description=Update gitreflector from its Git repository before each sync
+Documentation=file://@CHECKOUT@/README.md
+Wants=network-online.target
+After=network-online.target
+# Started by gitreflector.service (Wants= and After= there), so it runs before every
+# sync; if it fails, the sync still runs with what is installed.
+
+[Service]
+Type=oneshot
+# Root: installing scripts, nginx and systemd files needs it. update.sh does nothing
+# unless AUTO_UPDATE=1 in config.env and the repository has new commits.
+ExecStart=@CHECKOUT@/update.sh --auto
+Environment=GIT_TERMINAL_PROMPT=0
+TimeoutStartSec=15min
+Nice=10

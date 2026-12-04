@@ -31,7 +31,7 @@ archive/               the GitHub archive's page, installed to ARCHIVE_ROOT
 tree/                  tree view pages and scripts, installed to /usr/local/share/gitreflector/tree
 categories.txt         example tree view categories, installed to /etc/gitreflector/
 milestones.txt         example tree view milestones, installed to /etc/gitreflector/
-systemd/               gitreflector.service + gitreflector.timer (templates)
+systemd/               gitreflector.service + .timer, gitreflector-update.service (templates)
 nginx/                 single-site configs (debian.conf, fedora.conf), the shared
                        include used by the multi-domain setup (gitreflector-common.inc)
                        and the tree view's locations (tree.inc)
@@ -40,7 +40,8 @@ web/index.html         homepage for a single site
 web/index-multi.html   homepage for several domains (edit the site list near the top)
 tools/render-homepage.sh  writes the homepage with the site's address in it (one per domain)
 tools/split-domains.sh homepage on <domain>, cgit on git.<domain>, for one or more domains
-update.sh              update a running server from this checkout (no rebuild)
+update.sh              update a running server from this checkout (no rebuild);
+                       --auto: what the self-update runs before every sync
 canary-statement.txt   the warrant canary's wording, signed by tools/sign-canary.sh
 tools/sign-canary.sh   sign the warrant canary (on your own computer, not the server)
 tools/install-tree.sh  add the tree view to an existing install
@@ -71,6 +72,24 @@ pages over the data already built. Nothing is rebuilt (with hundreds of repos th
 first build takes about an hour); the next hourly sync updates the data as usual.
 If an update ever needs the data rebuilt, run
 `sudo -u gitreflector gitreflector-tree --force` when it suits you.
+
+**Automatic updates.** With `AUTO_UPDATE=1` (the default) the server updates itself:
+`gitreflector-update.service` runs `update.sh --auto` as root before every hourly sync.
+It fetches from the repository the checkout was cloned from and, only when there are
+new commits, fast-forwards and reinstalls; the sync then runs with the new version.
+It never overwrites local commits or edits in the checkout, never asks for anything,
+and if it fails the sync runs anyway with what is installed:
+
+```sh
+journalctl -u gitreflector-update      # what it did
+systemctl --failed                     # shows it if the last update failed
+```
+
+The checkout's owner must be able to fetch without typing anything: a public
+repository needs nothing; a private one needs a read-only deploy key (SSH, without a
+passphrase) or a stored token for that user. Anyone who can push to the repository
+can change what runs on the server as root, so keep push access to people you trust,
+or set `AUTO_UPDATE=0` and run `update.sh` yourself.
 
 ### Several domains
 
@@ -280,6 +299,7 @@ reads the dates. Whether a canary protects you legally depends on where you live
 | `GITHUB_MAX_MINUTES` | `20` | longest a GitHub archive run may take |
 | `FORK_RESCUE` | `5` | forks fetched when a repo disappears (`0` = off) |
 | `TORRENT_ARCHIVE` | `1` | put the GitHub archive in the torrent |
+| `AUTO_UPDATE` | `1` | update gitreflector from its repository before every sync |
 
 ## Operations
 

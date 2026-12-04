@@ -1,7 +1,7 @@
 [Unit]
 Description=Sync Git mirrors, save GitHub releases and issues, build the tree view and publish snapshot torrent
-Wants=network-online.target
-After=network-online.target
+Wants=network-online.target gitreflector-update.service
+After=network-online.target gitreflector-update.service
 
 [Service]
 Type=oneshot

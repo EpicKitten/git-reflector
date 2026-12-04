@@ -7,6 +7,8 @@
 # - adds the /tree/ locations to nginx next to /torrents/, in whichever layout is used
 # - adds the tree build to gitreflector.service, and the new homepage with its button
 # - lists every repo on one cgit page (unless max-repo-count was set by hand)
+# - installs gitreflector-update.service, which updates from this checkout's
+#   repository before every sync (AUTO_UPDATE)
 # - adds the GitHub archive (/archive/): gitreflector-github after the sync, its page,
 #   settings and folder, and serves upstream files (releases, snapshots) as downloads only
 # - builds the tree view once (NO_BUILD=1: leave it to the next sync); if it is
@@ -15,7 +17,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."   # repo root
 [ "$(id -u)" -eq 0 ] || { echo "run as root"; exit 1; }
-for f in bin/gitreflector-tree bin/gitreflector-github nginx/tree.inc nginx/download.inc archive/index.html web/index.html tools/render-homepage.sh; do
+for f in systemd/gitreflector-update.service bin/gitreflector-tree bin/gitreflector-github nginx/tree.inc nginx/download.inc archive/index.html web/index.html tools/render-homepage.sh; do
     [ -f "$f" ] || { echo "ERROR: $f missing (run from the repo)"; exit 1; }
 done
 CONFIG=/etc/gitreflector/config.env
@@ -39,6 +41,10 @@ if ! grep -q '^TORRENT_EVERY_HOURS=' "$CONFIG"; then
 TORRENT_EVERY_HOURS=12
 ' >> "$CONFIG"
     echo "    added TORRENT_EVERY_HOURS=12"
+fi
+if ! grep -q '^AUTO_UPDATE=' "$CONFIG"; then
+    { echo; sed -n '/^# 1 = before every sync, update gitreflector/,/^AUTO_UPDATE=/p' config.env; } >> "$CONFIG"
+    echo "    added AUTO_UPDATE=1 (gitreflector updates itself before every sync)"
 fi
 if ! grep -q '^ARCHIVE_ROOT=' "$CONFIG"; then
     # The whole GitHub archive block, as it is in the repo's config.env
@@ -154,6 +160,16 @@ fi
 
 echo "==> Service"
 cp -p "$UNIT" "$UNIT.bak-$stamp"
+# Updates gitreflector from this checkout's repository before every sync
+sed "s|@CHECKOUT@|$(pwd)|g" systemd/gitreflector-update.service > /etc/systemd/system/gitreflector-update.service
+if ! grep -q 'gitreflector-update.service' "$UNIT"; then
+    sed -i -E 's/^(Wants|After)=(.*network-online\.target.*)$/\1=\2 gitreflector-update.service/' "$UNIT"
+    if [ "$(grep -c 'gitreflector-update.service' "$UNIT")" -ge 2 ]; then
+        echo "    self-update added: runs before every sync (AUTO_UPDATE=${AUTO_UPDATE:-1})"
+    else
+        echo "!!  could not add the self-update to $UNIT (no Wants=/After=network-online.target lines)"
+    fi
+fi
 if ! grep -q 'gitreflector-tree' "$UNIT"; then
     sed -i 's|^ExecStart=-/usr/local/bin/gitreflector-sync$|&\nExecStart=-/usr/local/bin/gitreflector-tree|' "$UNIT"
     grep -q 'gitreflector-tree' "$UNIT" || { echo "ERROR: could not add the tree build to $UNIT"; exit 1; }
