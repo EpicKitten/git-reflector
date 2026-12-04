@@ -39,7 +39,7 @@ systemd/               gitreflector.service + .timer, gitreflector-update.servic
 nginx/                 single-site configs (debian.conf, fedora.conf), the shared
                        include used by the multi-domain setup (gitreflector-common.inc)
                        and the tree view's locations (tree.inc)
-cgit/                  cgitrc template, the header bar snippet and the Size column script
+cgit/                  cgitrc template and the header bar snippet
 web/index.html         homepage for a single site
 web/index-multi.html   homepage for several domains (edit the site list near the top)
 tools/render-homepage.sh  writes the homepage with the site's address in it (one per domain)
@@ -125,7 +125,7 @@ already in the nginx config. Also set `CGIT_URL=https://git.<first domain>/` in
 | `/archive/` | Repo archive: releases with their files, issues, pull requests, forks |
 | `/.well-known/` | files you put in `/srv/www/home/.well-known/`, the warrant canary among them |
 | `/.well-known/keybase.txt`, `/keybase.txt` | this domain's Keybase proof (`tools/add-keybase.sh`) |
-| cgit (`/repos/`, or `git.<domain>/` with split domains) | web viewer: 100 repos a page (`max-repo-count` in `/etc/cgitrc`), the total in the subtitle, and a Size column (`cgit/head.html`) |
+| cgit (`/repos/`, or `git.<domain>/` with split domains) | web viewer: 100 repos a page (`max-repo-count` in `/etc/cgitrc`), the total in the subtitle; each repo's size ends its description |
 | `/git/<owner>/<repo>.git` | `git clone` endpoint (read-only) |
 | `/torrents/latest.torrent`, `latest.magnet` | newest snapshot torrent |
 | `/torrents/feed.xml` | RSS of snapshot torrents (for torrent clients) |

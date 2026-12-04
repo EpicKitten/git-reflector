@@ -11,8 +11,6 @@ root-desc=Read-only mirrors of public repositories from git hosts
 # (hidden from the /torrents/ listing; a missing file is skipped, leaving the line above)
 include=@TORRENT_ROOT@/.cgit-count.conf
 header=/etc/gitreflector/cgit-header.html
-# Puts each repo's size in a Size column on the repo list (a small script)
-head-include=/etc/gitreflector/cgit-head.html
 
 # Cache rendered pages: the biggest CPU saver on a small box
 cache-root=/var/cache/cgit

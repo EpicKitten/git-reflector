@@ -19,7 +19,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."   # repo root
 [ "$(id -u)" -eq 0 ] || { echo "run as root"; exit 1; }
-for f in systemd/gitreflector-update.service bin/gitreflector-tree bin/gitreflector-github nginx/tree.inc nginx/download.inc tools/nginx-well-known.py archive/index.html web/index.html tools/render-homepage.sh cgit/head.html; do
+for f in systemd/gitreflector-update.service bin/gitreflector-tree bin/gitreflector-github nginx/tree.inc nginx/download.inc tools/nginx-well-known.py archive/index.html web/index.html tools/render-homepage.sh; do
     [ -f "$f" ] || { echo "ERROR: $f missing (run from the repo)"; exit 1; }
 done
 CONFIG=/etc/gitreflector/config.env
@@ -181,17 +181,14 @@ if [ -f "$CGITRC" ]; then
     else
         echo "    repo list: keeping max-repo-count=$old"
     fi
-    # The Size column on the repo list: the script is gitreflector's own file, so it is
-    # refreshed on every update; cgit is pointed at it once. Longer descriptions keep
-    # the size cgit would otherwise cut off.
-    install -m 644 cgit/head.html /etc/gitreflector/cgit-head.html
-    command -v restorecon >/dev/null && restorecon /etc/gitreflector/cgit-head.html 2>/dev/null || true
-    if ! grep -q '^head-include=' "$CGITRC"; then
-        sed -i '1i head-include=/etc/gitreflector/cgit-head.html' "$CGITRC"
-        changed=1; echo "    repo list: Size column"
-    elif ! grep -qx 'head-include=/etc/gitreflector/cgit-head.html' "$CGITRC"; then
-        echo "    repo list: no Size column, head-include is already set to something else"
+    # A short-lived Size column script: take it out again, so each repo's size is back
+    # in its description. A head-include set to anything else is left alone.
+    if grep -qx 'head-include=/etc/gitreflector/cgit-head.html' "$CGITRC"; then
+        sed -i '/^head-include=\/etc\/gitreflector\/cgit-head\.html$/d' "$CGITRC"
+        changed=1; echo "    repo list: size back in the description (Size column removed)"
     fi
+    rm -f /etc/gitreflector/cgit-head.html
+    # Room for the size at the end of long descriptions, which cgit would cut off
     if ! grep -q '^max-repodesc-length=' "$CGITRC"; then
         sed -i '1i max-repodesc-length=200' "$CGITRC"; changed=1
     fi
