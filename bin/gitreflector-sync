@@ -76,6 +76,14 @@ mkdir -p "$GONE_DIR"
 failed=0 ok=0 gone=0 i=0
 total=$(grep -cvE '^[[:space:]]*(#|$)' "$REPO_LIST" || true)
 log "sync start: $total repos"
+# A duration as 45s, 12m05s or 1h07m
+dur() {
+    local s=$1
+    if [ "$s" -ge 3600 ]; then printf '%dh%02dm' $((s / 3600)) $((s % 3600 / 60))
+    elif [ "$s" -ge 60 ]; then printf '%dm%02ds' $((s / 60)) $((s % 60))
+    else printf '%ds' "$s"; fi
+}
+started=$SECONDS
 
 while IFS= read -r line || [ -n "$line" ]; do
     url=${line%%#*}
@@ -90,7 +98,13 @@ while IFS= read -r line || [ -n "$line" ]; do
         log "SKIP unparseable URL: $url"; failed=$((failed+1)); continue
     fi
     if [ $(( i % ${PROGRESS_EVERY:-5} )) -eq 0 ]; then
-        log "progress: $i/$total ($ok ok, $gone gone, $failed failed so far): $owner/$repo"
+        # Time left from the average per repo so far (repos before this one are done)
+        ran=$((SECONDS - started)) done_n=$((i - 1)) eta=""
+        if [ "$done_n" -gt 0 ] && [ "$total" -gt "$done_n" ]; then
+            left=$((ran * (total - done_n) / done_n))
+            eta=", about $(dur "$left") left (done around $(date -u -d "@$(( $(date +%s) + left ))" +%H:%MZ))"
+        fi
+        log "progress: $i/$total ($ok ok, $gone gone, $failed failed so far), running $(dur "$ran")$eta: $owner/$repo"
     fi
     parent="$MIRROR_ROOT/$owner"
     dir="$parent/$repo.git"
@@ -241,7 +255,7 @@ while IFS= read -r line || [ -n "$line" ]; do
     fi
 done < "$REPO_LIST"
 
-log "sync done: $ok ok, $gone gone upstream, $failed failed"
+log "sync done in $(dur $((SECONDS - started))): $ok ok, $gone gone upstream, $failed failed"
 
 # Public stats for the homepage (served at /torrents/stats.json)
 STATS_FILE=${STATS_FILE:-$TORRENT_ROOT/stats.json}
