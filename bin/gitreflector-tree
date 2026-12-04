@@ -22,8 +22,7 @@ emails stay there and never reach the published files.
 Optional files next to config.env:
   categories.txt   "[key] Label | icon" lines start a category, owner/repo lines
                    under it belong to it (the order is the order on the page);
-                   a cgitrc file in each mirror of a category groups it the same
-                   way in cgit
+                   a cgitrc file in each mirror groups it the same way in cgit
   milestones.txt   "<time> | <name> | <note>" lines, drawn across every view;
                    put "by" before the time when it is only an upper bound
   news.txt         "<time> | good, bad or neutral | <title> | <link or note>" lines,
@@ -291,10 +290,11 @@ CGITRC_MARK = "# Written by gitreflector-tree from categories.txt; changes here 
 def cgit_sections(mirrors, sections, section_of):
     """Groups repos in cgit like the tree view: a cgitrc file in each mirror of a category
     sets its section to the category's label, and its name to owner/repo (cgit reads that
-    file after section-from-path, so it wins). Repos in no category have no file and stay
-    under their owner. A cgitrc that does not start with CGITRC_MARK was written by hand
+    file after section-from-path, so it wins). Repos in no category go under Other, as in
+    the tree view. Without categories.txt there are no files, and each repo stays under its
+    owner. A cgitrc that does not start with CGITRC_MARK was written by hand
     and is left alone."""
-    label = {s["key"]: s["label"] for s in sections or [] if s["key"] != "other"}
+    label = {s["key"]: s["label"] for s in sections or []}
     changed = 0
     for name, path in mirrors.items():
         want = label.get(section_of.get(name, "other"))
