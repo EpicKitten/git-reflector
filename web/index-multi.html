@@ -104,14 +104,14 @@
     <a href="https://fuckedtaketwo.com/">fuckedtaketwo.com</a>
   </nav>
   <h1><span class="host">@DOMAIN@</span></h1>
-  <p class="lede">Read-only mirrors of public GitHub repositories, synced hourly and also published as a torrent.</p>
+  <p class="lede">Read-only mirrors of public repositories from git hosts, synced hourly and also published as a torrent.</p>
 
   <div class="stats" id="stats" hidden>
     <div><b id="st-repos">&ndash;</b><span>repositories</span></div>
     <div><b id="st-size">&ndash;</b><span>mirrored</span></div>
     <div><b id="st-sync">&ndash;</b><span>last sync</span></div>
     <div id="st-next-box" hidden><b id="st-next">&ndash;</b><span>next sync</span></div>
-    <div id="st-gone-box" title="Deleted, made private or taken down on GitHub"><b id="st-gone">&ndash;</b><span>inaccessible on GitHub</span></div>
+    <div id="st-gone-box" title="Deleted, made private or taken down on its git host"><b id="st-gone">&ndash;</b><span>inaccessible on its git host</span></div>
   </div>
 
   <div class="grid">
@@ -165,7 +165,7 @@
 
     <div class="card">
       <h2>RSS feeds</h2>
-      <p><b>Repository updates:</b> new backups, new commits and tags, and repos that disappear from GitHub.</p>
+      <p><b>Repository updates:</b> new backups, new commits and tags, and repos that disappear from their git host.</p>
       <div class="actions">
         <a class="btn primary" href="/torrents/updates.xml">Updates feed</a>
         <button class="btn copy-feed" type="button" data-feed="/torrents/updates.xml">Copy</button>
@@ -199,7 +199,7 @@
     <pre>git clone @SCHEME@://@DOMAIN@/snapshots/latest/&lt;owner&gt;/&lt;repo&gt;.git</pre>
     <p>Or use a repository from a downloaded torrent (each <code>.git</code> folder is a full repo):</p>
     <pre>git clone &lt;owner&gt;/&lt;repo&gt;.git</pre>
-    <p>The snapshot's <code>MANIFEST.tsv</code> lists every repo with its original GitHub URL.</p>
+    <p>The snapshot's <code>MANIFEST.tsv</code> lists every repo with its original URL on its git host.</p>
   </section>
 
   <footer>
@@ -303,7 +303,7 @@
     }
     set("st-gone", st.gone.toLocaleString());
     document.getElementById("st-gone-box").title =
-      "Deleted, made private or taken down on GitHub. " +
+      "Deleted, made private or taken down on its git host. " +
       st.preserved.toLocaleString() + " of them were mirrored before that and are still available here.";
     document.getElementById("stats").hidden = false;
     repoCount(st.repos);

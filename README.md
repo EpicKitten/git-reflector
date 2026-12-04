@@ -1,6 +1,6 @@
 # gitreflector
 
-A minimal, read-only mirror of public GitHub repositories:
+A minimal, read-only mirror of public repositories from git hosts:
 
 - **Hourly sync** of every repo in `repos.txt`: branches, tags, every pull request's commits, and the wiki
 - **cgit** web viewer and read-only **`git clone`** over HTTPS, served by **nginx**

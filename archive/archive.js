@@ -61,7 +61,7 @@ async function list() {
     const q = filter.value.trim().toLowerCase();
     body.replaceChildren(...repos.filter((r) => !q || r.name.toLowerCase().includes(q) ||
       (r.description || "").toLowerCase().includes(q)).map((r) => el("tr", {},
-      el("td", {}, el("a", { href: "#" + r.name, text: r.name }), r.gone && el("span", { class: "badge warn", text: "gone from GitHub" }),
+      el("td", {}, el("a", { href: "#" + r.name, text: r.name }), r.gone && el("span", { class: "badge warn", text: "gone from its git host" }),
         r.description && el("div", { class: "muted", text: r.description })),
       el("td", { class: "n", text: r.releases ? `${num(r.releases)} (${num(r.files)} files, ${size(r.bytes || 0)})` : "–" }),
       el("td", { class: "n", text: num(r.issues) }),
@@ -71,7 +71,7 @@ async function list() {
   filter.addEventListener("input", rows);
   rows();
   show(
-    el("p", { class: "note", text: `What git does not carry, saved from GitHub: ${num(total.files)} release files (${size(total.bytes)}), ` +
+    el("p", { class: "note", text: `What git does not carry, saved from the git host: ${num(total.files)} release files (${size(total.bytes)}), ` +
       `${plural(total.issues, "issue")} and ${plural(total.pulls, "pull request")} across ${plural(repos.length, "repo")}, ` +
       "with their discussions. " +
       "Kept even after they are removed upstream." }),
@@ -93,7 +93,7 @@ async function repo(name) {
   const facts = info ? [
     info.language, info.license && "License " + info.license, `★ ${num(info.stargazers_count)}`,
     info.created_at && "Created " + day(info.created_at), info.pushed_at && "Last push " + day(info.pushed_at),
-    info.parent && "Fork of " + info.parent, info.archived && "Archived on GitHub"].filter(Boolean) : [];
+    info.parent && "Fork of " + info.parent, info.archived && "Archived on its git host"].filter(Boolean) : [];
   const pane = el("div");
   const tabs = el("div", { class: "tabs" });
   const views = {
@@ -113,7 +113,7 @@ async function repo(name) {
       onclick: () => open(key) }));
   }
   show(
-    el("h2", {}, name, gone && el("span", { class: "badge warn", text: "gone from GitHub" })),
+    el("h2", {}, name, gone && el("span", { class: "badge warn", text: "gone from its git host" })),
     info && info.description && el("p", { class: "note", text: info.description }),
     el("div", { class: "facts" }, ...facts.map((f) => el("span", { text: f })),
       el("a", { href: "https://github.com/" + path(name), rel: "noreferrer", text: "On GitHub" }),
@@ -203,7 +203,7 @@ function forkList(forks) {
 
 function rescueList(name, rescue) {
   return el("div", {},
-    el("p", { class: "note", text: `${name} is gone from GitHub. These forks still answer; their branches were saved in the mirror ` +
+    el("p", { class: "note", text: `${name} is gone from its git host. These forks still answer; their branches were saved in the mirror ` +
       `under refs/forks/<owner>/heads/. "Newer commits" counts what they have that the last backup lacks. Checked ${day(rescue.checked)}.` }),
     rescue.forks.length ? el("table", {}, el("thead", {}, el("tr", {}, el("th", { text: "Fork" }), el("th", { class: "n", text: "Newer commits" }),
       el("th", { class: "n", text: "Branches" }), el("th", { class: "n", text: "Last push" }))),

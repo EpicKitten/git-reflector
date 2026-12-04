@@ -99,8 +99,8 @@ async function showCard(name, item) {
     el("div", { className: "owner" }, "by ", el("a", { href: `https://github.com/${a.owner}`, target: "_blank", rel: "noopener noreferrer" }, a.owner)),
     a.description ? el("p", { className: "desc", title: a.source ? `Description from ${a.source}` : "" }, a.description) : el("p", { className: "desc none" }, "No description."),
     commit("First", a.first), commit("Last", a.last),
-    el("div", { className: "foot" }, el("a", { href: a.url, target: "_blank", rel: "noopener noreferrer" }, "Open on GitHub ↗"),
-      a.status === "unavailable" ? el("span", { className: "off" }, " · gone from GitHub, backup kept") : null,
+    el("div", { className: "foot" }, el("a", { href: a.url, target: "_blank", rel: "noopener noreferrer" }, "Open the original ↗"),
+      a.status === "unavailable" ? el("span", { className: "off" }, " · gone from its git host, backup kept") : null,
       a.branch ? el("span", {}, ` · ${a.branch}${a.branches > 1 ? ` + ${a.branches - 1} more` : ""}`) : null),
     el("div", { className: "hint" }, "Ctrl+click to select several"),
   ]));

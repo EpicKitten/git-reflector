@@ -139,7 +139,7 @@ set_opt() {   # set_opt key value: replace the line, or add it after root-title
     fi
 }
 set_opt root-title "Git mirrors"
-set_opt root-desc "Read-only mirrors of public GitHub repositories"
+set_opt root-desc "Read-only mirrors of public repositories from git hosts"
 set_opt virtual-root "/"
 sed -i '/^logo-link=/d; /^header=/d' /etc/cgitrc   # now set per host
 # shellcheck disable=SC2016  # $HTTP_HOST / $CGIT_REPO_URL are expanded by cgit, not the shell

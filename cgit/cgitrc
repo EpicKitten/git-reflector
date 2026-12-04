@@ -6,7 +6,7 @@ virtual-root=/repos/
 logo-link=/
 
 root-title=@DOMAIN@
-root-desc=Read-only mirrors of public GitHub repositories
+root-desc=Read-only mirrors of public repositories from git hosts
 header=/etc/gitreflector/cgit-header.html
 
 # Cache rendered pages: the biggest CPU saver on a small box
