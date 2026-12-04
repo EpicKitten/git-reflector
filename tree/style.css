@@ -188,6 +188,7 @@ a, .link { color: var(--accent); }
 #bubble .close { position: absolute; right: 8px; top: 6px; padding: 0 7px; font-size: 16px; }
 @keyframes pop { from { opacity: 0; transform: translateY(5px) scale(.97); } }
 @media (prefers-reduced-motion: reduce) { #bubble { animation: none; } }
+.no-pop #banner .note { animation: none; }
 
 /* Event lines on the list page, in both views */
 .row.event { cursor: default; background: none; }

@@ -8,6 +8,7 @@ const GAP = 15 * 60, PAGE = 500, HEAD = 0.72, LABELS = 132, FEED = 5, RACE = 6, 
 const params = new URLSearchParams(location.search);
 const opts = { repos: (params.get("repos") || "").split(",").filter(Boolean), mode: params.get("mode") === "all" ? "all" : "default" };
 const calm = matchMedia("(prefers-reduced-motion: reduce)");
+let pop = !calm.matches;   // see setPop
 const strip = $("strip"), sctx = strip.getContext("2d"), dens = $("density"), dctx = dens.getContext("2d");
 
 let commits = [], people = [], lanes = [], marks = [], laneOf = new Map(), deaths = [], news = [];
@@ -444,7 +445,7 @@ function draw() {
     stamp(p, lanes[c.lane].color, x, y, r);
     dotsDrawn.push([x, y, i]);
     const age = (pos - V[i]) / rate();
-    if (playing && i <= now && age < 0.5 && !calm.matches) {
+    if (playing && i <= now && age < 0.5 && pop) {
       sctx.globalAlpha = 0.7 * (1 - age / 0.5) * fade;
       sctx.strokeStyle = p.ink(lanes[c.lane].color);
       sctx.lineWidth = 1.5;
@@ -707,6 +708,15 @@ $("skip").addEventListener("change", () => {
   sizeStrip();
   seek(n ? V[n - 1] + Math.min($("skip").checked ? GAP : Infinity, Math.max(0, t - commits[n - 1].t)) : 0);
 });
+// The ring that pops out of each commit as it is reached (and the milestone banners'
+// pop-in): on unless switched off here or the system asks for reduced motion.
+function setPop(on) {
+  pop = on;
+  $("pop").checked = on;
+  document.body.classList.toggle("no-pop", !on);
+}
+$("pop").addEventListener("change", (e) => { remember("pop", e.target.checked ? "1" : "0"); setPop(e.target.checked); });
+setPop(recall("pop", calm.matches ? "0" : "1") === "1");
 $("news").addEventListener("change", (e) => {
   remember("news", e.target.checked ? "1" : "0");
   if (!commits.length) return;
