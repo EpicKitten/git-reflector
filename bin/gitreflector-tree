@@ -21,7 +21,9 @@ emails stay there and never reach the published files.
 
 Optional files next to config.env:
   categories.txt   "[key] Label | icon" lines start a category, owner/repo lines
-                   under it belong to it (the order is the order on the page)
+                   under it belong to it (the order is the order on the page);
+                   each mirror's cgit.section is set to its category's label, so
+                   cgit groups them the same way (enable-git-config=1 in cgitrc)
   milestones.txt   "<time> | <name> | <note>" lines, drawn across every view;
                    put "by" before the time when it is only an upper bound
   news.txt         "<time> | good, bad or neutral | <title> | <link or note>" lines,
@@ -281,6 +283,38 @@ def categories(path, names):
     if not any(s["key"] == "other" for s in sections):
         sections.append(OTHER)
     return sections, {r: assigned.get(r.lower(), "other") for r in names}
+
+
+def cgit_sections(mirrors, sections, section_of):
+    """Sets cgit.section in each mirror to its category's label, so the cgit index groups
+    repos like the tree view. Repos in no category keep their owner as the heading. The
+    value written is also kept in gitreflector.section: a cgit.section that differs from
+    it was set by hand and is left alone."""
+    label = {s["key"]: s["label"] for s in sections or [] if s["key"] != "other"}
+    changed = 0
+    for name, path in mirrors.items():
+        want = label.get(section_of.get(name, "other"))
+        p = subprocess.run(["git", "config", "--file", str(path / "config"), "--get-regexp", r"^(cgit|gitreflector)\.section$"],
+                           env=ENV, capture_output=True)
+        have = dict(line.split(" ", 1) for line in p.stdout.decode("utf-8", "replace").splitlines() if " " in line)
+        cur, mine = have.get("cgit.section"), have.get("gitreflector.section")
+        if cur is not None and cur != mine:
+            continue  # set by hand
+        if want == cur:
+            continue
+        cmd = ["git", "config", "--file", str(path / "config")]
+        try:
+            if want:
+                subprocess.run([*cmd, "cgit.section", want], env=ENV, check=True, capture_output=True)
+                subprocess.run([*cmd, "gitreflector.section", want], env=ENV, check=True, capture_output=True)
+            else:
+                subprocess.run([*cmd, "--unset", "cgit.section"], env=ENV, capture_output=True)
+                subprocess.run([*cmd, "--remove-section", "gitreflector"], env=ENV, capture_output=True)
+            changed += 1
+        except subprocess.CalledProcessError as e:
+            log(f"WARN {name}: could not set its cgit section: {e.stderr.decode('utf-8', 'replace').strip()}")
+    if changed:
+        log(f"cgit sections: {changed} {'repo' if changed == 1 else 'repos'} regrouped")
 
 
 def milestones(path):
@@ -723,7 +757,9 @@ def build(cfg, force=False):
         log("no branches in any mirror yet")
         return 0
     died = deaths(cfg, set(names))
-    sections, section_of = categories(cfg["categories"], names)
+    sections, every = categories(cfg["categories"], list(mirrors))
+    section_of = {r: every.get(r, "other") for r in names} if sections else {}
+    cgit_sections(mirrors, sections, every)
     marks = milestones(cfg["milestones"])
     posts = news(cfg["news"])
     slots = styles(cfg["work"], names)

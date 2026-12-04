@@ -35,5 +35,8 @@ max-repodesc-length=200
 
 # These must come BEFORE scan-path
 remove-suffix=1
+# Each repo is listed under its owner, unless its cgit.section says otherwise: the
+# hourly tree build sets that from categories.txt, so cgit groups repos like the tree view
 section-from-path=1
+enable-git-config=1
 scan-path=@MIRROR_ROOT@
