@@ -613,11 +613,6 @@ function drawPanels() {
       el("span", { className: "who" }, `${TONES[m.tone].mark} ${TONES[m.tone].label}`), el("span", { className: "msg" }, m.title),
       el("span", { className: "lines", title: when(m.t) }, ago(m.t)))));
   if (!seen.length) $("updates").append(el("div", { className: "note" }, "No news yet at this point in time."));
-  // How many posts the playhead has passed, of all in view, and how many of each kind.
-  const all = marks.filter((m) => m.news), tally = (list) => Object.keys(TONES).map((t) => [t, list.filter((m) => m.tone === t).length]).filter(([, k]) => k);
-  $("news-count").textContent = `${seen.length.toLocaleString()} of ${all.length.toLocaleString()}`;
-  $("news-count").title = `${seen.length} of the ${all.length} news ${all.length === 1 ? "post" : "posts"} in view so far: ${
-    tally(seen).map(([t, k]) => `${TONES[t].mark} ${k} ${t}`).join(", ") || "none yet"}`;
   // A change copied into several repos is one card, naming every repo that has it by now.
   const latest = [], folded = new Set();
   for (let k = n - 1; k >= 0 && latest.length < FEED; k--) {
