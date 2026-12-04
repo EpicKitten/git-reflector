@@ -34,12 +34,10 @@ cgit/                  cgitrc template and the header bar snippet
 web/index.html         homepage for a single site
 web/index-multi.html   homepage for several domains (edit the site list near the top)
 tools/split-domains.sh homepage on <domain>, cgit on git.<domain>, for one or more domains
-tools/install-homepage.sh  add the homepage to an existing single-site install
 update.sh              update a running server from this checkout (no rebuild)
 canary-statement.txt   the warrant canary's wording, signed by tools/sign-canary.sh
 tools/sign-canary.sh   sign the warrant canary (on your own computer, not the server)
 tools/install-tree.sh  add the tree view to an existing install
-tools/migrate-from-gitmirror.sh  move a server installed as gitmirror to the new names
 tools/import-mirrors.sh   import bare mirrors made elsewhere into the mirror tree
 tools/selinux-fix.sh   Fedora: show (and optionally allow) SELinux denials
 ```
@@ -67,12 +65,6 @@ pages over the data already built. Nothing is rebuilt (with hundreds of repos th
 first build takes about an hour); the next hourly sync updates the data as usual.
 If an update ever needs the data rebuilt, run
 `sudo -u gitreflector gitreflector-tree --force` when it suits you.
-
-A server set up before the rename (`/etc/gitmirror`, `gitmirror.service`) needs
-`sudo tools/migrate-from-gitmirror.sh` once instead. It renames the user, folders,
-nginx files and service in place, so certbot's TLS lines and your edits stay, keeps
-copies of everything it replaces in `/root/gitmirror-migration-<time>/`, then runs
-`install-tree.sh`. If nginx rejects the renamed config, it puts the old files back.
 
 ### Several domains
 
