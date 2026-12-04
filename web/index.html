@@ -36,15 +36,11 @@
     overflow: hidden; margin: 0 0 24px;
   }
   .stats[hidden] { display: none; }
-  /* Fixed in the bottom-right corner; the page leaves room for it below the footer */
+  /* The very end of the page, in the bottom-right corner (not floating) */
   .timepick {
-    position: fixed; z-index: 10;
-    right: max(12px, env(safe-area-inset-right)); bottom: max(12px, env(safe-area-inset-bottom));
-    display: flex; align-items: center; gap: 6px; padding: 6px 8px 6px 12px;
-    font-size: 0.85rem; color: var(--muted); background: var(--card);
-    border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 4px 18px rgba(0, 0, 0, .18);
+    display: flex; align-items: center; justify-content: flex-end; gap: 6px;
+    margin-top: 14px; font-size: 0.85rem; color: var(--muted);
   }
-  body:has(.timepick:not([hidden])) main { padding-bottom: 80px; }
   .timepick[hidden] { display: none; }
   .timepick button {
     font: inherit; padding: 3px 10px; border-radius: 6px; border: 1px solid var(--line);
