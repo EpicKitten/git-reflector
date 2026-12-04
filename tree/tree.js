@@ -562,6 +562,7 @@ $("project").addEventListener("change", (e) => {
     links = d.links || [];
     fillDeadMenu($("go-dead"), deaths);
     fillEventMenu($("go-event"));
+    newsSwitch(() => { fillEventMenu($("go-event")); apply(); });
     const known = new Set(d.repos.filter((r) => r.backed_up).map((r) => r.name));
     opts.repos = opts.repos.filter((r) => known.has(r));
     const choices = [el("option", { value: "" }, "All activity")];

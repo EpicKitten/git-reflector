@@ -299,10 +299,20 @@ function newsEvents(news) {
       name: `${TONES[tone].mark} ${n.title}`, source: [`${TONES[tone].label}: ${n.title}`, n.note, n.url].filter(Boolean).join("\n") };
   });
 }
-// A menu for jumping to a milestone or a news post.
+// The News switch hides news on every page at once: the choice is saved in tree.news.
+function newsShown() { return recall("news", "1") !== "0"; }
+function shownNews() { return newsShown() ? NEWS : []; }
+// Sets up the News switch on the list and the full-page tree: hidden when there is no news.
+function newsSwitch(changed) {
+  const box = $("news");
+  box.checked = newsShown();
+  box.parentElement.hidden = !NEWS.length;
+  box.onchange = () => { remember("news", box.checked ? "1" : "0"); changed(); };
+}
+// A menu for jumping to a milestone or a news post. Hidden news is left out.
 function fillEventMenu(select) {
-  const list = [...EVENTS, ...NEWS].sort((a, b) => b.t - a.t);
-  const label = !NEWS.length ? "Milestones" : !EVENTS.length ? "News" : "Milestones and news";
+  const news = shownNews(), list = [...EVENTS, ...news].sort((a, b) => b.t - a.t);
+  const label = !news.length ? "Milestones" : !EVENTS.length ? "News" : "Milestones and news";
   select.replaceChildren(el("option", { value: "" }, `${label} (${list.length})`),
     ...list.map((e) => el("option", { value: e.id }, `${e.name} · ${e.by ? "by " : ""}${
       new Date(e.t * 1000).toLocaleString(undefined, { day: "numeric", month: "short", year: "numeric", timeZone: e.dayOnly ? "UTC" : timeZone })}`)));
@@ -316,9 +326,9 @@ function deathEvents(deaths) {
     by: d.how === "by", about: d.how === "about", source: `${d.repo}: ${d.note}`,
     name: d.kind === "dmca" ? `${short(d.repo)} named in a DMCA notice` : `${short(d.repo)} died (${CAUSES[d.cause] || d.cause})` }));
 }
-// Everything to draw for the chosen projects (all of them if none), newest first.
+// Everything to draw for the chosen projects (all of them if none), newest first. News only if shown.
 function timeline(deaths, repos) {
-  return [...EVENTS, ...NEWS, ...deaths.filter((d) => !repos.length || repos.includes(d.repo))].sort((a, b) => b.t - a.t);
+  return [...EVENTS, ...shownNews(), ...deaths.filter((d) => !repos.length || repos.includes(d.repo))].sort((a, b) => b.t - a.t);
 }
 // The "Dead repos" menu: one entry per repo, plus any notices.
 function fillDeadMenu(select, deaths) {

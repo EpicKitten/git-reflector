@@ -18,6 +18,7 @@ async function loadRepos() {
   state.links = d.links || [];
   fillDeadMenu($("go-dead"), state.deaths);
   fillEventMenu($("go-event"));
+  newsSwitch(() => { fillEventMenu($("go-event")); reload(); });
   for (const name of [...state.selected]) if (!d.repos.some((r) => r.name === name && r.backed_up)) state.selected.delete(name);
   $("archived-wrap").hidden = STATIC && !d.repos.some((r) => r.archived);
   $("pulls-wrap").hidden = !d.repos.some((r) => r.pulls);

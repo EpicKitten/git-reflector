@@ -270,7 +270,8 @@ Three optional files next to `config.env` are read at every build:
   offered as "Since ..." on the contributors page; `by <time>` for an upper bound
 - `news.txt`: `<time> | good, bad or neutral | <title> | <link or note>` per line,
   drawn across every view as a dashed line in green (good), red (bad) or teal
-  (neutral), and listed in the timeline's News panel; the link and note are optional
+  (neutral), and listed in the timeline's News panel; the link and note are optional.
+  A News switch on the list, full-page tree and timeline hides it on all three.
 
 The build reads the mirrors only: it gathers their refs in a ref-only repo
 (`/var/lib/gitreflector/tree/hub.git`) that borrows their objects, caches line counts
