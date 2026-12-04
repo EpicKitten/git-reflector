@@ -24,7 +24,7 @@ for f in systemd/gitreflector-update.service bin/gitreflector-tree bin/gitreflec
 done
 CONFIG=/etc/gitreflector/config.env
 UNIT=/etc/systemd/system/gitreflector.service
-[ -f "$CONFIG" ] && [ -f "$UNIT" ] || { echo "ERROR: no gitreflector install found ($CONFIG, $UNIT)"; exit 1; }
+[ -f "$CONFIG" ] && [ -f "$UNIT" ] || { echo "ERROR: no git-reflector install found ($CONFIG, $UNIT)"; exit 1; }
 stamp=$(date +%Y%m%d-%H%M%S)
 
 echo "==> Settings"
@@ -46,7 +46,7 @@ TORRENT_EVERY_HOURS=12
 fi
 if ! grep -q '^AUTO_UPDATE=' "$CONFIG"; then
     { echo; sed -n '/^# 1 = before every sync, update gitreflector/,/^AUTO_UPDATE=/p' config.env; } >> "$CONFIG"
-    echo "    added AUTO_UPDATE=1 (gitreflector updates itself before every sync)"
+    echo "    added AUTO_UPDATE=1 (git-reflector updates itself before every sync)"
 fi
 if ! grep -q '^ARCHIVE_ROOT=' "$CONFIG"; then
     # The whole repo archive block, as it is in the repo's config.env
@@ -185,7 +185,7 @@ fi
 
 echo "==> Service"
 cp -p "$UNIT" "$UNIT.bak-$stamp"
-# Updates gitreflector from this checkout's repository before every sync
+# Updates git-reflector from this checkout's repository before every sync
 sed "s|@CHECKOUT@|$(pwd)|g" systemd/gitreflector-update.service > /etc/systemd/system/gitreflector-update.service
 if ! grep -q 'gitreflector-update.service' "$UNIT"; then
     sed -i -E 's/^(Wants|After)=(.*network-online\.target.*)$/\1=\2 gitreflector-update.service/' "$UNIT"

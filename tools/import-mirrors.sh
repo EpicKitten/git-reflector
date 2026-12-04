@@ -55,7 +55,7 @@ if systemctl list-unit-files gitreflector.timer > /dev/null 2>&1 \
   systemctl stop gitreflector.timer
   trap 'systemctl start gitreflector.timer' EXIT
   while systemctl is-active --quiet gitreflector.service; do
-    echo "waiting for the running gitreflector sync to finish..."; sleep 30
+    echo "waiting for the running git-reflector sync to finish..."; sleep 30
   done
 fi
 
@@ -189,7 +189,7 @@ if [[ -n $REPO_LIST && -f $REPO_LIST ]]; then
   cat "$tmp" > "$REPO_LIST"; rm -f "$tmp"
   echo "$REPO_LIST: $added added, $commented gone ones commented out (backup: $REPO_LIST.bak)"
 else
-  echo "warning: no gitreflector repo list found; the hourly sync won't update these repos" >&2
+  echo "warning: no git-reflector repo list found; the hourly sync won't update these repos" >&2
 fi
 
 # Fedora/SELinux: label the tree so nginx can read it.

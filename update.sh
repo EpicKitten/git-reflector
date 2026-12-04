@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Update a running server to the latest gitreflector:   sudo ./update.sh
+# Update a running server to the latest git-reflector:   sudo ./update.sh
 # Pulls, reinstalls scripts, pages and settings, and swaps in the new tree view pages.
 # Nothing is rebuilt: the next hourly sync brings the data up to date as usual.
 #
@@ -24,7 +24,7 @@ if ! as_owner git fetch --quiet origin; then
     exit 1
 fi
 if [ "$(as_owner git rev-parse HEAD)" = "$(as_owner git rev-parse '@{u}')" ]; then
-    echo "gitreflector is up to date ($(as_owner git log -1 --format='%h %s'))"
+    echo "git-reflector is up to date ($(as_owner git log -1 --format='%h %s'))"
     # By hand, reinstall anyway (e.g. after editing a file here); unattended, stop here
     [ "$auto" = 1 ] && exit 0
 else

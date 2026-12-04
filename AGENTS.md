@@ -1,6 +1,6 @@
-# AGENTS.md
+# AGENTS.md (git-reflector)
 
-Notes for AI coding agents (and people) changing gitreflector. README.md covers what it
+Notes for AI coding agents (and people) changing git-reflector. README.md covers what it
 does and how to run it; this file covers how to change it safely.
 
 ## What this is
@@ -30,6 +30,9 @@ operator already has.
 
 ## Rules
 
+- **The name is git-reflector** in prose and on the pages. Commands, files, the
+  service, the system user, paths and localStorage keys stay `gitreflector`: renaming
+  them would break every running install.
 - **Don't commit the example lists by accident.** `repos.txt`, `categories.txt` and
   `milestones.txt` are examples, and a maintainer's checkout often has local edits to
   them. Stage files by name, never `git add -A` or `git add .`. The installers never

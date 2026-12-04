@@ -1,4 +1,4 @@
-# gitreflector
+# git-reflector
 
 A minimal, read-only mirror of public repositories from git hosts:
 
@@ -15,6 +15,10 @@ A minimal, read-only mirror of public repositories from git hosts:
   forks are searched for newer work (GitHub repos for now; see [Git hosts](#git-hosts))
 
 No database. Only nginx runs all the time; everything else is an hourly systemd job.
+
+The project is called git-reflector. Its commands, service, system user and paths keep
+the short form `gitreflector` (`gitreflector-sync`, `gitreflector.service`,
+`/etc/gitreflector/`), so existing installs carry on unchanged.
 
 ## Layout
 
@@ -358,7 +362,7 @@ is served for any domain without its own file.
 | `GITHUB_MAX_MINUTES` | `20` | longest a repo archive run may take |
 | `FORK_RESCUE` | `5` | forks fetched when a repo disappears (`0` = off) |
 | `TORRENT_ARCHIVE` | `1` | put the repo archive in the torrent |
-| `AUTO_UPDATE` | `1` | update gitreflector from its repository before every sync |
+| `AUTO_UPDATE` | `1` | update git-reflector from its repository before every sync |
 
 ## Operations
 

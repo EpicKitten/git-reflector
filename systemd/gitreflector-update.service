@@ -1,5 +1,5 @@
 [Unit]
-Description=Update gitreflector from its Git repository before each sync
+Description=Update git-reflector from its Git repository before each sync
 Documentation=file://@CHECKOUT@/README.md
 Wants=network-online.target
 After=network-online.target
