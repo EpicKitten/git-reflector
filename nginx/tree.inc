@@ -116,6 +116,27 @@ location = /.well-known/canary-key.asc {
     charset utf-8;
     add_header X-Content-Type-Options nosniff always;
 }
+# Keybase proofs, one per domain: /srv/www/home/keybase/<host>.txt (git.<domain> can have
+# its own), else one shared /srv/www/home/.well-known/keybase.txt. Keybase reads either
+# address. No file: on to cgit, like any other missing path.
+location = /.well-known/keybase.txt {
+    root /srv/www/home;
+    try_files /keybase/$host.txt /.well-known/keybase.txt @gitreflector_rest;
+    types { }
+    default_type text/plain;
+    charset utf-8;
+    add_header Cache-Control "no-cache" always;
+    add_header X-Content-Type-Options nosniff always;
+}
+location = /keybase.txt {
+    root /srv/www/home;
+    try_files /keybase/$host.txt /.well-known/keybase.txt @gitreflector_rest;
+    types { }
+    default_type text/plain;
+    charset utf-8;
+    add_header Cache-Control "no-cache" always;
+    add_header X-Content-Type-Options nosniff always;
+}
 # Where the canary was before
 location = /canary.txt { return 301 /.well-known/canary.txt; }
 location = /canary-key.asc { return 301 /.well-known/canary-key.asc; }

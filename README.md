@@ -44,6 +44,7 @@ update.sh              update a running server from this checkout (no rebuild);
                        --auto: what the self-update runs before every sync
 canary-statement.txt   the warrant canary's wording, signed by tools/sign-canary.sh
 tools/sign-canary.sh   sign the warrant canary (on your own computer, not the server)
+tools/add-keybase.sh   publish a Keybase proof (keybase.txt) for one of the domains
 tools/install-tree.sh  add the tree view to an existing install
 tools/nginx-well-known.py  gives each server block the fallback /.well-known/ needs
 tools/import-mirrors.sh   import bare mirrors made elsewhere into the mirror tree
@@ -119,6 +120,7 @@ already in the nginx config. Also set `CGIT_URL=https://git.<first domain>/` in
 | `/contributors/` | contributors (built with the tree view) |
 | `/archive/` | GitHub archive: releases with their files, issues, pull requests, forks |
 | `/.well-known/` | files you put in `/srv/www/home/.well-known/`, the warrant canary among them |
+| `/.well-known/keybase.txt`, `/keybase.txt` | this domain's Keybase proof (`tools/add-keybase.sh`) |
 | cgit (`/repos/`, or `git.<domain>/` with split domains) | web viewer |
 | `/git/<owner>/<repo>.git` | `git clone` endpoint (read-only) |
 | `/torrents/latest.torrent`, `latest.magnet` | newest snapshot torrent |
@@ -292,6 +294,21 @@ always did, to cgit (or the redirect to it): each server block has a
 `tools/install-tree.sh` adds to an existing config. Folders are never listed, and
 files are served with a sandboxing Content-Security-Policy, so nothing there runs as
 a page of the site.
+
+### Keybase proofs
+
+Keybase proves you own a website by reading a `keybase.txt` it gives you from
+`https://<domain>/.well-known/keybase.txt` (or `/keybase.txt`). Every domain has its
+own, kept as `/srv/www/home/keybase/<domain>.txt`; `git.<domain>` can have one too.
+On the server:
+
+```sh
+sudo tools/add-keybase.sh example.com keybase.txt   # or - to paste it in
+sudo tools/add-keybase.sh -r example.com            # take it down
+```
+
+then press verify on keybase.io. A single `/srv/www/home/.well-known/keybase.txt`
+is served for any domain without its own file.
 
 ## Settings (`/etc/gitreflector/config.env`)
 

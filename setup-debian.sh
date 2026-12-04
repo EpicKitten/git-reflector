@@ -57,7 +57,7 @@ subst() {
 }
 
 echo "==> Homepage"
-install -d -m 755 /srv/www/home /srv/www/home/.well-known
+install -d -m 755 /srv/www/home /srv/www/home/.well-known /srv/www/home/keybase
 tools/render-homepage.sh single "$SCHEME" /srv/www/home "$DOMAIN"
 install -d /etc/gitreflector
 install -m 644 cgit/header.html /etc/gitreflector/cgit-header.html

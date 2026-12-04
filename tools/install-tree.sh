@@ -111,7 +111,7 @@ for f in /etc/nginx/gitreflector-common.inc /etc/nginx/conf.d/gitreflector.conf 
 done
 # /.well-known/ sends paths with no file behind them to @gitreflector_rest: each server
 # block gets one, a copy of its own "location /" (cgit, or the redirect to it)
-install -d -m 755 /srv/www/home/.well-known
+install -d -m 755 /srv/www/home/.well-known /srv/www/home/keybase
 for f in /etc/nginx/conf.d/gitreflector.conf /etc/nginx/sites-available/gitreflector; do
     [ -f "$f" ] || continue
     grep -q 'gitreflector-\(tree\|common\)\.inc' "$f" || continue
