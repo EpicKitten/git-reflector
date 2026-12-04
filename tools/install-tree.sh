@@ -48,6 +48,10 @@ if ! grep -q '^AUTO_UPDATE=' "$CONFIG"; then
     { echo; sed -n '/^# 1 = before every sync, update gitreflector/,/^AUTO_UPDATE=/p' config.env; } >> "$CONFIG"
     echo "    added AUTO_UPDATE=1 (git-reflector updates itself before every sync)"
 fi
+if ! grep -q '^DOCTOR_BEFORE_UPDATE=' "$CONFIG"; then
+    { echo; sed -n '/^# 1 = run gitreflector-doctor before each update/,/^DOCTOR_BEFORE_UPDATE=/p' config.env; } >> "$CONFIG"
+    echo "    added DOCTOR_BEFORE_UPDATE=1 (a health check before each update)"
+fi
 if ! grep -q '^ARCHIVE_ROOT=' "$CONFIG"; then
     # The whole repo archive block, as it is in the repo's config.env
     { echo; sed -n '/^# Repo archive/,/^TORRENT_ARCHIVE=/p' config.env; } >> "$CONFIG"

@@ -23,11 +23,27 @@ if ! as_owner git fetch --quiet origin; then
     echo "could not fetch from $(as_owner git remote get-url origin) (network, or credentials for a private repo?)"
     exit 1
 fi
+current=0
 if [ "$(as_owner git rev-parse HEAD)" = "$(as_owner git rev-parse '@{u}')" ]; then
+    current=1
     echo "git-reflector is up to date ($(as_owner git log -1 --format='%h %s'))"
     # By hand, reinstall anyway (e.g. after editing a file here); unattended, stop here
     [ "$auto" = 1 ] && exit 0
-else
+fi
+
+# The doctor first (DOCTOR_BEFORE_UPDATE, on unless set to 0), so the log shows how the
+# server was doing before the update. It only reports: problems don't stop the update,
+# which may be what fixes them. Unattended, only warnings and problems are shown.
+doctor=$( . /etc/gitreflector/config.env 2>/dev/null; echo "${DOCTOR_BEFORE_UPDATE:-1}")
+if [ "$doctor" = 1 ] && [ -x /usr/local/bin/gitreflector-doctor ]; then
+    echo "==> Doctor, before updating (DOCTOR_BEFORE_UPDATE=0 in config.env turns this off)"
+    rc=0   # (set -e: a non-zero exit here must not end the update)
+    if [ "$auto" = 1 ]; then /usr/local/bin/gitreflector-doctor -q || rc=$?; else /usr/local/bin/gitreflector-doctor || rc=$?; fi
+    [ "$rc" -eq 0 ] || echo "    the doctor found problems (above); updating anyway"
+    echo
+fi
+
+if [ "$current" = 0 ]; then
     # Your own lists in this checkout are never replaced: any you changed are put aside,
     # the update runs, and they go back exactly as they were (whatever the update did).
     # The copies the server uses, in /etc/gitreflector, are never touched by updates.

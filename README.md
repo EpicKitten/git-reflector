@@ -364,6 +364,7 @@ is served for any domain without its own file.
 | `FORK_RESCUE` | `5` | forks fetched when a repo disappears (`0` = off) |
 | `TORRENT_ARCHIVE` | `1` | put the repo archive in the torrent |
 | `AUTO_UPDATE` | `1` | update git-reflector from its repository before every sync |
+| `DOCTOR_BEFORE_UPDATE` | `1` | run `gitreflector-doctor` before each update and show what it finds (never stops the update) |
 
 ## Operations
 
