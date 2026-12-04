@@ -40,6 +40,8 @@ h1 a:hover { color: var(--accent); }
 header label { display: flex; gap: 5px; align-items: center; white-space: nowrap; }
 #search { flex: 1 1 220px; max-width: 420px; }
 #status { color: var(--dim); margin-left: auto; white-space: nowrap; }
+#updated { color: var(--dim); white-space: nowrap; }
+#updated:empty { display: none; }
 .seg { display: flex; }
 .seg button { border-radius: 0; }
 .seg button:first-child { border-radius: 7px 0 0 7px; }

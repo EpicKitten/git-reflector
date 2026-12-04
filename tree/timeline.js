@@ -669,6 +669,7 @@ function setZone(z) {
   if (timeZone && $("zone-pick").value !== timeZone) { $("zone-pick").append(el("option", { value: timeZone }, timeZone)); $("zone-pick").value = timeZone; }
   labelMarks();
   hideBanner();
+  if (updatedAt) showUpdated();
   if (commits.length) drawPanels();
 }
 $("zone-pick").addEventListener("change", (e) => {
@@ -752,6 +753,7 @@ setZone(recall("zone", "") || (timePref() === "utc" ? "UTC" : ""));
 (async () => {
   try {
     const d = await api("repos"), known = d.repos.filter((r) => r.backed_up).map((r) => r.name);
+    showUpdated(d.checked);
     deaths = deathEvents(d.deaths);
     news = newsEvents(d.news);
     $("news").checked = recall("news", "1") !== "0";

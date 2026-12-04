@@ -62,7 +62,7 @@ function rank() {
   const col = COLUMNS.find((c) => c.id === opts.sort);
   ranked.sort(col.sort || ((a, b) => b[col.id] - a[col.id] || b.total - a.total || a.name.localeCompare(b.name)));
   ranked.forEach((p, i) => { p.rank = i + 1; });
-  $("status").textContent = `${fmt(ranked.length)} contributors`;
+  $("status").textContent = `${fmt(ranked.length)} contributor${ranked.length === 1 ? "" : "s"}`;
   $("summary").textContent = `${fmt(commits)} commits, +${fmt(add)} −${fmt(del)} lines. Merges aren't counted, and a commit shared by several projects counts once.`
     + (skipped ? ` Skipped ${fmt(skipped)} commits over ${fmt(BULK)} lines (${fmt(skippedLines)} lines).` : "");
   draw();
@@ -115,7 +115,8 @@ $("filter").addEventListener("input", () => { if (data) draw(); });
 
 (async () => {
   try {
-    const known = (await api("repos")).repos.filter((r) => r.backed_up).map((r) => r.name);
+    const d = await api("repos"), known = d.repos.filter((r) => r.backed_up).map((r) => r.name);
+    showUpdated(d.checked);
     if (!known.includes(opts.project)) opts.project = "";
     $("project").replaceChildren(el("option", { value: "" }, "All projects"), ...known.map((r) => el("option", { value: r }, r)));
     $("project").value = opts.project;

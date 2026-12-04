@@ -77,6 +77,23 @@ function ago(sec, now = new Date()) {
 }
 const when = (sec) => new Date(sec * 1000).toLocaleString(undefined, { year: "numeric", month: "numeric", day: "numeric",
   hour: "numeric", minute: "2-digit", second: "2-digit", timeZoneName: "short", timeZone });
+// "Last updated 3h ago" on pages with an #updated element: when the hourly build last found
+// something new. Checked again every minute while the page is open, so it never goes stale.
+let updatedAt = 0, updatedTimer = 0;
+function showUpdated(sec) {
+  const box = document.getElementById("updated");
+  if (!box) return;
+  if (sec) updatedAt = sec;
+  const draw = () => {
+    box.textContent = updatedAt ? `Last updated ${ago(updatedAt)}` : "";
+    box.title = updatedAt ? when(updatedAt) : "";
+  };
+  draw();
+  if (!updatedTimer) updatedTimer = setInterval(async () => {
+    try { const s = await api("state"); if (s.checked) updatedAt = s.checked; } catch { /* keep the last one */ }
+    draw();
+  }, 60000);
+}
 // --- Project styles --------------------------------------------------------
 
 // Every project has a slot, assigned once by the backup so a project never changes its looks. The slot
