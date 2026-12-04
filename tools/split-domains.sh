@@ -190,6 +190,8 @@ server {
     location = /repos { return 301 https://$g/; }
     location ^~ /repos/ { rewrite ^/repos/(.*)\$ https://$g/\$1 permanent; }
     location / { return 301 https://$g\$request_uri; }
+    # Paths in /.well-known/ with no file behind them go where everything else does
+    location @gitreflector_rest { return 301 https://$g\$request_uri; }
 }
 
 # ---- $g: cgit ----
@@ -206,6 +208,17 @@ server {
     location ^~ /repos/ { rewrite ^/repos/(.*)\$ /\$1 permanent; }
 
     location / {
+        limit_req zone=cgit burst=20 nodelay;
+        include fastcgi_params;
+        fastcgi_param SCRIPT_FILENAME $CGIT_CGI;
+        fastcgi_param PATH_INFO \$uri;
+        fastcgi_param QUERY_STRING \$args;
+        fastcgi_param HTTP_HOST \$host;
+        fastcgi_param GIT_CONFIG_GLOBAL /etc/gitreflector/www-gitconfig;
+        fastcgi_pass $FCGI;
+    }
+    # Paths in /.well-known/ with no file behind them go where everything else does
+    location @gitreflector_rest {
         limit_req zone=cgit burst=20 nodelay;
         include fastcgi_params;
         fastcgi_param SCRIPT_FILENAME $CGIT_CGI;

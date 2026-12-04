@@ -1,6 +1,6 @@
 # /etc/nginx/gitreflector-tree.inc
 # The tree view (/tree/), built hourly by gitreflector-tree, the GitHub archive
-# (/archive/, saved by gitreflector-github) and the warrant canary.
+# (/archive/, saved by gitreflector-github), /.well-known/ and the warrant canary in it.
 # Included in each gitreflector server block, next to the /torrents/ location.
 
 location = /tree { return 301 /tree/; }
@@ -84,18 +84,38 @@ location ~ ^/archive/([^/]+/[^/]+/releases/.*)$ {
     include /etc/nginx/gitreflector-download.inc;
 }
 
-# Warrant canary: signed on the operator's own computer with tools/sign-canary.sh and
-# uploaded next to the homepage. Never cached, so a lapsed canary shows at once.
-location = /canary.txt {
+# /.well-known/ (RFC 8615) on every host: a file in /srv/www/home/.well-known/ is
+# served, and cgit never answers for it. A path with no file behind it goes where the
+# rest of the site sends it, as before: @gitreflector_rest, which every server block
+# that includes this file has (tools/nginx-well-known.py adds it): a copy of its
+# "location /", i.e. cgit or the redirect to it. No folder listings.
+location ^~ /.well-known/ {
     root /srv/www/home;
+    try_files $uri @gitreflector_rest;
+    charset utf-8;
+    add_header Content-Security-Policy "sandbox; default-src 'none'" always;
+    add_header X-Content-Type-Options nosniff always;
+    add_header Referrer-Policy no-referrer always;
+}
+# Warrant canary: signed on the operator's own computer with tools/sign-canary.sh and
+# uploaded to /srv/www/home/.well-known/. Never cached, so a lapsed canary shows at once.
+location = /.well-known/canary.txt {
+    root /srv/www/home;
+    try_files $uri @gitreflector_rest;
+    types { }
     default_type text/plain;
     charset utf-8;
     add_header Cache-Control "no-cache" always;
     add_header X-Content-Type-Options nosniff always;
 }
-location = /canary-key.asc {
+location = /.well-known/canary-key.asc {
     root /srv/www/home;
+    try_files $uri @gitreflector_rest;
+    types { }
     default_type text/plain;
     charset utf-8;
     add_header X-Content-Type-Options nosniff always;
 }
+# Where the canary was before
+location = /canary.txt { return 301 /.well-known/canary.txt; }
+location = /canary-key.asc { return 301 /.well-known/canary-key.asc; }

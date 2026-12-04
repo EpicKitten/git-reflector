@@ -154,14 +154,14 @@
       <div class="actions"><a class="btn primary" href="/archive/">Open archive</a></div>
     </div>
 
-    <!-- Always shown; the links appear once /canary.txt is signed (tools/sign-canary.sh) -->
+    <!-- Always shown; the links appear once /.well-known/canary.txt is signed (tools/sign-canary.sh) -->
     <div class="card" id="canary">
       <h2>Warrant canary</h2>
       <p>A signed statement that this site has received no secret warrants, gag orders or demands for visitor data, renewed regularly. If it lapses, assume that has changed.</p>
       <div class="stat" id="canary-stat">No signed statement has been published yet.</div>
       <div class="actions" id="canary-links" hidden>
-        <a class="btn primary" href="/canary.txt">Read statement</a>
-        <a class="btn" href="/canary-key.asc">Signing key</a>
+        <a class="btn primary" href="/.well-known/canary.txt">Read statement</a>
+        <a class="btn" href="/.well-known/canary-key.asc">Signing key</a>
       </div>
       <p id="canary-verify" hidden>This page only reads the dates. Check the signature yourself:
         <code>gpg --import canary-key.asc</code> then <code>gpg --verify canary.txt</code></p>
@@ -326,7 +326,7 @@
 
   // Warrant canary: shows its dates and warns once the next update is overdue. The
   // browser cannot check the signature; the card says how to.
-  text("/canary.txt").then(function (t) {
+  text("/.well-known/canary.txt").then(function (t) {
     var signed = /^Signed: (\d{4}-\d{2}-\d{2})\s*$/m.exec(t);
     var next = /^Next update by: (\d{4}-\d{2}-\d{2})\s*$/m.exec(t);
     if (t.indexOf("-----BEGIN PGP SIGNED MESSAGE-----") !== 0 || !signed || !next) return;

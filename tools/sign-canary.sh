@@ -76,10 +76,13 @@ gpg --batch --verify "$out/canary.txt" 2>/dev/null || { echo "the signature does
 
 cat <<EOF
 Signed $out/canary.txt (next update by $next) and exported $out/canary-key.asc.
-Upload both next to the homepage (with several domains, once covers them all), e.g.:
+Upload both to the site's /.well-known/ folder (with several domains, once covers
+them all), e.g.:
 
   scp $out/canary.txt $out/canary-key.asc you@$site:/tmp/
-  ssh -t you@$site 'sudo install -m 644 /tmp/canary.txt /tmp/canary-key.asc /srv/www/home/'
+  ssh -t you@$site 'sudo install -D -m 644 -t /srv/www/home/.well-known/ /tmp/canary.txt /tmp/canary-key.asc'
+
+They are then at https://$site/.well-known/canary.txt and .../canary-key.asc.
 
 Put a reminder in your calendar for before $next.
 EOF

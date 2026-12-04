@@ -45,6 +45,7 @@ update.sh              update a running server from this checkout (no rebuild);
 canary-statement.txt   the warrant canary's wording, signed by tools/sign-canary.sh
 tools/sign-canary.sh   sign the warrant canary (on your own computer, not the server)
 tools/install-tree.sh  add the tree view to an existing install
+tools/nginx-well-known.py  gives each server block the fallback /.well-known/ needs
 tools/import-mirrors.sh   import bare mirrors made elsewhere into the mirror tree
 tools/selinux-fix.sh   Fedora: show (and optionally allow) SELinux denials
 ```
@@ -117,6 +118,7 @@ already in the nginx config. Also set `CGIT_URL=https://git.<first domain>/` in
 | `/timeline/` | timeline (built with the tree view) |
 | `/contributors/` | contributors (built with the tree view) |
 | `/archive/` | GitHub archive: releases with their files, issues, pull requests, forks |
+| `/.well-known/` | files you put in `/srv/www/home/.well-known/`, the warrant canary among them |
 | cgit (`/repos/`, or `git.<domain>/` with split domains) | web viewer |
 | `/git/<owner>/<repo>.git` | `git clone` endpoint (read-only) |
 | `/torrents/latest.torrent`, `latest.magnet` | newest snapshot torrent |
@@ -254,7 +256,8 @@ large histories. If the other tool already counted them in the same format (a
 ## Warrant canary
 
 A signed statement (`canary-statement.txt`, edit it to suit) that the site has had
-no secret legal demands, served at `/canary.txt` with its key at `/canary-key.asc`.
+no secret legal demands, served at `/.well-known/canary.txt` with its key at
+`/.well-known/canary-key.asc` (the old `/canary.txt` and `/canary-key.asc` redirect there).
 The homepage always has a canary panel: until one is signed it says none has been
 published; after that it shows the dates and links to the statement and key, and
 turns red when the next update is overdue.
@@ -274,9 +277,21 @@ its `git.` subdomain.
 
 It adds the latest Bitcoin block hash (fetched from mempool.space; `--no-block` to skip)
 to show the file was not signed in advance, then prints the commands to upload both
-files to `/srv/www/home/`. Renew it before the date it states. Visitors check it with
+files to `/srv/www/home/.well-known/`. Renew it before the date it states. Visitors check it with
 `gpg --import canary-key.asc` and `gpg --verify canary.txt`; the homepage only
 reads the dates. Whether a canary protects you legally depends on where you live.
+
+## `/.well-known/`
+
+Any file put in `/srv/www/home/.well-known/` is served at `/.well-known/<name>` on
+every domain and `git.` subdomain: the canary, and anything else that belongs there
+(`security.txt`, a certbot `--webroot -w /srv/www/home` challenge, and so on). cgit
+never answers for a file that is there. A path with no file behind it goes where it
+always did, to cgit (or the redirect to it): each server block has a
+`location @gitreflector_rest` that copies its own `location /`, which
+`tools/install-tree.sh` adds to an existing config. Folders are never listed, and
+files are served with a sandboxing Content-Security-Policy, so nothing there runs as
+a page of the site.
 
 ## Settings (`/etc/gitreflector/config.env`)
 

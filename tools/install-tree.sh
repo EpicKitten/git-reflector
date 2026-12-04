@@ -11,13 +11,15 @@
 #   repository before every sync (AUTO_UPDATE)
 # - adds the GitHub archive (/archive/): gitreflector-github after the sync, its page,
 #   settings and folder, and serves upstream files (releases, snapshots) as downloads only
+# - serves /.well-known/ from /srv/www/home/.well-known/ (missing files still go to
+#   cgit) and moves the warrant canary there
 # - builds the tree view once (NO_BUILD=1: leave it to the next sync); if it is
 #   already built, only refreshes its pages
 # Backups are made first; if nginx rejects the new config, it is restored.
 set -euo pipefail
 cd "$(dirname "$0")/.."   # repo root
 [ "$(id -u)" -eq 0 ] || { echo "run as root"; exit 1; }
-for f in systemd/gitreflector-update.service bin/gitreflector-tree bin/gitreflector-github nginx/tree.inc nginx/download.inc archive/index.html web/index.html tools/render-homepage.sh; do
+for f in systemd/gitreflector-update.service bin/gitreflector-tree bin/gitreflector-github nginx/tree.inc nginx/download.inc tools/nginx-well-known.py archive/index.html web/index.html tools/render-homepage.sh; do
     [ -f "$f" ] || { echo "ERROR: $f missing (run from the repo)"; exit 1; }
 done
 CONFIG=/etc/gitreflector/config.env
@@ -107,12 +109,35 @@ for f in /etc/nginx/gitreflector-common.inc /etc/nginx/conf.d/gitreflector.conf 
         echo "    $f: snapshot files served as downloads"
     fi
 done
+# /.well-known/ sends paths with no file behind them to @gitreflector_rest: each server
+# block gets one, a copy of its own "location /" (cgit, or the redirect to it)
+install -d -m 755 /srv/www/home/.well-known
+for f in /etc/nginx/conf.d/gitreflector.conf /etc/nginx/sites-available/gitreflector; do
+    [ -f "$f" ] || continue
+    grep -q 'gitreflector-\(tree\|common\)\.inc' "$f" || continue
+    grep -q '@gitreflector_rest' "$f" && continue
+    [ -e "$f.bak-$stamp" ] || cp -p "$f" "$f.bak-$stamp"
+    if [ -n "$(python3 tools/nginx-well-known.py "$f")" ]; then
+        changed+=("$f")
+        echo "    $f: /.well-known/ added"
+    else
+        echo "!!  $f: could not add @gitreflector_rest; missing files in /.well-known/ will"
+        echo "    give errors until a 'location @gitreflector_rest { ... }' is added by hand"
+    fi
+done
 if ! nginx -t; then
     echo "!!  nginx rejected the config; restoring"
     for f in "${changed[@]}"; do cp -p "$f.bak-$stamp" "$f"; done
     [ -f "$TREE_INC.bak-$stamp" ] && cp -p "$TREE_INC.bak-$stamp" "$TREE_INC"
     exit 1
 fi
+# The canary now lives in /.well-known/; its old addresses redirect there
+for f in canary.txt canary-key.asc; do
+    if [ -f "/srv/www/home/$f" ] && [ ! -e "/srv/www/home/.well-known/$f" ]; then
+        mv "/srv/www/home/$f" "/srv/www/home/.well-known/$f"
+        echo "    moved $f to /srv/www/home/.well-known/"
+    fi
+done
 systemctl reload nginx
 
 echo "==> Homepage"
