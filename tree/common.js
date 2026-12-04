@@ -49,6 +49,7 @@ async function api(path, params = {}) {
       SECTIONS = Object.fromEntries(data.sections.map((s) => [s.key, { label: s.label, icon: s.icon || "", hint: s.label }]));
     for (const r of data.repos) { sectionOf.set(r.name, r.section); if (r.style != null) styleOf.set(r.name, r.style); }
     EVENTS = milestoneEvents(data.milestones);
+    NEWS = newsEvents(data.news);
   }
   return data;
 }
@@ -270,12 +271,27 @@ let EVENTS = [];
 function milestoneEvents(list) {
   return (list || []).map((m, i) => ({ id: `m${i}`, kind: `m${i % 2}`, name: m.name, t: m.t, by: !!m.by, source: m.note || m.name }));
 }
-// A "Milestones" menu, for jumping to one.
+// News from news.txt: good, bad or neutral, drawn like milestones (dashed, in the colour of its
+// tone). A post with a link opens it when clicked.
+let NEWS = [];
+const TONES = { good: { mark: "▲", label: "Good news" }, bad: { mark: "▼", label: "Bad news" }, neutral: { mark: "●", label: "News" } };
+function newsEvents(news) {
+  return (news || []).map((n) => {
+    const tone = TONES[n.tone] ? n.tone : "neutral";
+    return { id: `news:${n.id}`, kind: `news-${tone}`, news: true, tone, t: n.t, by: !!n.by, dayOnly: !!n.day,
+      url: /^https?:\/\//.test(n.url || "") ? n.url : "", note: n.note || "", title: n.title,
+      name: `${TONES[tone].mark} ${n.title}`, source: [`${TONES[tone].label}: ${n.title}`, n.note, n.url].filter(Boolean).join("\n") };
+  });
+}
+// A menu for jumping to a milestone or a news post.
 function fillEventMenu(select) {
-  select.replaceChildren(el("option", { value: "" }, `Milestones (${EVENTS.length})`),
-    ...EVENTS.map((e) => el("option", { value: e.id }, `${e.name} · ${e.by ? "by " : ""}${
-      new Date(e.t * 1000).toLocaleString(undefined, { day: "numeric", month: "short", year: "numeric", timeZone })}`)));
-  select.hidden = !EVENTS.length;
+  const list = [...EVENTS, ...NEWS].sort((a, b) => b.t - a.t);
+  const label = !NEWS.length ? "Milestones" : !EVENTS.length ? "News" : "Milestones and news";
+  select.replaceChildren(el("option", { value: "" }, `${label} (${list.length})`),
+    ...list.map((e) => el("option", { value: e.id }, `${e.name} · ${e.by ? "by " : ""}${
+      new Date(e.t * 1000).toLocaleString(undefined, { day: "numeric", month: "short", year: "numeric", timeZone: e.dayOnly ? "UTC" : timeZone })}`)));
+  select.hidden = !list.length;
+  select.setAttribute("aria-label", `Jump to a ${label === "News" ? "news post" : label === "Milestones" ? "milestone" : "milestone or news post"}`);
 }
 // Repos that vanished from GitHub and DMCA notices naming them, as the server lists them.
 const CAUSES = { 404: "404", dmca: "DMCA takedown", disabled: "disabled by GitHub" };
@@ -286,12 +302,7 @@ function deathEvents(deaths) {
 }
 // Everything to draw for the chosen projects (all of them if none), newest first.
 function timeline(deaths, repos) {
-  return [...EVENTS, ...deaths.filter((d) => !repos.length || repos.includes(d.repo))].sort((a, b) => b.t - a.t);
-}
-// News posts, if the data has any, as milestones linking to the article.
-function newsEvents(news) {
-  return (news || []).filter((n) => /^https?:\/\//.test(n.url || "")).map((n) => ({ id: `news:${n.id}`, kind: "news", t: n.t, dayOnly: !!n.day,
-    url: n.url, category: n.category, title: n.title, name: n.title }));
+  return [...EVENTS, ...NEWS, ...deaths.filter((d) => !repos.length || repos.includes(d.repo))].sort((a, b) => b.t - a.t);
 }
 // The "Dead repos" menu: one entry per repo, plus any notices.
 function fillDeadMenu(select, deaths) {

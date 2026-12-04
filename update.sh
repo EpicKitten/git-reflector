@@ -56,7 +56,7 @@ if [ "$current" = 0 ]; then
     # Your own lists in this checkout are never replaced: any you changed are put aside,
     # the update runs, and they go back exactly as they were (whatever the update did).
     # The copies the server uses, in /etc/gitreflector, are never touched by updates.
-    keep=(repos.txt categories.txt milestones.txt)
+    keep=(repos.txt categories.txt milestones.txt news.txt)
     aside=$(mktemp -d)
     restore() {
         local f

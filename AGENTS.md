@@ -33,8 +33,8 @@ operator already has.
 - **The name is git-reflector** in prose and on the pages. Commands, files, the
   service, the system user, paths and localStorage keys stay `gitreflector`: renaming
   them would break every running install.
-- **Don't commit the example lists by accident.** `repos.txt`, `categories.txt` and
-  `milestones.txt` are examples, and a maintainer's checkout often has local edits to
+- **Don't commit the example lists by accident.** `repos.txt`, `categories.txt`,
+  `milestones.txt` and `news.txt` are examples, and a maintainer's checkout often has local edits to
   them. Stage files by name, never `git add -A` or `git add .`. The installers never
   overwrite the copies in `/etc/gitreflector/`; keep it that way.
 - **Line endings are LF** (`.gitattributes`). Everything runs on Linux. Editors and

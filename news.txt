@@ -1,0 +1,11 @@
+# News for the tree view, installed to /etc/gitreflector/news.txt.
+# One per line: <time in UTC> | good, bad or neutral | <title> | <link or note, optional>
+# The time can be a date alone (2026-11-20), and "by" before it marks an upper bound.
+# Each post is drawn as a dashed line across the list, the tree and the timeline, in
+# green (good), red (bad) or teal (neutral), and the timeline lists it under News.
+# A link makes the post open the article when clicked; anything else is shown as a note.
+# Remove the # in front of the lines to use them.
+#
+# 2026-11-24T09:00Z | good | Project picked up by a new maintainer | https://example.com/news/maintainer
+# 2026-11-21 | bad | Hosting provider takes the project's site offline | Back up within a day
+# by 2026-11-18 | neutral | Project moves to a new git host

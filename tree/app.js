@@ -298,14 +298,16 @@ async function jumpTo(id) {
   }
 }
 function eventRow({ event: e, lanes }, graph) {
-  const name = el("span", { className: "event-name" }, eventText(e));
-  if (!graph) return el("div", { className: `row event ${e.kind}`, title: e.source }, name);
+  // News with a link opens the article.
+  const name = e.news && e.url ? el("a", { className: "event-name", href: e.url, target: "_blank", rel: "noopener noreferrer" }, eventText(e))
+    : el("span", { className: "event-name" }, eventText(e));
+  if (!graph) return el("div", { className: `row event ${e.kind}${e.news ? " news" : ""}`, title: e.source }, name);
   const s = svg("svg", { height: ROW, "aria-hidden": "true" }), group = svg("g", {});
   lanes.forEach((l, i) => {
     if (l) group.append(lineSvg(`M${i * STEP + 12} 0V${ROW}`, l.color, l.dashed));
   });
   s.append(group);
-  return el("div", { className: `row event ${e.kind}`, title: e.source }, s, name);
+  return el("div", { className: `row event ${e.kind}${e.news ? " news" : ""}`, title: e.source }, s, name);
 }
 function row({ c, i, g }, graph) {
   const multi = state.selected.size !== 1;

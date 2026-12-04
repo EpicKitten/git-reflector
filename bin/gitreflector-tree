@@ -24,6 +24,8 @@ Optional files next to config.env:
                    under it belong to it (the order is the order on the page)
   milestones.txt   "<time> | <name> | <note>" lines, drawn across every view;
                    put "by" before the time when it is only an upper bound
+  news.txt         "<time> | good, bad or neutral | <title> | <link or note>" lines,
+                   drawn across every view in the colour of their kind
 """
 import hashlib
 import json
@@ -86,7 +88,7 @@ def config():
     """Settings from config.env, read the way the shell scripts read it."""
     path = os.environ.get("GITREFLECTOR_CONFIG", "/etc/gitreflector/config.env")
     names = ["MIRROR_ROOT", "STATE_DIR", "TREE_ROOT", "TREE_ASSETS", "CGIT_URL", "TORRENT_ROOT",
-             "CATEGORIES", "MILESTONES", "DOMAIN", "SCHEME"]
+             "CATEGORIES", "MILESTONES", "NEWS", "DOMAIN", "SCHEME"]
     script = 'set -a; . "$1" >/dev/null; shift; for n; do printf "%s=%s\\0" "$n" "${!n}"; done'
     bash = shutil.which("bash") or "bash"  # by PATH: on Windows, System32 would otherwise win
     out = subprocess.run([bash, "-c", script, "config", path, *names], capture_output=True, check=True).stdout
@@ -103,6 +105,7 @@ def config():
         "cgit": c.get("CGIT_URL") or "/repos/",
         "categories": Path(c.get("CATEGORIES") or etc / "categories.txt"),
         "milestones": Path(c.get("MILESTONES") or etc / "milestones.txt"),
+        "news": Path(c.get("NEWS") or etc / "news.txt"),
     }
 
 
@@ -294,6 +297,44 @@ def milestones(path):
             continue
         out.append({"t": t, "name": parts[1][:120], "note": (parts[2] if len(parts) > 2 else "")[:300], "by": by})
     return sorted(out, key=lambda m: -m["t"])
+
+
+TONES = ("good", "bad", "neutral")
+
+
+def news(path):
+    """News from news.txt: <time> | good, bad or neutral | <title> | <link or note>, both optional.
+    Only whole lines are comments, so a # inside a link is kept."""
+    out = []
+    if not path.is_file():
+        return out
+    for n, line in enumerate(path.read_text("utf-8").splitlines(), 1):
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = [p.strip() for p in line.split("|")]
+        stamp, by = parts[0], False
+        if stamp.lower().startswith("by "):
+            stamp, by = stamp[3:].strip(), True
+        t = unix(stamp)
+        if t is None or len(parts) < 3 or not parts[2]:
+            log(f"WARN {path.name}:{n}: expected '<time> | good, bad or neutral | <title> | <link or note>', ignoring {line!r}")
+            continue
+        tone = parts[1].lower()
+        if tone not in TONES:
+            log(f"WARN {path.name}:{n}: {parts[1]!r} is not good, bad or neutral; showing it as neutral")
+            tone = "neutral"
+        url = note = ""
+        for extra in parts[3:]:
+            if not url and re.fullmatch(r"https?://\S+", extra):
+                url = extra[:500]
+            elif extra:
+                note = (note + " " + extra).strip()[:300]
+        out.append({"t": t, "day": len(stamp) == 10, "by": by, "tone": tone, "title": parts[2][:160], "url": url, "note": note})
+    out.sort(key=lambda m: -m["t"])
+    for i, m in enumerate(out):
+        m["id"] = i
+    return out
 
 
 def styles(work, names):
@@ -618,6 +659,7 @@ def build(cfg, force=False):
     died = deaths(cfg, set(names))
     sections, section_of = categories(cfg["categories"], names)
     marks = milestones(cfg["milestones"])
+    posts = news(cfg["news"])
     slots = styles(cfg["work"], names)
     branches = {r: [e for e in by_repo[r] if e["kind"] == "branch"] for r in names}
     archived = {r: [e for e in by_repo[r] if e["kind"] == "archived"] for r in names}
@@ -626,7 +668,7 @@ def build(cfg, force=False):
     # Nothing new since the last build: keep the data, and only refresh the pages if an
     # update changed them. The pages are not part of fp, so an update never forces a rebuild.
     fp = hashlib.sha1(json.dumps([sorted((r, e["oid"]) for r, e in refs.items()), died, sections, section_of, marks,
-                                  cfg["cgit"]], sort_keys=True).encode()).hexdigest()[:12]
+                                  posts, cfg["cgit"]], sort_keys=True).encode()).hexdigest()[:12]
     stamp, legacy = cfg["work"] / "built-data", cfg["work"] / "built"
     have = (cfg["out"] / "data" / "meta.json").is_file()
     if have and not stamp.is_file() and legacy.is_file() and changed == 0:
@@ -719,7 +761,7 @@ def build(cfg, force=False):
     write_pages(cfg, new)
     # meta.json last: the pages read it first, and it names the build the other files belong to.
     write_json(new / "data" / "meta.json", {"fp": fp, "checked": int(time.time()), "repos": repos, "sections": sections,
-                                            "deaths": died, "news": [], "links": links, "milestones": marks,
+                                            "deaths": died, "news": posts, "links": links, "milestones": marks,
                                             "contributors": sum(not f["bot"] for f in folks)})
     for f in new.rglob("*"):
         os.chmod(f, 0o755 if f.is_dir() else 0o644)

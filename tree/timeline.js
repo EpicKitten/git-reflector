@@ -4,14 +4,14 @@
 // "v" is playback time: seconds of history, with quiet gaps shortened if asked. Every commit and
 // milestone has a v, the playhead is at "pos", and speed only changes how fast pos moves.
 
-const GAP = 15 * 60, PAGE = 500, HEAD = 0.72, LABELS = 132, NEWS = 4;
+const GAP = 15 * 60, PAGE = 500, HEAD = 0.72, LABELS = 132, NEWS_ROWS = 4;
 const params = new URLSearchParams(location.search);
 const opts = { repos: (params.get("repos") || "").split(",").filter(Boolean), mode: params.get("mode") === "all" ? "all" : "default" };
 const calm = matchMedia("(prefers-reduced-motion: reduce)");
 let pop = !calm.matches;   // see setPop
 const strip = $("strip"), sctx = strip.getContext("2d"), dens = $("density"), dctx = dens.getContext("2d");
 
-let commits = [], people = [], lanes = [], marks = [], laneOf = new Map(), deaths = [], news = [];
+let commits = [], people = [], lanes = [], marks = [], laneOf = new Map(), deaths = [];
 let byPerson = new Map();
 let V = [], PV = [], PT = [], cumAdd = [], cumDel = [], cumPeople = [], total = 0, baseRate = 1;
 let pos = 0, playing = false, speed = 1, gen = 0, lastFrame = 0, lastPanel = 0, shown = -1, bannerUntil = 0, dotsDrawn = [];
@@ -96,8 +96,8 @@ function prepare(stats, items) {
 }
 // Milestones and news if shown, and deaths, oldest first.
 function setMarks(start = commits.length ? commits[0].t : 0) {
-  const shownEvents = timeline(deaths, opts.repos).filter((e) => $("milestones").checked || !EVENTS.includes(e));
-  marks = [...shownEvents, ...($("news").checked ? news : [])].filter((e) => e.t >= start)
+  marks = timeline(deaths, opts.repos).filter((e) => ($("milestones").checked || !EVENTS.includes(e)) && ($("news").checked || !e.news))
+    .filter((e) => e.t >= start)
     .sort((a, b) => a.t - b.t).map((e) => ({ ...e }));
   labelMarks();
 }
@@ -431,7 +431,7 @@ function draw() {
     sctx.strokeStyle = sctx.fillStyle = color;
     sctx.lineWidth = 1.5;
     // News is dashed, so leaks and deaths stand out from it.
-    sctx.setLineDash(m.kind === "news" ? [4, 4] : []);
+    sctx.setLineDash(m.news ? [4, 4] : []);
     sctx.beginPath();
     sctx.moveTo(x, 4);
     sctx.lineTo(x, h);
@@ -542,9 +542,10 @@ strip.addEventListener("pointermove", (e) => {
   if (tip.hidden) return;
   const box = $("strip-wrap").getBoundingClientRect();
   if (m) {
-    tip.replaceChildren(el("div", { className: "who" }, m.kind === "news" ? `News${m.category ? ` · ${m.category}` : ""}` : "Milestone"),
-      el("strong", {}, m.kind === "news" ? m.title : m.name), el("div", { className: "who" }, m.text.slice(m.text.lastIndexOf(" · ") + 3)),
-      m.url ? el("div", { className: "who" }, m.kind === "news" ? "Click to read" : "Click to open the notice") : null);
+    tip.replaceChildren(el("div", { className: "who" }, m.news ? TONES[m.tone].label : "Milestone"),
+      el("strong", {}, m.news ? m.title : m.name), el("div", { className: "who" }, m.text.slice(m.text.lastIndexOf(" · ") + 3)),
+      m.note ? el("div", {}, m.note) : null,
+      m.url ? el("div", { className: "who" }, m.news ? "Click to read" : "Click to open the notice") : null);
   } else {
     const c = commits[i];
     tip.replaceChildren(el("div", { className: "who" }, dot(c.r), `${short(c.r)} · ${c.a}`), el("strong", {}, c.s || "(no message)"),
@@ -595,17 +596,18 @@ function drawPanels() {
   $("n-del").textContent = `−${at(cumDel).toLocaleString()}`;
   const counts = lanes.map((l) => ({ l, n: upTo(l.at, n - 1) })).filter((x) => x.n);
   $("n-repos").textContent = counts.length.toLocaleString();
-  const seen = marks.filter((m) => m.kind === "news" && m.v <= pos);
+  const seen = marks.filter((m) => m.news && m.v <= pos);
   // As many rows as fit in each list (cards are 29px tall with 4px between, race lines 22px with 5px)
   const fit = (id, row, gap) => narrow.matches ? (id === "feed" ? 5 : 6) : Math.max(1, Math.floor(($(id).clientHeight + gap) / (row + gap)));
   const FEED = fit("feed", 29, 4), RACE = fit("race", 22, 5), RACE_P = fit("race-people", 22, 5);
   const key = `${n}:${seen.length}:${FEED}:${RACE}:${RACE_P}`;
   if (shown === key && $("feed").children.length) return;
   shown = key;
-  $("updates-wrap").hidden = !$("news").checked || !news.length;
-  $("updates").replaceChildren(...seen.slice(-NEWS).reverse().map((m, i) =>
-    el("a", { className: `card news${i ? "" : " first"}`, href: m.url, target: "_blank", rel: "noopener noreferrer" },
-      el("span", { className: "who" }, m.category || "News"), el("span", { className: "msg" }, m.title),
+  $("updates-wrap").hidden = !$("news").checked || !NEWS.length;
+  $("updates").replaceChildren(...seen.slice(-NEWS_ROWS).reverse().map((m, i) =>
+    el(m.url ? "a" : "div", { className: `card news ${m.kind}${i ? "" : " first"}`, title: m.source,
+      ...(m.url ? { href: m.url, target: "_blank", rel: "noopener noreferrer" } : {}) },
+      el("span", { className: "who" }, `${TONES[m.tone].mark} ${TONES[m.tone].label}`), el("span", { className: "msg" }, m.title),
       el("span", { className: "lines", title: when(m.t) }, ago(m.t)))));
   if (!seen.length) $("updates").append(el("div", { className: "note" }, "No news yet at this point in time."));
   $("feed").replaceChildren(...commits.slice(Math.max(0, n - FEED), n).reverse().map((c, i) =>
@@ -661,7 +663,7 @@ function drawDensity() {
   dctx.globalAlpha = 1;
   for (const m of marks) {
     dctx.fillStyle = css.getPropertyValue(`--event-${m.kind}`);
-    if (m.kind === "news") dctx.fillRect(8 + inner * m.v / Math.max(1, total) - 0.5, 0, 1, h * 0.4);
+    if (m.news) dctx.fillRect(8 + inner * m.v / Math.max(1, total) - 0.5, 0, 1, h * 0.4);
     else dctx.fillRect(8 + inner * m.v / Math.max(1, total) - 1, 0, 2, h);
   }
 }
@@ -849,9 +851,8 @@ setZone(recall("zone", "") || (timePref() === "utc" ? "UTC" : ""));
     const d = await api("repos"), known = d.repos.filter((r) => r.backed_up).map((r) => r.name);
     showUpdated(d.checked);
     deaths = deathEvents(d.deaths);
-    news = newsEvents(d.news);
     $("news").checked = recall("news", "1") !== "0";
-    $("news").parentElement.hidden = !news.length;
+    $("news").parentElement.hidden = !NEWS.length;
     $("milestones").checked = recall("milestones", "1") !== "0";
     $("milestones").parentElement.hidden = !EVENTS.length;
     opts.repos = opts.repos.filter((r) => known.includes(r));

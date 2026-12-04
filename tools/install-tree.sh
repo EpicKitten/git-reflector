@@ -69,7 +69,7 @@ fi
 install -m 755 bin/gitreflector-sync bin/gitreflector-github bin/gitreflector-torrent bin/gitreflector-tree bin/gitreflector-doctor /usr/local/bin/
 install -d /usr/local/share/gitreflector/tree
 install -m 644 tree/* /usr/local/share/gitreflector/tree/
-for f in categories.txt milestones.txt; do [ -e "/etc/gitreflector/$f" ] || install -m 644 "$f" /etc/gitreflector/; done
+for f in categories.txt milestones.txt news.txt; do [ -e "/etc/gitreflector/$f" ] || install -m 644 "$f" /etc/gitreflector/; done
 install -d -o gitreflector -g gitreflector -m 2775 "$TREE_ROOT" "$ARCHIVE_ROOT"
 install -m 644 archive/index.html archive/archive.js "$ARCHIVE_ROOT/"
 # Until the first build finishes, every page shows "being built" instead of a 403/404
@@ -287,6 +287,7 @@ else
 fi
 fi
 cat <<EOF
-Optional: sort projects into categories in /etc/gitreflector/categories.txt and add
-dates to /etc/gitreflector/milestones.txt; both are picked up at the next build.
+Optional: sort projects into categories in /etc/gitreflector/categories.txt, add
+dates to /etc/gitreflector/milestones.txt and news to /etc/gitreflector/news.txt;
+all are picked up at the next build.
 EOF

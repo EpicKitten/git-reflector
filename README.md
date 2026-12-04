@@ -36,6 +36,7 @@ archive/               the repo archive's page, installed to ARCHIVE_ROOT
 tree/                  tree view pages and scripts, installed to /usr/local/share/gitreflector/tree
 categories.txt         example tree view categories, installed to /etc/gitreflector/
 milestones.txt         example tree view milestones, installed to /etc/gitreflector/
+news.txt               example tree view news, installed to /etc/gitreflector/
 systemd/               gitreflector.service + .timer, gitreflector-update.service (templates)
 nginx/                 single-site configs (debian.conf, fedora.conf), the shared
                        include used by the multi-domain setup (gitreflector-common.inc)
@@ -91,7 +92,7 @@ with `journalctl -fu gitreflector`.
 `gitreflector-update.service` runs `update.sh --auto` as root before every hourly sync.
 It fetches from the repository the checkout was cloned from and, only when there are
 new commits, fast-forwards and reinstalls; the sync then runs with the new version.
-Your `repos.txt`, `categories.txt` and `milestones.txt` are never overwritten: the
+Your `repos.txt`, `categories.txt`, `milestones.txt` and `news.txt` are never overwritten: the
 server uses its own copies in `/etc/gitreflector/` (installed once, never replaced), and
 any you edited in the checkout are put aside during an update and put back as they were.
 It never overwrites local commits or edits in the checkout, never asks for anything,
@@ -252,12 +253,15 @@ they went; work that upstream force-pushed over or deleted shows as archived (ti
 **Archived**), and a branch whose whole history was replaced is joined to its old
 version by a dashed line. Author emails are left out of everything published.
 
-Two optional files next to `config.env` are read at every build:
+Three optional files next to `config.env` are read at every build:
 
 - `categories.txt`: `[key] Label | icon` starts a category, `owner/repo` lines under it
   belong to it; the rest go under Other
 - `milestones.txt`: `<time> | <name> | <note>` per line, drawn across every view and
   offered as "Since ..." on the contributors page; `by <time>` for an upper bound
+- `news.txt`: `<time> | good, bad or neutral | <title> | <link or note>` per line,
+  drawn across every view as a dashed line in green (good), red (bad) or teal
+  (neutral), and listed in the timeline's News panel; the link and note are optional
 
 The build reads the mirrors only: it gathers their refs in a ref-only repo
 (`/var/lib/gitreflector/tree/hub.git`) that borrows their objects, caches line counts

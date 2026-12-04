@@ -330,10 +330,13 @@ function drawEvents(w, height, v) {
     const color = v(`--event-${events[k].kind}`), text = eventText(events[k]), tw = ctx.measureText(text).width;
     ctx.strokeStyle = color;
     ctx.lineWidth = 2;
+    // News is dashed, so milestones and deaths stand out from it.
+    ctx.setLineDash(events[k].news ? [6, 4] : []);
     ctx.beginPath();
     ctx.moveTo(0, y);
     ctx.lineTo(w, y);
     ctx.stroke();
+    ctx.setLineDash([]);
     // Far out, many milestones share a few pixels: draw every line, but only labels that fit.
     if (zoom < MIN_ZOOM && y < labelY + 26) return;
     const ly = Math.max(y, labelY + 26);
