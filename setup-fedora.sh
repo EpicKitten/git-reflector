@@ -157,7 +157,7 @@ cat <<EOF
 
 Done. Next steps:
   1. Edit $REPO_LIST
-  2. First run (big repos take a while):  systemctl start gitreflector.service
+  2. First run (big repos take a while):  systemctl start --no-block gitreflector.service; journalctl -fu gitreflector
      Follow it with:                      journalctl -fu gitreflector
   3. TLS:  dnf install certbot python3-certbot-nginx && certbot --nginx -d $DOMAIN
   4. After the first sync, check SELinux is happy:  sudo tools/selinux-fix.sh --check

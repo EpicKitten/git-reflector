@@ -57,7 +57,7 @@ tools/selinux-fix.sh   Fedora: show (and optionally allow) SELinux denials
 nano config.env    # set DOMAIN at minimum
 nano repos.txt     # your upstream URLs
 sudo ./setup-fedora.sh        # or: sudo ./setup-debian.sh
-sudo systemctl start gitreflector.service && journalctl -fu gitreflector
+sudo systemctl start --no-block gitreflector.service; journalctl -fu gitreflector
 ```
 
 Run the scripts from the repo folder. The repo list on the server is
@@ -354,15 +354,18 @@ sudo du -sh /srv/git/mirrors /srv/snapshots     # real disk use (one du counts h
 The same run the hourly timer starts:
 
 ```sh
-sudo systemctl start gitreflector.service && journalctl -fu gitreflector
+sudo systemctl start --no-block gitreflector.service; journalctl -fu gitreflector
 ```
 
 In order: the self-update (only does anything when the repository has new commits),
 the sync of every repo, the GitHub archive (only the repos that are due, each once a
 day by default), the tree view, and the torrent (only when a new 12-hour window has
-begun and something changed). If a run is already going, this waits for it instead of
-starting a second one. Ctrl+C stops following the log, not the run. The homepage's
-"last sync" and "next sync" change when the sync step finishes.
+begun and something changed). `--no-block` hands the run to systemd and gives your
+shell back at once; without it, `systemctl start` waits until the whole run is done
+(an hour or more with hundreds of repos). Ctrl+C stops following the log, not the
+run; `systemctl status gitreflector` says `activating` while it is still going. If a
+run is already going, no second one starts. The homepage's "last sync" and
+"next sync" change when the sync step finishes.
 
 To make the parts that usually skip run anyway:
 
