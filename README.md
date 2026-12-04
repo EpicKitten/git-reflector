@@ -80,6 +80,13 @@ first build takes about an hour); the next hourly sync updates the data as usual
 If an update ever needs the data rebuilt, run
 `sudo -u gitreflector gitreflector-tree --force` when it suits you.
 
+**Full site refresh.** `sudo gitreflector/update.sh --refresh` updates as above, then
+remakes everything the site shows: cgit's page cache is emptied and a full run starts in
+the background, as the hourly timer would start it, but with the tree view, timeline and
+contributors rebuilt from scratch. The torrent is still only made when something changed
+(`sudo -u gitreflector FORCE_TORRENT=1 gitreflector-torrent` makes one anyway). Follow it
+with `journalctl -fu gitreflector`.
+
 **Automatic updates.** With `AUTO_UPDATE=1` (the default) the server updates itself:
 `gitreflector-update.service` runs `update.sh --auto` as root before every hourly sync.
 It fetches from the repository the checkout was cloned from and, only when there are

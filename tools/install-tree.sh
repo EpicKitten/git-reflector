@@ -245,7 +245,29 @@ for need in "$TREE_ROOT" "$ARCHIVE_ROOT"; do
 done
 systemctl daemon-reload
 
-if [ -f "$TREE_ROOT/data/meta.json" ]; then
+if [ "${REFRESH:-0}" = 1 ]; then
+    # update.sh --refresh: everything shown is made again, now
+    echo "==> Full refresh"
+    cache=$(sed -n 's/^cache-root=//p' /etc/cgitrc 2>/dev/null | tail -1); cache=${cache%/\$HTTP_HOST}
+    if [ -n "$cache" ] && [ -d "$cache" ]; then
+        find "$cache" -mindepth 1 -type f -delete
+        echo "    cgit's page cache emptied"
+    fi
+    STATE_DIR=$( . "$CONFIG"; echo "${STATE_DIR:-/var/lib/gitreflector}")
+    install -d -o gitreflector -g gitreflector "$STATE_DIR/tree"
+    sudo -u gitreflector touch "$STATE_DIR/tree/force"
+    sudo -u gitreflector /usr/local/bin/gitreflector-tree --pages >/dev/null 2>&1 || true
+    # A oneshot service is "activating" while it runs
+    if [ "$(systemctl show -p ActiveState --value gitreflector.service)" = activating ]; then
+        echo "    a run is going already: it (or else the next one) rebuilds the tree view from scratch"
+    else
+        systemctl start --no-block gitreflector.service
+        echo "    a full run has started in the background: sync, repo archive, and the tree view,"
+        echo "    timeline and contributors rebuilt from scratch (the torrent only if something changed)"
+    fi
+    echo
+    echo "Done. Follow it with: journalctl -fu gitreflector"
+elif [ -f "$TREE_ROOT/data/meta.json" ]; then
     echo "==> Tree view pages (the data is kept; the next sync updates it)"
     sudo -u gitreflector /usr/local/bin/gitreflector-tree --pages || true
     echo

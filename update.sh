@@ -3,13 +3,22 @@
 # Pulls, reinstalls scripts, pages and settings, and swaps in the new tree view pages.
 # Nothing is rebuilt: the next hourly sync brings the data up to date as usual.
 #
-#   update.sh --auto   what gitreflector-update.service runs before every sync: only
-#                      with AUTO_UPDATE=1 in config.env, and only when the repository
-#                      has new commits; never asks for anything
+#   update.sh --auto     what gitreflector-update.service runs before every sync: only
+#                        with AUTO_UPDATE=1 in config.env, and only when the repository
+#                        has new commits; never asks for anything
+#   update.sh --refresh  update, then refresh the whole site now: cgit's page cache is
+#                        emptied and a full run starts in the background (sync, archive,
+#                        and the tree view, timeline and contributors rebuilt from scratch)
 set -euo pipefail
 cd "$(dirname "$0")"
 [ "$(id -u)" -eq 0 ] || { echo "run as root: sudo ./update.sh"; exit 1; }
-auto=0; [ "${1:-}" = --auto ] && auto=1
+auto=0 refresh=0
+case "${1:-}" in
+    --auto) auto=1 ;;
+    --refresh) refresh=1 ;;
+    "") ;;
+    *) echo "usage: $0 [--auto | --refresh]"; exit 2 ;;
+esac
 if [ "$auto" = 1 ]; then
     AUTO_UPDATE=$( . /etc/gitreflector/config.env 2>/dev/null; echo "${AUTO_UPDATE:-0}")
     [ "$AUTO_UPDATE" = 1 ] || exit 0
@@ -76,4 +85,4 @@ if [ "$current" = 0 ]; then
 fi
 # The new copy of the installer does the rest; with a tree view already built it only
 # refreshes its pages (gitreflector-tree --pages) instead of building
-exec tools/install-tree.sh
+REFRESH=$refresh exec tools/install-tree.sh

@@ -3,6 +3,7 @@
 
   gitreflector-tree            # run by gitreflector.service after the sync
   gitreflector-tree --force    # rebuild every file, even when nothing changed
+                               # (also when $STATE_DIR/tree/force exists: update.sh --refresh)
   gitreflector-tree --pages    # only refresh the pages and scripts (after an update)
 
 Writes static pages plus data files to TREE_ROOT (default /srv/www/tree). Three
@@ -751,9 +752,18 @@ def main():
         print(__doc__)
         return 0
     try:
+        cfg = config()
         if "--pages" in sys.argv[1:]:
-            return refresh_pages(config())
-        return build(config(), force)
+            return refresh_pages(cfg)
+        # "update.sh --refresh" asks the next build to redo everything, once
+        flag = cfg["work"] / "force"
+        if flag.exists():
+            log("full rebuild asked for (update.sh --refresh)")
+            force = True
+        code = build(cfg, force)
+        if code == 0:
+            flag.unlink(missing_ok=True)
+        return code
     except (RuntimeError, OSError, subprocess.SubprocessError, ValueError) as e:
         log(f"FAILED {e}")
         return 1
