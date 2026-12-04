@@ -245,9 +245,26 @@ a, .link { color: var(--accent); }
 .who { display: flex; gap: 6px; align-items: center; color: var(--dim); font-size: 11px; }
 #panels { display: grid; grid-template-columns: 3fr 2fr; gap: 14px; }
 #updates-wrap { grid-column: 1 / -1; }
+/* The timeline fills the window and nothing scrolls: the strip has the height it is given (drag
+   the bar under it), the panels share the rest, and the lists show as many rows as fit. */
+.time-page #stage { overflow: hidden; }
+.time-page #panels { flex: 1; min-height: 0; grid-template-columns: minmax(0, 3fr) 10px minmax(0, 2fr);
+  grid-template-rows: minmax(0, 1fr) auto; gap: 12px 0; }
+.time-page #panels > section, .time-page #panels .side { min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
+.time-page #panels .side { gap: 14px; }
+.time-page #panels .side > section { flex: 1; min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
+.time-page #feed, .time-page #race, .time-page .race { flex: 1; min-height: 0; overflow: hidden; }
+.time-page #updates-wrap { max-height: 40%; }
+.splitter { flex: none; position: relative; touch-action: none; outline-offset: -2px; }
+.splitter::after { content: ""; position: absolute; border-radius: 2px; background: var(--line); }
+.splitter:hover::after, .splitter:focus-visible::after, .splitter.dragging::after { background: var(--accent); }
+#split-h { height: 12px; margin: -12px 0; cursor: row-resize; }
+#split-h::after { left: 50%; top: 4px; width: 56px; height: 4px; transform: translateX(-50%); }
+#split-v { cursor: col-resize; }
+#split-v::after { top: 50%; left: 3px; width: 4px; height: 56px; transform: translateY(-50%); }
 #updates .card.news .who { color: var(--event-news); font-weight: 600; }
 #panels h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--dim); margin: 0 0 6px; }
-#feed { display: grid; gap: 4px; min-height: 161px; align-content: start; }
+#feed { display: grid; gap: 4px; align-content: start; }
 .card { display: grid; grid-template-columns: minmax(0, 190px) minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 4px 10px; border: 1px solid var(--line); border-radius: 7px;
   background: var(--panel); color: var(--text); text-decoration: none; height: 29px; }
 .card:hover { background: var(--hover); }
@@ -256,7 +273,7 @@ a, .link { color: var(--accent); }
 .card .lines { font-size: 11px; color: var(--dim); font-variant-numeric: tabular-nums; }
 #panels .side { display: grid; gap: 14px; align-content: start; }
 #race, .race { display: grid; gap: 5px; align-content: start; }
-.race .lane, #race .lane { display: grid; grid-template-columns: 170px 1fr 56px; gap: 8px; align-items: center; height: 22px; }
+.race .lane, #race .lane { display: grid; grid-template-columns: minmax(60px, 170px) minmax(0, 1fr) 56px; gap: 8px; align-items: center; height: 22px; }
 .race .name, #race .name { display: flex; gap: 5px; align-items: center; overflow: hidden; white-space: nowrap; }
 .race .name span:last-child, #race .name span:last-child { overflow: hidden; text-overflow: ellipsis; }
 .race .track, #race .track { height: 12px; border-radius: 4px; background: var(--line); overflow: hidden; display: block; }
@@ -275,11 +292,18 @@ a, .link { color: var(--accent); }
 #pace { color: var(--dim); font-variant-numeric: tabular-nums; }
 #jump { max-width: 220px; }
 #zone-pick { width: 200px; }
-#corner { display: flex; gap: 10px; align-items: center; margin-left: auto; }
+#corner { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; margin-left: auto; min-width: 0; max-width: 100%; }
+#corner #zone-pick { max-width: 100%; }
 .time-page #project { max-width: 170px; }
 .time-page #jump { max-width: 170px; }
 @media (max-width: 800px) {
   #panels { grid-template-columns: 1fr; }
+  /* A phone has no room to fill: the page scrolls, and the panels show a fixed number of rows */
+  .time-page #stage { overflow: auto; }
+  .time-page #panels { flex: none; grid-template-columns: minmax(0, 1fr) !important; grid-template-rows: auto; }
+  .time-page #panels > section, .time-page #panels .side, .time-page #panels .side > section,
+  .time-page #feed, .time-page #race, .time-page .race { flex: none; overflow: visible; }
+  #split-v { display: none; }
   #clock { font-size: 18px; }
   .card { grid-template-columns: minmax(0, 110px) minmax(0, 1fr) auto; }
 }

@@ -4,7 +4,7 @@
 // "v" is playback time: seconds of history, with quiet gaps shortened if asked. Every commit and
 // milestone has a v, the playhead is at "pos", and speed only changes how fast pos moves.
 
-const GAP = 15 * 60, PAGE = 500, HEAD = 0.72, LABELS = 132, FEED = 5, RACE = 6, NEWS = 4;
+const GAP = 15 * 60, PAGE = 500, HEAD = 0.72, LABELS = 132, NEWS = 4;
 const params = new URLSearchParams(location.search);
 const opts = { repos: (params.get("repos") || "").split(",").filter(Boolean), mode: params.get("mode") === "all" ? "all" : "default" };
 const calm = matchMedia("(prefers-reduced-motion: reduce)");
@@ -236,13 +236,18 @@ function hideBanner() { bannerUntil = 0; banners = []; $("banner").replaceChildr
 
 // --- Moving strip ----------------------------------------------------------
 
-const stripHeight = (lane, used) => Math.max(120, Math.round(lane * Math.max(3, used) + 50));
-// Grows or shrinks the strip to the rows in use, keeping the drawing sharp.
-function fitHeight(h) {
-  const dpr = window.devicePixelRatio || 1;
-  strip.height = Math.round(h * dpr);
-  strip.style.height = `${h}px`;
-  strip.h = h;
+// The strip keeps the height it is given and its rows share it: fewer projects on screen get
+// taller rows, more get thinner ones, so it never runs past the window.
+const laneFor = (h, rows) => Math.max(4, Math.min(26, (h - 50) / Math.max(3, rows)));
+// Its height: what was dragged (remembered in this browser), else half the room, always
+// leaving the panels below enough to show something.
+const STRIP_MIN = 90, PANELS_MIN = 110, narrow = matchMedia("(max-width: 800px)");
+let stripWant = Number(recall("strip", "0")) || 0;
+function stripTarget() {
+  // A phone scrolls instead: the strip is as tall as its rows want, unless dragged
+  if (narrow.matches) return Math.round(Math.max(STRIP_MIN, stripWant || Math.min(320, 16 * Math.max(3, strip.rows || 1) + 50)));
+  const room = $("strip-wrap").offsetHeight - 2 + $("panels").offsetHeight;
+  return Math.round(Math.max(STRIP_MIN, Math.min(room - PANELS_MIN, stripWant || room * 0.5)));
 }
 // A project has a row only while it has commits on screen. This is the most rows that ever
 // need to be there at once at this speed: each project's busy stretches, widened by the window.
@@ -271,15 +276,17 @@ function peakRows(w) {
 const life = (l) => [V[l.at[0]], l.dead ? Math.max(l.dead.v, V[l.at[l.at.length - 1]]) : V[l.at[l.at.length - 1]]];
 function sizeStrip() {
   const w = $("strip-wrap").clientWidth, dpr = window.devicePixelRatio || 1, rows = peakRows(w);
-  const lane = Math.max(9, Math.min(26, 400 / rows));
   strip.rows = rows;
-  const h = stripHeight(lane, Math.max(1, lanes.filter((l) => l.vis > 0).length));
+  const h = stripTarget(), lane = laneFor(h, rows);
   strip.width = Math.round(w * dpr);
   strip.height = Math.round(h * dpr);
   strip.style.width = `${w}px`;
   strip.style.height = `${h}px`;
   Object.assign(strip, { w, h, lane });
   draw();
+  // The panels below gained or lost room: show as many rows as now fit
+  shown = -1;
+  if (commits.length) drawPanels();
 }
 const rate = () => baseRate * speed;
 let cellPick = new Int32Array(0), cellSize = new Float32Array(0);
@@ -379,7 +386,7 @@ function layoutRows(from, to) {
   if (moving && !playing && !settling) settling = requestAnimationFrame(() => { settling = 0; draw(); });
 }
 function draw() {
-  const { w, h, lane } = strip;
+  const { w, h } = strip;
   if (!w) return;
   const css = getComputedStyle(document.documentElement), v = (n) => css.getPropertyValue(n).trim(), dpr = window.devicePixelRatio || 1;
   sctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -393,8 +400,7 @@ function draw() {
   for (const l of lanes) if (l.vis > 0) inUse = Math.max(inUse, Math.ceil(l.row + 0.5));
   // Resizing the canvas is slow, so it grows with a few rows to spare and shrinks only once
   // plenty are free.
-  const want = stripHeight(lane, inUse);
-  if (want > h || (want < h - lane * 8 && h > 120)) { fitHeight(Math.max(want, Math.min(stripHeight(lane, strip.rows), stripHeight(lane, inUse + 4)))); return draw(); }
+  const lane = strip.lane = laneFor(h, Math.max(strip.rows || 1, inUse));
   const X = (t) => head + (t - pos) * scale, Y = (i) => 34 + lane * (lanes[i].row + 0.5);
 
   const p = pen(sctx);
@@ -589,8 +595,12 @@ function drawPanels() {
   const counts = lanes.map((l) => ({ l, n: upTo(l.at, n - 1) })).filter((x) => x.n);
   $("n-repos").textContent = counts.length.toLocaleString();
   const seen = marks.filter((m) => m.kind === "news" && m.v <= pos);
-  if (shown === `${n}:${seen.length}` && $("feed").children.length) return;
-  shown = `${n}:${seen.length}`;
+  // As many rows as fit in each list (cards are 29px tall with 4px between, race lines 22px with 5px)
+  const fit = (id, row, gap) => narrow.matches ? (id === "feed" ? 5 : 6) : Math.max(1, Math.floor(($(id).clientHeight + gap) / (row + gap)));
+  const FEED = fit("feed", 29, 4), RACE = fit("race", 22, 5), RACE_P = fit("race-people", 22, 5);
+  const key = `${n}:${seen.length}:${FEED}:${RACE}:${RACE_P}`;
+  if (shown === key && $("feed").children.length) return;
+  shown = key;
   $("updates-wrap").hidden = !$("news").checked || !news.length;
   $("updates").replaceChildren(...seen.slice(-NEWS).reverse().map((m, i) =>
     el("a", { className: `card news${i ? "" : " first"}`, href: m.url, target: "_blank", rel: "noopener noreferrer" },
@@ -619,7 +629,7 @@ function drawPanels() {
   for (const p of byPerson.values()) { const k = upTo(p.at, n - 1); if (k) ranked.push({ p, k }); }
   ranked.sort((a, b) => b.k - a.k || people[a.p.who].name.localeCompare(people[b.p.who].name));
   const best = ranked.length ? ranked[0].k : 1;
-  $("race-people").replaceChildren(...ranked.slice(0, RACE).map(({ p, k }) => {
+  $("race-people").replaceChildren(...ranked.slice(0, RACE_P).map(({ p, k }) => {
     let main = -1, most = 0;
     for (const [li, at] of p.repos) { const m = upTo(at, n - 1); if (m > most) { most = m; main = li; } }
     const l = lanes[main], name = people[p.who].name;
@@ -763,14 +773,68 @@ document.addEventListener("keydown", (e) => {
   else if (e.key === "Home" && !range) { e.preventDefault(); seek(0); }
   else if (e.key === "End" && !range) { e.preventDefault(); setPlaying(false); seek(total); }
 });
-// Only a change of width matters: the strip changes its own height as projects come and go.
-let stageWidth = 0;
+// A new window size: the strip and the panels share the new room.
+let stageSize = "";
 new ResizeObserver(() => {
-  const w = $("stage").clientWidth;
-  if (w === stageWidth) return;
-  stageWidth = w;
+  const size = `${$("stage").clientWidth}x${$("stage").clientHeight}`;
+  if (size === stageSize) return;
+  stageSize = size;
   if (commits.length) { sizeStrip(); drawDensity(); }
 }).observe($("stage"));
+
+// Drag handles: the bar under the strip sets its height, the one between the latest commits
+// and the most active lists sets their widths. Both are remembered in this browser.
+function dragSplit(handle, move, done) {
+  handle.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    handle.setPointerCapture(e.pointerId);
+    handle.classList.add("dragging");
+    const end = () => {
+      handle.classList.remove("dragging");
+      handle.removeEventListener("pointermove", move);
+      handle.removeEventListener("pointerup", end);
+      handle.removeEventListener("pointercancel", end);
+      done();
+    };
+    handle.addEventListener("pointermove", move);
+    handle.addEventListener("pointerup", end);
+    handle.addEventListener("pointercancel", end);
+  });
+}
+function setStrip(px) {
+  stripWant = Math.round(px);
+  if (commits.length) sizeStrip();
+  stripWant = strip.h || stripWant;   // what it could actually be given
+}
+dragSplit($("split-h"), (e) => setStrip(e.clientY - $("strip-wrap").getBoundingClientRect().top - 6),
+  () => remember("strip", String(stripWant)));
+let feedShare = Number(recall("feed", "0.6")) || 0.6;
+function setFeed(f) {
+  feedShare = Math.max(0.2, Math.min(0.8, f));
+  $("panels").style.gridTemplateColumns = `minmax(0, ${feedShare}fr) 10px minmax(0, ${1 - feedShare}fr)`;
+}
+dragSplit($("split-v"), (e) => { const r = $("panels").getBoundingClientRect(); setFeed((e.clientX - r.left) / r.width); },
+  () => remember("feed", String(feedShare)));
+setFeed(feedShare);
+// The keyboard does the same, and keeps the arrow keys from stepping through commits meanwhile
+$("split-h").addEventListener("keydown", (e) => {
+  const d = { ArrowUp: -20, ArrowDown: 20 }[e.key];
+  if (!d) return;
+  e.preventDefault(); e.stopPropagation();
+  setStrip((strip.h || 200) + d);
+  remember("strip", String(stripWant));
+});
+$("split-v").addEventListener("keydown", (e) => {
+  const d = { ArrowLeft: -0.04, ArrowRight: 0.04 }[e.key];
+  if (!d) return;
+  e.preventDefault(); e.stopPropagation();
+  setFeed(feedShare + d);
+  remember("feed", String(feedShare));
+});
+// A double-click puts a handle back where it started
+$("split-h").addEventListener("dblclick", () => { setStrip(0); stripWant = 0; remember("strip", "0"); if (commits.length) sizeStrip(); });
+$("split-v").addEventListener("dblclick", () => { setFeed(0.6); remember("feed", "0.6"); });
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { sprites.clear(); draw(); drawDensity(); });
 
 fillZones();
