@@ -36,6 +36,8 @@ web/index-multi.html   homepage for several domains (edit the site list near the
 tools/split-domains.sh homepage on <domain>, cgit on git.<domain>, for one or more domains
 tools/install-homepage.sh  add the homepage to an existing single-site install
 update.sh              update a running server from this checkout (no rebuild)
+canary-statement.txt   the warrant canary's wording, signed by tools/sign-canary.sh
+tools/sign-canary.sh   sign the warrant canary (on your own computer, not the server)
 tools/install-tree.sh  add the tree view to an existing install
 tools/migrate-from-gitmirror.sh  move a server installed as gitmirror to the new names
 tools/import-mirrors.sh   import bare mirrors made elsewhere into the mirror tree
@@ -177,6 +179,28 @@ large histories. If the other tool already counted them in the same format (a
 `linestats.json` cache and an exported site's `data/d/*.json`), copy those to
 `/var/lib/gitreflector/tree/linestats.json` and `$TREE_ROOT/data/d/` first (owned by
 `gitreflector`); the build reuses them and only reads what they lack.
+
+## Warrant canary
+
+A signed statement (`canary-statement.txt`, edit it to suit) that the site has had
+no secret legal demands, served at `/canary.txt` with its key at `/canary-key.asc`.
+The homepage shows a card with its dates once it exists, and turns it red when the
+next update is overdue.
+
+Sign it on **your own computer**, never on the server: a canary the server can renew
+by itself keeps saying "all clear" for whoever controls the server. In Git Bash on
+Windows, or on Linux or macOS:
+
+```sh
+gpg --quick-generate-key "example.com canary" ed25519 sign 3y   # once
+tools/sign-canary.sh example.com      # -d DAYS until the next one is due (31)
+```
+
+It adds the latest Bitcoin block hash (fetched from mempool.space; `--no-block` to skip)
+to show the file was not signed in advance, then prints the commands to upload both
+files to `/srv/www/home/`. Renew it before the date it states. Visitors check it with
+`gpg --import canary-key.asc` and `gpg --verify canary.txt`; the homepage only
+reads the dates. Whether a canary protects you legally depends on where you live.
 
 ## Settings (`/etc/gitreflector/config.env`)
 

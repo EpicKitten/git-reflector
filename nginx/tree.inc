@@ -1,6 +1,6 @@
 # /etc/nginx/gitreflector-tree.inc
-# The tree view (/tree/), built hourly by gitreflector-tree. Included in each
-# gitreflector server block, next to the /torrents/ location.
+# The tree view (/tree/), built hourly by gitreflector-tree, and the warrant canary.
+# Included in each gitreflector server block, next to the /torrents/ location.
 
 location = /tree { return 301 /tree/; }
 
@@ -31,5 +31,21 @@ location ~ ^/tree/([a-z]+\.(?:js|css))$ {
     gzip on;
     gzip_types application/javascript text/css;
     add_header Content-Security-Policy "default-src 'none'" always;
+    add_header X-Content-Type-Options nosniff always;
+}
+
+# Warrant canary: signed on the operator's own computer with tools/sign-canary.sh and
+# uploaded next to the homepage. Never cached, so a lapsed canary shows at once.
+location = /canary.txt {
+    root /srv/www/home;
+    default_type text/plain;
+    charset utf-8;
+    add_header Cache-Control "no-cache" always;
+    add_header X-Content-Type-Options nosniff always;
+}
+location = /canary-key.asc {
+    root /srv/www/home;
+    default_type text/plain;
+    charset utf-8;
     add_header X-Content-Type-Options nosniff always;
 }

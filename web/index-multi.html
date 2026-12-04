@@ -11,12 +11,12 @@
 <style>
   :root {
     --bg: #f7f7f5; --fg: #1d1d1b; --muted: #6b6b66; --card: #ffffff;
-    --line: #e2e2dc; --accent: #2f6f4f; --accent-fg: #ffffff; --code: #efefea;
+    --line: #e2e2dc; --accent: #2f6f4f; --accent-fg: #ffffff; --code: #efefea; --warn: #b3261e;
   }
   @media (prefers-color-scheme: dark) {
     :root {
       --bg: #141413; --fg: #ebebe6; --muted: #9a9a93; --card: #1d1d1b;
-      --line: #2e2e2b; --accent: #5fb88a; --accent-fg: #0d1f15; --code: #262624;
+      --line: #2e2e2b; --accent: #5fb88a; --accent-fg: #0d1f15; --code: #262624; --warn: #f2b8b5;
     }
   }
   * { box-sizing: border-box; }
@@ -61,6 +61,13 @@
   .btn:hover { filter: brightness(1.08); }
   .btn[aria-disabled="true"] { opacity: .45; pointer-events: none; }
   .btn[hidden] { display: none; }
+  .card[hidden] { display: none; }
+  .card code {
+    background: var(--code); border-radius: 4px; padding: 1px 5px; font-size: 0.82rem;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; overflow-wrap: anywhere;
+  }
+  .card.lapsed { border-color: var(--warn); }
+  .card.lapsed .stat, .card.lapsed .stat b { color: var(--warn); }
   section.how { margin-top: 36px; }
   section.how h2 { font-size: 1.05rem; margin: 0 0 10px; }
   pre {
@@ -133,6 +140,19 @@
         <a class="btn" href="/torrents/feed.xml">Torrent feed</a>
         <button class="btn copy-feed" type="button" data-feed="/torrents/feed.xml">Copy</button>
       </div>
+    </div>
+
+    <!-- Shown only once /canary.txt exists (tools/sign-canary.sh) -->
+    <div class="card" id="canary" hidden>
+      <h2>Warrant canary</h2>
+      <p>A signed statement that this site has received no secret warrants, gag orders or demands for visitor data, renewed regularly. If it lapses, assume that has changed.</p>
+      <div class="stat" id="canary-stat">&nbsp;</div>
+      <div class="actions">
+        <a class="btn primary" href="/canary.txt">Read statement</a>
+        <a class="btn" href="/canary-key.asc">Signing key</a>
+      </div>
+      <p>This page only reads the dates. Check the signature yourself:
+        <code>gpg --import canary-key.asc</code> then <code>gpg --verify canary.txt</code></p>
     </div>
   </div>
 
@@ -242,6 +262,29 @@
     el.append(b, " projects");
     if (archived) el.append(" · " + archived.toLocaleString() + " rewritten versions kept");
     el.title = "Built " + new Date(meta.checked * 1000).toLocaleString();
+  }).catch(function () {});
+
+  // Warrant canary: shows its dates and warns once the next update is overdue. The
+  // browser cannot check the signature; the card says how to.
+  text("/canary.txt").then(function (t) {
+    var signed = /^Signed: (\d{4}-\d{2}-\d{2})\s*$/m.exec(t);
+    var next = /^Next update by: (\d{4}-\d{2}-\d{2})\s*$/m.exec(t);
+    if (t.indexOf("-----BEGIN PGP SIGNED MESSAGE-----") !== 0 || !signed || !next) return;
+    function day(s) {
+      return new Date(s + "T00:00:00Z").toLocaleDateString(undefined,
+        { timeZone: "UTC", day: "numeric", month: "short", year: "numeric" });
+    }
+    var card = document.getElementById("canary"), el = document.getElementById("canary-stat");
+    var b1 = document.createElement("b"), b2 = document.createElement("b");
+    b1.textContent = day(signed[1]); b2.textContent = day(next[1]);
+    el.textContent = "";
+    if (Date.now() > new Date(next[1] + "T23:59:59Z").getTime()) {
+      card.classList.add("lapsed");
+      el.append("Overdue: it was due by ", b2, ". Treat the statement as withdrawn.");
+    } else {
+      el.append("Signed ", b1, " · next update by ", b2);
+    }
+    card.hidden = false;
   }).catch(function () {});
 
   // Magnet link (only exists if the server has transmission-show)

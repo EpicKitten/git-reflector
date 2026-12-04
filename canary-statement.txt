@@ -1,0 +1,12 @@
+As of the date above, the operator of this site states that:
+
+1. No warrant, subpoena, national security letter or court order has been served
+   on the operator concerning this site, its mirrors or its visitors.
+2. No gag order or other legal demand stops the operator from saying so.
+3. The operator has not been asked to hand over keys or visitor data, to add a
+   backdoor, or to secretly change what the mirrors contain, and has not done so.
+4. The operator alone controls this server and the key that signs this file.
+
+If this file is not renewed by the "Next update by" date, or its signature does not
+verify against the key published at /canary-key.asc, assume one of these is no
+longer true.
