@@ -134,7 +134,7 @@ already in the nginx config. Also set `CGIT_URL=https://git.<first domain>/` in
 | `/archive/` | Repo archive: releases with their files, issues, pull requests, forks |
 | `/.well-known/` | files you put in `/srv/www/home/.well-known/`, the warrant canary among them |
 | `/.well-known/keybase.txt`, `/keybase.txt` | this domain's Keybase proof (`tools/add-keybase.sh`) |
-| cgit (`/repos/`, or `git.<domain>/` with split domains) | web viewer: 100 repos a page (`max-repo-count` in `/etc/cgitrc`), the total in the subtitle; each repo's size ends its description; grouped by the categories in `categories.txt`, the rest by owner |
+| cgit (`/repos/`, or `git.<domain>/` with split domains) | web viewer: 100 repos a page (`max-repo-count` in `/etc/cgitrc`), the total in the subtitle; each repo's size ends its description; grouped by the categories in `categories.txt` (Other for the rest); Idle is each repo's last commit |
 | `/git/<owner>/<repo>.git` | `git clone` endpoint (read-only) |
 | `/torrents/latest.torrent`, `latest.magnet` | newest snapshot torrent |
 | `/torrents/feed.xml` | RSS of snapshot torrents (for torrent clients) |

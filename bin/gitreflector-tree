@@ -17,7 +17,8 @@ It reads the mirrors only. All their branches and tags, and any work upstream
 rewrote or deleted (refs/archive/*, kept by gitreflector-sync), are gathered in
 one ref-only repo, $STATE_DIR/tree/hub.git, that borrows the mirrors' objects, so
 one git log covers every project. Line counts are cached in $STATE_DIR/tree; author
-emails stay there and never reach the published files.
+emails stay there and never reach the published files. Each mirror's
+info/web/last-modified gets the date of its newest commit, for cgit's Idle column.
 
 Optional files next to config.env:
   categories.txt   "[key] Label | icon" lines start a category, owner/repo lines
@@ -324,6 +325,32 @@ def cgit_sections(mirrors, sections, section_of):
             subprocess.run([*cfg, "--remove-section", "gitreflector"], env=ENV, capture_output=True)
     if changed:
         log(f"cgit sections: {changed} {'repo' if changed == 1 else 'repos'} regrouped")
+
+
+def cgit_ages(mirrors):
+    """Writes info/web/last-modified in each mirror: the date of the newest commit on any of
+    its branches. cgit's Idle column reads that file (its agefile setting), and without it
+    shows when the mirror's refs were last written, which is when it was fetched."""
+    changed = 0
+    for name, path in mirrors.items():
+        p = subprocess.run(["git", "--git-dir", str(path), "for-each-ref", "--sort=-committerdate", "--count=1",
+                            "--format=%(committerdate:iso)", "refs/heads"], env=ENV, capture_output=True)
+        date = p.stdout.decode("utf-8", "replace").strip()
+        if p.returncode or not date:
+            continue
+        f = path / "info" / "web" / "last-modified"
+        try:
+            if f.is_file() and f.read_text("utf-8").strip() == date:
+                continue
+            f.parent.mkdir(parents=True, exist_ok=True)
+            tmp = f.with_name(".last-modified.tmp")
+            tmp.write_text(date + "\n", "utf-8", newline="\n")
+            os.replace(tmp, f)
+            changed += 1
+        except OSError as e:
+            log(f"WARN {name}: could not write its cgit idle date: {e}")
+    if changed:
+        log(f"cgit idle dates: {changed} updated")
 
 
 def milestones(path):
@@ -769,6 +796,7 @@ def build(cfg, force=False):
     sections, every = categories(cfg["categories"], list(mirrors))
     section_of = {r: every.get(r, "other") for r in names} if sections else {}
     cgit_sections(mirrors, sections, every)
+    cgit_ages(mirrors)
     marks = milestones(cfg["milestones"])
     posts = news(cfg["news"])
     slots = styles(cfg["work"], names)
