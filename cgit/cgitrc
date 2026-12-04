@@ -7,6 +7,9 @@ logo-link=/
 
 root-title=@DOMAIN@
 root-desc=Read-only mirrors of public repositories from git hosts
+# The same line with the number of repos added, rewritten by the hourly sync
+# (hidden from the /torrents/ listing; a missing file is skipped, leaving the line above)
+include=@TORRENT_ROOT@/.cgit-count.conf
 header=/etc/gitreflector/cgit-header.html
 
 # Cache rendered pages: the biggest CPU saver on a small box
@@ -23,8 +26,8 @@ robots=noindex, nofollow
 enable-index-owner=0
 enable-log-filecount=0
 enable-log-linecount=0
-# Every repo on one index page (the cache serves it after the first load)
-max-repo-count=10000
+# Repos per index page
+max-repo-count=100
 # On-demand tarballs cost CPU; enable if you want them:
 #snapshots=tar.gz
 

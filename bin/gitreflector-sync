@@ -278,6 +278,14 @@ if [ -n "${TORRENT_ROOT:-}" ] && [ -d "$(dirname "$STATS_FILE")" ]; then
     printf '{"repos": %d, "size_bytes": %d, "last_sync": "%s", "next_sync": "%s", "ok": %d, "gone": %d, "preserved": %d, "failed": %d}\n' \
         "$repos" "$size_bytes" "$(date -u +%FT%TZ)" "$next_sync" "$ok" "$gone" "$preserved" "$failed" > "$STATS_FILE.tmp" \
         && chmod 644 "$STATS_FILE.tmp" && mv "$STATS_FILE.tmp" "$STATS_FILE"
+
+    # cgit's subtitle with the total: its root-desc from /etc/cgitrc plus the count,
+    # which /etc/cgitrc includes after its own root-desc line
+    CGIT_COUNT=${CGIT_COUNT:-$TORRENT_ROOT/.cgit-count.conf}
+    desc=$(sed -n 's/^root-desc=//p' /etc/cgitrc 2>/dev/null | head -n 1)
+    [ -n "$desc" ] || desc="Read-only mirrors of public repositories from git hosts"
+    printf 'root-desc=%s · %s\n' "$desc" "$(plural "$repos" repo)" > "$CGIT_COUNT.tmp" \
+        && chmod 644 "$CGIT_COUNT.tmp" && mv "$CGIT_COUNT.tmp" "$CGIT_COUNT"
 fi
 
 # "Repository updates" RSS feed (served at /torrents/updates.xml): the most

@@ -165,21 +165,35 @@ else
 fi
 
 echo "==> cgit"
-# Every repo on one index page. Only the old default (100 per page) is replaced, so a
-# value set by hand stays.
+# 100 repos per index page. Only values gitreflector set itself (none, or 10000 for
+# "every repo on one page") are replaced, so a value set by hand stays.
+# The subtitle gets the number of repos: an include, after root-desc, of the line the
+# hourly sync writes (cgit skips it while the file is missing).
 CGITRC=/etc/cgitrc
 if [ -f "$CGITRC" ]; then
+    changed=0
+    cp -p "$CGITRC" "$CGITRC.bak-$stamp"
     old=$(grep -E '^max-repo-count=' "$CGITRC" | tail -1 | cut -d= -f2 | tr -d '[:space:]')
-    if [ -z "$old" ] || [ "$old" = 100 ]; then
-        cp -p "$CGITRC" "$CGITRC.bak-$stamp"
-        if [ -z "$old" ]; then sed -i '1i max-repo-count=10000' "$CGITRC"
-        else sed -i -E 's/^max-repo-count=.*/max-repo-count=10000/' "$CGITRC"; fi
-        # Pages cached with the old paging would linger until they expire
-        cache=$(sed -n 's/^cache-root=//p' "$CGITRC" | tail -1)
-        [ -n "$cache" ] && [ -d "$cache" ] && find "$cache" -mindepth 1 -delete
-        echo "    repo list: every repo on one page"
+    if [ -z "$old" ] || [ "$old" = 10000 ]; then
+        if [ -z "$old" ]; then sed -i '1i max-repo-count=100' "$CGITRC"
+        else sed -i -E 's/^max-repo-count=.*/max-repo-count=100/' "$CGITRC"; fi
+        changed=1; echo "    repo list: 100 repos a page"
     else
         echo "    repo list: keeping max-repo-count=$old"
+    fi
+    count_inc="include=${TORRENT_ROOT:-/srv/www/torrents}/.cgit-count.conf"
+    if ! grep -qxF "$count_inc" "$CGITRC"; then
+        if grep -q '^root-desc=' "$CGITRC"; then sed -i "/^root-desc=/a $count_inc" "$CGITRC"
+        else sed -i "1i $count_inc" "$CGITRC"; fi
+        changed=1; echo "    subtitle: number of repos added (after the next sync)"
+    fi
+    if [ "$changed" = 1 ]; then
+        # Pages cached before the change would linger until they expire. With several
+        # domains the cache is split per host (cache-root=<dir>/$HTTP_HOST).
+        cache=$(sed -n 's/^cache-root=//p' "$CGITRC" | tail -1); cache=${cache%/\$HTTP_HOST}
+        if [ -n "$cache" ] && [ -d "$cache" ]; then find "$cache" -mindepth 1 -type f -delete; fi
+    else
+        rm -f "$CGITRC.bak-$stamp"
     fi
 fi
 
