@@ -22,8 +22,11 @@ function size(b) {
   while (b >= 1024 && i < u.length - 1) { b /= 1024; i++; }
   return (i ? b.toFixed(b < 10 ? 1 : 0) : b) + " " + u[i];
 }
+// UTC or the browser's own time zone: the site-wide setting chosen on the homepage
+let timeZone = "UTC";
+try { if (localStorage.getItem("gitreflector.time") === "local") timeZone = undefined; } catch (e) { /* not available */ }
 function day(s) {
-  return s ? new Date(s).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) : "";
+  return s ? new Date(s).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric", timeZone }) : "";
 }
 function num(n) { return (n || 0).toLocaleString(); }
 function plural(n, word) { return `${num(n)} ${word}${n === 1 ? "" : "s"}`; }

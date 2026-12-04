@@ -40,6 +40,13 @@
     overflow: hidden; margin: 0 0 24px;
   }
   .stats[hidden] { display: none; }
+  .timepick { display: flex; align-items: center; gap: 6px; font-size: 0.85rem; color: var(--muted); margin: -8px 0 20px; }
+  .timepick[hidden] { display: none; }
+  .timepick button {
+    font: inherit; padding: 3px 10px; border-radius: 6px; border: 1px solid var(--line);
+    background: var(--card); color: var(--fg); cursor: pointer;
+  }
+  .timepick button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
   .stats div { background: var(--card); padding: 12px 16px; }
   .stats b { display: block; font-size: 1.25rem; font-weight: 600; letter-spacing: -0.01em; }
   .stats span { font-size: 0.8rem; color: var(--muted); }
@@ -94,6 +101,12 @@
   </nav>
   <h1><span class="host">@DOMAIN@</span></h1>
   <p class="lede">Read-only mirrors of public GitHub repositories, synced hourly and also published as a torrent.</p>
+  <!-- One setting for the whole site: the tree view, timeline, contributors and archive follow it -->
+  <div class="timepick" id="timepick" role="group" aria-label="Show times in" hidden>
+    Times in
+    <button type="button" data-time="utc" aria-pressed="true">UTC</button>
+    <button type="button" data-time="local" aria-pressed="false">Local time</button>
+  </div>
 
   <div class="stats" id="stats" hidden>
     <div><b id="st-repos">&ndash;</b><span>repositories</span></div>
@@ -226,17 +239,30 @@
     if (s < 90) return "any minute";
     var m = Math.round(s / 60); if (m < 90) return "in " + m + " min";
     var h = Math.round(m / 60); if (h < 36) return "in " + h + " h";
-    return "on " + day(date) + " UTC";
+    return "on " + day(date) + " " + zone(date);
   }
-  // Every time on this page is in UTC, the same for every visitor, and says so.
-  // 2026-12-04 05:38 UTC
+  // Times are in UTC (the default) or the visitor's own time zone, always labelled:
+  // 2026-12-04 05:38 UTC, or 2026-12-03 21:38 PST. The choice is one setting for the
+  // whole site, kept in this browser (localStorage "gitreflector.time").
+  var LOCAL = false;
+  try { LOCAL = localStorage.getItem("gitreflector.time") === "local"; } catch (e) {}
   function pad(n) { return (n < 10 ? "0" : "") + n; }
-  function day(date) { return date.getUTCFullYear() + "-" + pad(date.getUTCMonth() + 1) + "-" + pad(date.getUTCDate()); }
-  function hm(date) { return pad(date.getUTCHours()) + ":" + pad(date.getUTCMinutes()); }
-  function utc(date) { return day(date) + " " + hm(date) + " UTC"; }
-  // Time of day in UTC, with the date when it is not today (in UTC)
-  function clock(date) {
-    return day(date) === day(new Date()) ? hm(date) + " UTC" : utc(date);
+  function day(d) {
+    return LOCAL ? d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate())
+      : d.getUTCFullYear() + "-" + pad(d.getUTCMonth() + 1) + "-" + pad(d.getUTCDate());
+  }
+  function hm(d) { return LOCAL ? pad(d.getHours()) + ":" + pad(d.getMinutes()) : pad(d.getUTCHours()) + ":" + pad(d.getUTCMinutes()); }
+  function zone(d) {
+    if (!LOCAL) return "UTC";
+    try {
+      return new Intl.DateTimeFormat(undefined, { timeZoneName: "short" }).formatToParts(d)
+        .filter(function (p) { return p.type === "timeZoneName"; })[0].value;
+    } catch (e) { return "local time"; }
+  }
+  function stamp(d) { return day(d) + " " + hm(d) + " " + zone(d); }
+  // Time of day, with the date when it is not today
+  function clock(d) {
+    return day(d) === day(new Date()) ? hm(d) + " " + zone(d) : stamp(d);
   }
   function bold(v) { var b = document.createElement("b"); b.textContent = v; return b; }
   function text(url) {
@@ -255,6 +281,8 @@
     document.getElementById("repo-stat").innerHTML = "<b>" + n.toLocaleString() + "</b> repositories";
   }
 
+  // Everything below that shows a time; run again when the time setting changes
+  function load() {
   // Live stats written by the hourly sync; falls back to the snapshot manifest
   text("/torrents/stats.json").then(function (t) {
     var st = JSON.parse(t);
@@ -262,11 +290,11 @@
     set("st-size", size(st.size_bytes));
     var when = new Date(st.last_sync);
     set("st-sync", ago(when));
-    document.getElementById("st-sync").parentNode.title = "Finished " + utc(when);
+    document.getElementById("st-sync").parentNode.title = "Finished " + stamp(when);
     if (st.next_sync) {
       var next = new Date(st.next_sync);
       set("st-next", soon(next));
-      document.getElementById("st-next-box").title = "Every hour; next around " + utc(next);
+      document.getElementById("st-next-box").title = "Every hour; next around " + stamp(next);
       document.getElementById("st-next-box").hidden = false;
     }
     set("st-gone", st.gone.toLocaleString());
@@ -287,7 +315,7 @@
     var el = document.getElementById("torrent-stat");
     el.textContent = "";
     el.append("Latest snapshot ", bold(ago(last)));
-    el.title = "Built " + utc(last);
+    el.title = "Built " + stamp(last);
     if (!next) return;
     if (next.getTime() > Date.now()) el.append(" · next after ", bold(clock(next)));
     else el.append(" · next at the next sync with changes");
@@ -313,7 +341,7 @@
     if (archived) el.append(" · " + archived.toLocaleString() + " rewritten versions kept");
     var built = new Date(meta.checked * 1000);
     el.append(" · updated ", bold(ago(built)));
-    el.title = "Built " + utc(built) + ", after each sync";
+    el.title = "Built " + stamp(built) + ", after each sync";
     var marks = (meta.milestones || []).length, tl = document.getElementById("timeline-stat");
     tl.textContent = "";
     tl.append(bold(meta.repos.length.toLocaleString()), " projects");
@@ -336,7 +364,7 @@
     el.append(b1, " release files (" + size(bytes) + ") · ", b2, " issues and pull requests");
     if (idx.updated) {
       el.append(" · checked ", bold(ago(new Date(idx.updated))));
-      el.title = "Checked " + utc(new Date(idx.updated)) + "; each repo once a day, after the hourly sync";
+      el.title = "Checked " + stamp(new Date(idx.updated)) + "; each repo once a day, after the hourly sync";
     }
     document.getElementById("archive").hidden = false;
   }).catch(function () {});
@@ -360,6 +388,29 @@
     document.getElementById("canary-links").hidden = false;
     document.getElementById("canary-verify").hidden = false;
   }).catch(function () {});
+  }
+  load();
+
+  // The toggle: UTC or local time, for this page and every other page of the site
+  var pick = document.getElementById("timepick");
+  function pressed() {
+    pick.querySelectorAll("button").forEach(function (b) {
+      b.setAttribute("aria-pressed", String((b.dataset.time === "local") === LOCAL));
+    });
+  }
+  pick.addEventListener("click", function (e) {
+    var b = e.target.closest("button");
+    if (!b) return;
+    LOCAL = b.dataset.time === "local";
+    try {
+      localStorage.setItem("gitreflector.time", LOCAL ? "local" : "utc");
+      localStorage.removeItem("tree.zone");   // a zone picked on the timeline gives way to this
+    } catch (e) {}
+    pressed();
+    load();
+  });
+  pressed();
+  pick.hidden = false;
 
   // Magnet link (only exists if the server has transmission-show)
   text("/torrents/latest.magnet").then(function (t) {

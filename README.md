@@ -114,7 +114,7 @@ already in the nginx config. Also set `CGIT_URL=https://git.<first domain>/` in
 
 | URL | What |
 |---|---|
-| `/` | homepage: links, live stats, clone commands, feeds (the site's address is written into the page at install, so copies on archive.org still name this site) |
+| `/` | homepage: links, live stats, clone commands, feeds; a "Times in UTC / Local time" toggle that the tree view, timeline, contributors and archive follow too (UTC by default, kept in the visitor's browser) (the site's address is written into the page at install, so copies on archive.org still name this site) |
 | `/tree/` | tree view: list, and `graph/` for the full tree |
 | `/timeline/` | timeline (built with the tree view) |
 | `/contributors/` | contributors (built with the tree view) |

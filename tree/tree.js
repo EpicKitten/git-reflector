@@ -122,7 +122,7 @@ async function loadCross() {
   $("go-cross").replaceChildren(el("option", { value: "" }, `Cross-project (${rows.length})`),
     ...Object.entries(CROSS).filter(([k]) => count(k)).map(([k, c]) => el("optgroup", { label: `${c.label} (${count(k)})` },
       ...rows.filter((r) => crossAt.get(r).has(k)).map((r) => el("option", { value: String(r) },
-        `${c.icon} ${crossText(k, crossAt.get(r).get(k))} · ${new Date(items[r].t * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short" })}`)))));
+        `${c.icon} ${crossText(k, crossAt.get(r).get(k))} · ${new Date(items[r].t * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short", timeZone })}`)))));
   $("go-cross").hidden = !rows.length;
 }
 
@@ -300,7 +300,7 @@ function drawLabels(first, last, w, r, v, p) {
 }
 // Dates stay pinned to the left edge while the tree scrolls sideways.
 function drawDates(first, last, height, v) {
-  const day = (i) => new Date(items[i].t * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+  const day = (i) => new Date(items[i].t * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric", timeZone });
   ctx.fillStyle = v("--bg");
   ctx.globalAlpha = 0.88;
   ctx.fillRect(0, 0, LEFT - 22, height);

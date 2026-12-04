@@ -52,12 +52,16 @@ async function api(path, params = {}) {
   }
   return data;
 }
-// Times are shown in the browser's own timezone, unless a page offers a choice and sets this.
-let timeZone;
-// Days between two moments by the local calendar, so "1d ago" always means yesterday's date here.
+// Times are in UTC or the browser's own time zone: one setting for the whole site, chosen on the
+// homepage ("Times in"), kept in this browser. The timeline can also pick any other zone (timeZone).
+function timePref() { try { return localStorage.getItem("gitreflector.time") === "local" ? "local" : "utc"; } catch { return "utc"; } }
+function setTimePref(v) { try { localStorage.setItem("gitreflector.time", v); } catch { /* not available */ } }
+let timeZone = timePref() === "local" ? undefined : "UTC";
+// Days between two moments by the calendar times are shown in, so "1d ago" always means yesterday's date.
 // Comparing dates through UTC keeps daylight-saving days (23 or 25 hours long) from shifting the count.
 function localDays(from, to) {
-  const day = (d) => Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86400000;
+  const day = (d) => timeZone === "UTC" ? Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()) / 86400000
+    : Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86400000;
   return day(to) - day(from);
 }
 function ago(sec, now = new Date()) {
@@ -244,7 +248,7 @@ function milestoneEvents(list) {
 function fillEventMenu(select) {
   select.replaceChildren(el("option", { value: "" }, `Milestones (${EVENTS.length})`),
     ...EVENTS.map((e) => el("option", { value: e.id }, `${e.name} · ${e.by ? "by " : ""}${
-      new Date(e.t * 1000).toLocaleString(undefined, { day: "numeric", month: "short", year: "numeric" })}`)));
+      new Date(e.t * 1000).toLocaleString(undefined, { day: "numeric", month: "short", year: "numeric", timeZone })}`)));
   select.hidden = !EVENTS.length;
 }
 // Repos that vanished from GitHub and DMCA notices naming them, as the server lists them.
@@ -268,7 +272,7 @@ function fillDeadMenu(select, deaths) {
   const label = (d) => d.kind === "dmca" ? `${d.repo} (DMCA notice)` : d.repo;
   select.replaceChildren(el("option", { value: "" }, `Dead repos (${deaths.filter((d) => d.kind === "dead").length})`),
     ...deaths.map((d) => el("option", { value: d.id }, `${label(d)} · ${d.by ? "by " : d.about ? "about " : ""}${
-      new Date(d.t * 1000).toLocaleString(undefined, { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })}`)));
+      new Date(d.t * 1000).toLocaleString(undefined, { day: "numeric", month: "short", hour: "numeric", minute: "2-digit", timeZoneName: "short", timeZone })}`)));
   select.hidden = !deaths.length;
 }
 function eventText(e) {

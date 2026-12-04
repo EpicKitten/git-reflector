@@ -671,7 +671,12 @@ function setZone(z) {
   hideBanner();
   if (commits.length) drawPanels();
 }
-$("zone-pick").addEventListener("change", (e) => { remember("zone", e.target.value); setZone(e.target.value); });
+$("zone-pick").addEventListener("change", (e) => {
+  const z = e.target.value;
+  if (z === "" || z === "UTC") { setTimePref(z === "UTC" ? "utc" : "local"); remember("zone", ""); }
+  else remember("zone", z);
+  setZone(z);
+});
 
 // --- Controls --------------------------------------------------------------
 
@@ -743,7 +748,7 @@ new ResizeObserver(() => {
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { sprites.clear(); draw(); drawDensity(); });
 
 fillZones();
-setZone(recall("zone", ""));
+setZone(recall("zone", "") || (timePref() === "utc" ? "UTC" : ""));
 (async () => {
   try {
     const d = await api("repos"), known = d.repos.filter((r) => r.backed_up).map((r) => r.name);
