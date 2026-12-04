@@ -148,7 +148,7 @@ for repo in "$SRC"/*/*.git; do
     if [[ ! -e $marker ]]; then
       as mkdir -p "$STATE_DIR/gone"
       as touch "$marker"
-      printf '%s\tgone\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$gone_name" "$gone_name is no longer accessible on GitHub" \
+      printf '%s\tgone\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$gone_name" "$gone_name is no longer accessible on its git host" \
         "Reason: gone upstream before it was imported. The imported copy is preserved here." | as tee -a "$STATE_DIR/events.tsv" > /dev/null
     fi
   fi
@@ -197,8 +197,24 @@ if command -v restorecon > /dev/null; then
   restorecon -R "$DEST"
 fi
 
-# Moved repos leave empty owner folders behind in SRC.
-[[ $KEEP_SOURCE == 1 ]] || find "$SRC" -mindepth 1 -maxdepth 1 -type d -empty -delete
+# Moved repos leave owner folders behind in SRC. A copied mirror tree can also hold
+# hidden .<repo>.git.partial folders: repos gitreflector-sync was still building when
+# the copy was made. They never finished, the real repo came over (or the sync builds
+# it again), so they go too. .<repo>.git.broken-* folders are repos the sync set aside
+# and may hold work: those are kept and listed.
+if [[ $KEEP_SOURCE != 1 ]]; then
+  find "$SRC" -mindepth 2 -maxdepth 2 -type d -name '.*.git.partial' -prune -exec rm -rf {} +
+  find "$SRC" -mindepth 1 -maxdepth 1 -type d -empty -delete
+  left=$(find "$SRC" -mindepth 2 -maxdepth 2 | sed "s|^$SRC/||")
+  if [[ -n $left ]]; then
+    echo "left in $SRC (not repos this tool imports; look before deleting):"
+    head -n 20 <<< "$left" | sed 's/^/  /'
+    n_left=$(wc -l <<< "$left")
+    if [[ $n_left -gt 20 ]]; then echo "  ... $n_left in all"; fi
+  else
+    rmdir "$SRC" 2>/dev/null && echo "$SRC was empty and is removed"
+  fi
+fi
 
 echo "done: $new new, $updated updated, $failed failed -> $DEST"
 [[ $failed -eq 0 ]]
