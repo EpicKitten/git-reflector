@@ -196,6 +196,10 @@ gpg --quick-generate-key "example.com canary" ed25519 sign 3y   # once
 tools/sign-canary.sh example.com      # -d DAYS until the next one is due (31)
 ```
 
+With several domains, name them all (`tools/sign-canary.sh example.com example.org`):
+they share the homepage folder, so one upload serves the canary on every domain and
+its `git.` subdomain.
+
 It adds the latest Bitcoin block hash (fetched from mempool.space; `--no-block` to skip)
 to show the file was not signed in advance, then prints the commands to upload both
 files to `/srv/www/home/`. Renew it before the date it states. Visitors check it with
