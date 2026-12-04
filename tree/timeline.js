@@ -11,7 +11,7 @@ const calm = matchMedia("(prefers-reduced-motion: reduce)");
 let pop = !calm.matches;   // see setPop
 const strip = $("strip"), sctx = strip.getContext("2d"), dens = $("density"), dctx = dens.getContext("2d");
 
-let commits = [], people = [], lanes = [], marks = [], laneOf = new Map(), deaths = [];
+let commits = [], people = [], lanes = [], marks = [], laneOf = new Map(), deaths = [], copiesOf = new Map();
 let byPerson = new Map();
 let V = [], PV = [], PT = [], cumAdd = [], cumDel = [], cumPeople = [], total = 0, baseRate = 1;
 let pos = 0, playing = false, speed = 1, gen = 0, lastFrame = 0, lastPanel = 0, shown = -1, bannerUntil = 0, dotsDrawn = [];
@@ -54,8 +54,11 @@ function prepare(stats, items) {
   // Oldest first; commits with the same time keep history order (the lists are newest first).
   commits = items.map((c, k) => {
     const [who, add, del, t, , merge] = stats.commits[k];
-    return { h: c.h, s: c.s, a: c.a, r: c.r, t, k, who, add: merge ? 0 : add, del: merge ? 0 : del, merge };
+    return { h: c.h, s: c.s, a: c.a, r: c.r, t, k, who, add: merge ? 0 : add, del: merge ? 0 : del, merge, x: c.x };
   }).sort((x, y) => x.t - y.t || y.k - x.k);
+  // Copies of one change in several repos (cherry-picked or rebased, so other hashes), oldest first
+  copiesOf = new Map();
+  commits.forEach((c, i) => { if (c.x !== undefined) { if (!copiesOf.has(c.x)) copiesOf.set(c.x, []); copiesOf.get(c.x).push(i); } });
   laneOf = new Map();
   lanes = [];
   let add = 0, del = 0;
@@ -610,9 +613,19 @@ function drawPanels() {
       el("span", { className: "who" }, `${TONES[m.tone].mark} ${TONES[m.tone].label}`), el("span", { className: "msg" }, m.title),
       el("span", { className: "lines", title: when(m.t) }, ago(m.t)))));
   if (!seen.length) $("updates").append(el("div", { className: "note" }, "No news yet at this point in time."));
-  $("feed").replaceChildren(...commits.slice(Math.max(0, n - FEED), n).reverse().map((c, i) =>
-    el("a", { className: `card${i ? "" : " first"}`, href: listUrl(c), target: "_blank", rel: "noopener" },
-      el("span", { className: "who" }, dot(c.r), `${short(c.r)} · ${c.a}`),
+  // A change copied into several repos is one card, naming every repo that has it by now.
+  const latest = [], folded = new Set();
+  for (let k = n - 1; k >= 0 && latest.length < FEED; k--) {
+    const c = commits[k];
+    if (c.x !== undefined) { if (folded.has(c.x)) continue; folded.add(c.x); }
+    const repos = c.x === undefined ? [c.r] : [...new Set(copiesOf.get(c.x).filter((i) => i < n).map((i) => commits[i].r))];
+    latest.push({ c, repos });
+  }
+  $("feed").replaceChildren(...latest.map(({ c, repos }, i) =>
+    el("a", { className: `card${i ? "" : " first"}`, href: listUrl(c), target: "_blank", rel: "noopener",
+      title: repos.length > 1 ? `The same change in ${repos.length} repos (copied under other hashes):\n${repos.join("\n")}` : "" },
+      el("span", { className: "who" }, dot(repos[0]),
+        `${short(repos[0])}${repos.length > 1 ? ` + ${repos.length - 1} more` : ""} · ${c.a}`),
       el("span", { className: "msg" }, c.s || "(no message)"),
       el("span", { className: "lines" }, c.merge ? "merge" : el("span", { className: "plus" }, `+${c.add.toLocaleString()}`),
         c.merge ? null : el("span", { className: "minus" }, ` −${c.del.toLocaleString()}`)))));
@@ -858,7 +871,8 @@ setZone(recall("zone", "") || (timePref() === "utc" ? "UTC" : ""));
     opts.repos = opts.repos.filter((r) => known.includes(r));
     $("project").replaceChildren(el("option", { value: "" }, "All projects"),
       ...(opts.repos.length > 1 ? [el("option", { value: "*" }, opts.repos.map(short).join(" + "))] : []),
-      ...known.map((r) => el("option", { value: r }, r)));
+      ...d.repos.filter((r) => r.backed_up).map((r) => el("option", { value: r.name, title: dupTitle(r.dup) },
+        r.dup ? `${r.name} · ${dupText(r.dup)}` : r.name)));
     $("project").value = opts.repos.length > 1 ? "*" : opts.repos[0] || "";
     load();
   } catch (e) { $("status").textContent = `Could not load: ${e.message}`; }

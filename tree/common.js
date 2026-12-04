@@ -263,6 +263,22 @@ function chip(ref, withRepo) {
     withRepo ? `${short(ref.r)}/${text}` : text);
 }
 
+// How a project compares with the others (worked out by the build, counting copied commits as the
+// same commit): the same as another, a copy of a bigger one, or a fork sharing part of its history.
+function dupText(d, full = false) {
+  if (!d?.of?.length) return "";
+  const names = d.of.map((r) => full ? r : short(r)), first = names[0], more = names.length > 1 ? ` and ${names.length - 1} more` : "";
+  if (d.kind === "same") return `same as ${first}${more}`;
+  if (d.kind === "copy") return `copy of ${first}${more}`;
+  return `fork of ${first}${more} (${d.shared}% shared)`;
+}
+function dupTitle(d) {
+  if (!d?.of?.length) return "";
+  if (d.kind === "same") return `Its main branch ends at the same commit as ${d.of.join(", ")}: the same history.`;
+  if (d.kind === "copy") return `Everything on its main branch is also in ${d.of.join(", ")}, which ${d.of.length > 1 ? "have" : "has"} more.`;
+  return `${d.shared}% of the commits on its main branch are also in ${d.of.join(", ")}; each has work of its own.`;
+}
+
 // --- Events ----------------------------------------------------------------
 
 // Milestones from milestones.txt, drawn as lines across the list and the trees. Filled in with the

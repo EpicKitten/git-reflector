@@ -5,7 +5,7 @@ const ROW = 28, STEP = 15, PAGE = 500;
 
 const state = {
   repos: [], links: [], deaths: [], timeline: [], fp: "", selected: new Set(), mode: "default", archived: false, pulls: false,
-  view: recall("view", "tree"), branch: "", q: "", items: [], total: 0, layout: null, graphWidth: 0, entries: [], entryOf: [], mounted: new Map(), events: 0, loading: false, done: false, pending: null, gen: 0, sel: -1,
+  view: recall("view", "tree"), branch: "", q: "", items: [], total: 0, layout: null, graphWidth: 0, entries: [], entryOf: [], listRows: [], listPos: [], folded: 0, mounted: new Map(), events: 0, loading: false, done: false, pending: null, gen: 0, sel: -1,
 };
 
 // --- Sidebar ---------------------------------------------------------------
@@ -54,6 +54,7 @@ function repoButton(r) {
   const owner = el("small", {}, r.name.split("/")[0]);
   if (offline || problem) owner.append(" ", el("span", { className: "off" },
     problem ? "last backup failed" : r.backed_up ? "offline, backup kept" : "offline, no backup"));
+  if (r.dup) owner.append(el("span", { className: `dup ${r.dup.kind}`, title: dupTitle(r.dup) }, dupText(r.dup)));
   const notices = state.deaths.filter((d) => d.kind === "dmca" && d.repo === r.name && d.url.startsWith("https://github.com/github/dmca/"));
   const takedown = !notices.length && state.deaths.find((d) => d.kind === "dead" && d.repo === r.name && (d.cause === "dmca" || d.cause === "disabled"));
   const button = el("button", { className: "repo", type: "button", disabled: !r.backed_up, "aria-describedby": "repo-card",
@@ -157,17 +158,38 @@ function drawView() {
 }
 function setView(view) {
   if (view === state.view) return;
+  // Both views share the same rows, so the place and the selected commit carry over. The list folds
+  // copies away, so the row at the top is found again by what it is, not by where it was.
+  const rows = $("rows"), top = Math.floor(rows.scrollTop / ROW), offset = rows.scrollTop - top * ROW;
+  const entry = treeShown() ? top : state.listRows[top];
   state.view = view;
   remember("view", view);
   drawView();
-  // Both views share the same rows, so the place and the selected commit carry over.
+  if (entry !== undefined) rows.scrollTop = nearestPos(entry) * ROW + offset;
   drawRows(true);
   revealLane();
   if (state.total) showCount();
 }
 function showCount() {
-  $("log-count").textContent = `${state.total.toLocaleString()} commits`
+  const folded = treeShown() ? 0 : state.folded;
+  const shown = state.total - folded;
+  $("log-count").textContent = `${shown.toLocaleString()} commit${shown === 1 ? "" : "s"}`
+    + (folded ? ` (${folded.toLocaleString()} ${folded === 1 ? "copy" : "copies"} in other repos folded in)` : "")
     + (state.q && state.view === "tree" ? " (search results have no tree lines)" : "");
+  $("log-count").title = folded ? "The same change copied into other repos under another hash is shown once, marked with the other repos. Tree view shows every copy." : "";
+}
+// Rows on screen: every entry in Tree view; the list leaves out copies folded into another row.
+const shownRows = () => treeShown() ? null : state.listRows;
+function rowCount() { const r = shownRows(); return r ? r.length : state.entries.length; }
+function entryAt(k) { const r = shownRows(); return state.entries[r ? r[k] : k]; }
+// An entry's row on screen, or undefined if the list folds it away.
+function posOf(entry) { return entry === undefined || treeShown() ? entry : state.listPos[entry]; }
+// The row of an entry, or of the nearest shown one above it.
+function nearestPos(entry) {
+  if (treeShown()) return entry;
+  let lo = 0, hi = state.listRows.length - 1, best = 0;
+  while (lo <= hi) { const mid = (lo + hi) >> 1; if (state.listRows[mid] <= entry) { best = mid; lo = mid + 1; } else hi = mid - 1; }
+  return best;
 }
 // Replaced histories only make sense where the archived one is on screen too.
 function shownLinks() {
@@ -176,7 +198,7 @@ function shownLinks() {
 function resetTree() {
   state.layout = new LaneLayout(state.selected.size !== 1, shownLinks());
   state.graphWidth = 0;
-  Object.assign(state, { entries: [], entryOf: [], events: 0 });
+  Object.assign(state, { entries: [], entryOf: [], listRows: [], listPos: [], events: 0 });
   $("graph-scroll").scrollLeft = 0;
 }
 function setGraphSize(px) { $("log").style.setProperty("--col", `${px}px`); }
@@ -213,6 +235,7 @@ async function loadPage() {
       if (state.items.length) { state.loading = false; changed(); return false; }
     }
     state.total = d.total;
+    state.folded = d.folded || 0;
     state.done = !d.items.length || state.items.length + d.items.length >= d.total;
     for (const c of d.items) place(c);
     // Events older than every commit go at the very end, once everything is loaded.
@@ -239,7 +262,8 @@ function place(c) {
   const i = state.items.push(c) - 1;
   // Search results have no tree; otherwise both views are ready to switch between.
   const g = state.q ? null : state.layout.next(c);
-  state.entryOf[i] = state.entries.push({ c, i, g }) - 1;
+  const entry = state.entryOf[i] = state.entries.push({ c, i, g }) - 1;
+  if (!c.fold) state.listPos[entry] = state.listRows.push(entry) - 1;
   if (!g) return;
   // One shared width, so messages line up whatever each row's graph needs.
   const width = g.width * STEP + 12;
@@ -250,11 +274,12 @@ function place(c) {
   $("graph-range").max = Math.max(240, Math.ceil(width / 10) * 10);
 }
 function placeEvent() {
-  state.entries.push({ event: state.timeline[state.events++], lanes: state.layout.lanes.slice() });
+  const entry = state.entries.push({ event: state.timeline[state.events++], lanes: state.layout.lanes.slice() }) - 1;
+  state.listPos[entry] = state.listRows.push(entry) - 1;
 }
 // Only rows near the screen exist on the page, so a long history stays fast.
 function drawRows(fresh = false) {
-  const rows = $("rows"), space = $("rows-space"), n = state.entries.length;
+  const rows = $("rows"), space = $("rows-space"), n = rowCount();
   if (fresh) { state.mounted.clear(); space.replaceChildren(); }
   space.style.height = `${n * ROW}px`;
   const first = Math.max(0, Math.floor(rows.scrollTop / ROW) - 12);
@@ -263,7 +288,7 @@ function drawRows(fresh = false) {
   const graph = treeShown();
   for (let k = first; k <= last; k++) {
     if (state.mounted.has(k)) continue;
-    const e = state.entries[k], node = e.event ? eventRow(e, graph) : row(e, graph);
+    const e = entryAt(k), node = e.event ? eventRow(e, graph) : row(e, graph);
     node.style.top = `${k * ROW}px`;
     if (!e.event && e.i === state.sel) node.classList.add("sel");
     state.mounted.set(k, node);
@@ -281,7 +306,8 @@ async function jumpTo(id) {
   for (const b of buttons) b.disabled = true;
   try {
     let at;
-    while ((at = state.entries.findIndex((e) => e.event?.id === id)) < 0) {
+    const find = () => { const k = state.entries.findIndex((e) => e.event?.id === id); return k < 0 ? -1 : posOf(k); };
+    while ((at = find()) < 0) {
       $("log-count").textContent = `Loading ${state.items.length.toLocaleString()} of ${state.total.toLocaleString()}…`;
       const ok = await more();
       if (gen !== state.gen) return;
@@ -316,10 +342,13 @@ function row({ c, i, g }, graph) {
     : l.old === c.h ? [["replaced history ends", `Last archived commit of ${l.branch} before its history was replaced.`]] : []);
   const chips = refs.length || marks.length ? el("span", { className: "chips" }, ...marks.map(([t, title]) => el("span", { className: "chip replaced", title }, t)),
     ...refs.slice(0, 5).map((r) => chip(r, multi))) : null;
+  const copies = c.also?.length ? el("span", { className: "chip copies",
+    title: `The same change is also in ${c.also.join(", ")}, copied under another hash (same author, time and message)` },
+    `also in ${c.also.length === 1 ? short(c.also[0]) : `${c.also.length} repos`}`) : null;
   return el("div", { className: "row", on: { click: () => select(i) } },
     graph && g ? drawGraph(c, g) : null,
     graph && !multi ? kindIcon(c.r) : el("span", { className: "proj", title: c.r }, dot(c.r), short(c.r)),
-    chips, el("span", { className: "s", title: c.s }, c.s || "(no message)"),
+    chips, copies, el("span", { className: "s", title: c.s }, c.s || "(no message)"),
     el("span", { className: "a", title: c.a }, c.a), el("span", { className: "h" }, c.h.slice(0, 7)),
     el("span", { className: "t", title: when(c.t) }, ago(c.t)));
 }
@@ -356,9 +385,9 @@ function openDetail(...nodes) {
 }
 function closeDetail() { detailGen++; $("detail").hidden = true; mark(-1); }
 function mark(i) {
-  state.mounted.get(state.entryOf[state.sel])?.classList.remove("sel");
+  state.mounted.get(posOf(state.entryOf[state.sel]))?.classList.remove("sel");
   state.sel = i;
-  const at = state.entryOf[i];
+  const at = posOf(state.entryOf[i]);
   if (at === undefined) return;
   const rows = $("rows"), y = at * ROW;
   if (y < rows.scrollTop) rows.scrollTop = y;
@@ -521,7 +550,9 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "/" && !typing) { e.preventDefault(); $("search").focus(); }
   else if (e.key === "Escape") { if (typing) document.activeElement.blur(); else closeDetail(); }
   else if (!typing && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
-    const next = state.sel + (e.key === "ArrowDown" ? 1 : -1);
+    const step = e.key === "ArrowDown" ? 1 : -1;
+    let next = state.sel + step;
+    while (!treeShown() && state.items[next]?.fold) next += step;
     if (state.items[next]) { e.preventDefault(); select(next); }
   }
 });

@@ -253,6 +253,15 @@ they went; work that upstream force-pushed over or deleted shows as archived (ti
 **Archived**), and a branch whose whole history was replaced is joined to its old
 version by a dashed line. Author emails are left out of everything published.
 
+Repos that carry the same work are spotted at each build, even when it was copied under
+new hashes (cherry-picked or rebased: same author, author time and message). Each project
+is labelled in the sidebar and the timeline's project menu: **same as** another (the
+same newest commit), a **copy of** another that has more, or a **fork** sharing at least
+5% of its history. The list and the timeline's Latest commits show a copied change
+once, marked "also in" the other repos; Tree view still shows every copy, since its
+lines need them. `gitreflector-doctor` lists the repos that are the same as, or a copy
+of, another, in case you want to drop some from `repos.txt`.
+
 Three optional files next to `config.env` are read at every build:
 
 - `categories.txt`: `[key] Label | icon` starts a category, `owner/repo` lines under it

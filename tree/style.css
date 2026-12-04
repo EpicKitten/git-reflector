@@ -82,6 +82,8 @@ nav { width: 270px; flex: none; display: flex; flex-direction: column; border-ri
 .repo .n small { color: var(--dim); display: block; font-size: 11px; overflow: hidden; text-overflow: ellipsis; }
 .repo .w { color: var(--dim); font-size: 11px; white-space: nowrap; text-align: right; }
 .off { display: block; color: var(--warn); font-size: 11px; }
+.repo .dup { display: block; font-size: 11px; color: var(--x-fork); overflow: hidden; text-overflow: ellipsis; }
+.repo .dup.same, .repo .dup.copy { color: var(--event-m1); }
 .dot { width: 28px; height: 16px; flex: none; vertical-align: middle; }
 .kind { flex: none; font-size: 12px; line-height: 1; font-family: "Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", sans-serif; cursor: default; }
 .repo .kind { font-size: 14px; cursor: inherit; }
@@ -127,6 +129,7 @@ main:has(#detail:not([hidden])) :is(.row > svg, #graph-scroll) { max-width: 130p
 .chip.archived { color: var(--warn); border-color: var(--warn); border-style: dashed; }
 .chip.tag { border-radius: 3px; }
 .chip.replaced { flex: none; color: var(--accent); border-color: var(--accent); border-style: dashed; }
+.chip.copies { flex: 0 1 auto; min-width: 2.5em; max-width: 150px; color: var(--dim); border-style: dashed; cursor: help; }
 .note { padding: 18px; color: var(--dim); }
 aside { width: 46%; max-width: 900px; min-width: 320px; flex: none; border-left: 1px solid var(--line); background: var(--panel);
   display: flex; flex-direction: column; position: relative; }

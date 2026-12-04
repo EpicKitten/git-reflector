@@ -211,6 +211,20 @@ fi
 meta="$TREE_ROOT/data/meta.json"
 if [ -r "$meta" ]; then
     ok "tree view built ($(ago "$(age_of "$meta")") ago; rebuilt only when something changes)"
+    # Repos whose main branch is the same as, or contained in, another's (copied commits count as
+    # the same commit). Only a note: whether to keep them in repos.txt is up to you.
+    dups=$(python3 - "$meta" 2>/dev/null <<'PY'
+import json, sys
+for r in json.load(open(sys.argv[1])).get("repos", []):
+    d = r.get("dup") or {}
+    if d.get("kind") in ("same", "copy") and d.get("of"):
+        print(f"{r['name']}: {'same as' if d['kind'] == 'same' else 'copy of'} {', '.join(d['of'])}")
+PY
+)
+    if [ -n "$dups" ]; then
+        ok "$(plural "$(grep -c . <<<"$dups")" repo) the same as, or a copy of, another (copied commits are folded in the list and timeline):"
+        while IFS= read -r line; do info "$line"; done <<<"$dups"
+    fi
 else
     warn "the tree view has not been built yet" "sudo -u $USER_ gitreflector-tree"
 fi

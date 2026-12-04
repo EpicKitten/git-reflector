@@ -57,6 +57,10 @@ REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}")
 OTHER = {"key": "other", "label": "Other", "icon": "\U0001f4e6"}
 NOREPLY = re.compile(r"(?:\d+\+)?([^@]+)@users\.noreply\.github\.com")
 BOT = re.compile(r"\[bot\]|^(github-actions|dependabot|renovate|web-flow|github)$", re.I)
+# Changes when the data files gain something new, so every install rebuilds them once.
+DATA_VERSION = 2
+# A project sharing at least this part of its main line with another is called its fork.
+FORK_SHARE = 0.05
 # Too widely shared to mean "same person".
 SHARED_NAMES = {"root", "user", "admin", "administrator", "unknown", "your name", "ubuntu", "dev", "developer",
                 "test", "anonymous", "github", "git", "claude", "codex", "copilot", "cursor", "me", "name"}
@@ -453,6 +457,68 @@ def cross_events(commits, tips, dead=()):
 
 # --- Commits, files and lines ----------------------------------------------------
 
+def copies(commits):
+    """The same change under different hashes, as when a repo cherry-picks or rebases another's
+    work: same author, author time and message subject. Returns groups of commit indexes."""
+    groups = {}
+    for i, c in enumerate(commits):
+        if c["at"]:
+            groups.setdefault((c["an"], c["at"], c["s"]), []).append(i)
+    return [g for g in groups.values() if len(g) > 1]
+
+
+def duplicates(commits, at, groups, tip_of):
+    """How each project's main line compares with the others', counting copies as the same commit:
+    "same" (the same newest commit as X), "copy" (everything it has is also in X, which has more) or
+    "fork" (it shares at least FORK_SHARE of its history with X, and each has work of its own).
+    tip_of: {project: [tip hashes]}, newest first. Returns {project: {kind, of, shared}}."""
+    canon = list(range(len(commits)))
+    for g in groups:
+        for i in g:
+            canon[i] = g[0]
+    names = sorted(p for p in tip_of if tip_of[p])
+    bit = {p: 1 << n for n, p in enumerate(names)}
+    mask = [0] * len(commits)
+    for p in names:
+        b, stack = bit[p], [at[h] for h in tip_of[p]]
+        while stack:
+            i = stack.pop()
+            if mask[i] & b:
+                continue
+            mask[i] |= b
+            stack.extend(at[x] for x in commits[i]["p"] if x in at and not mask[at[x]] & b)
+    held = {}   # change -> projects that have it, under any hash
+    for i, m in enumerate(mask):
+        if m:
+            held[canon[i]] = held.get(canon[i], 0) | m
+    size, shared = Counter(), Counter()
+    # Changes held by the same set of projects are counted together, which keeps this quick.
+    for m, n in Counter(held.values()).items():
+        members = [p for p in names if m & bit[p]]
+        for a in members:
+            size[a] += n
+            for b in members:
+                if a != b:
+                    shared[a, b] += n
+    out = {}
+    for p in names:
+        head = canon[at[tip_of[p][0]]]
+        others = [q for q in names if q != p and held.get(head, 0) & bit[q]]
+        same = [q for q in others if canon[at[tip_of[q][0]]] == head]
+        if same:
+            out[p] = {"kind": "same", "of": same, "shared": 100}
+        elif others:
+            # The closest: those with the fewest commits on top of it (git can't say which came first)
+            least = min(size[q] for q in others)
+            out[p] = {"kind": "copy", "of": [q for q in others if size[q] == least], "shared": 100}
+        else:
+            best = max((shared[p, q] for q in names if q != p), default=0)
+            if best and best / size[p] >= FORK_SHARE:
+                out[p] = {"kind": "fork", "of": [q for q in names if q != p and shared[p, q] == best],
+                          "shared": round(100 * best / size[p])}
+    return out
+
+
 def read_commits(git, tips):
     f = git("log", "-z", "--date-order", "--no-show-signature", "--stdin",
             "--format=tformat:%H%x00%P%x00%an%x00%ct%x00%cn%x00%at%x00%s%x00%B", stdin=tips).split("\0")
@@ -667,8 +733,8 @@ def build(cfg, force=False):
 
     # Nothing new since the last build: keep the data, and only refresh the pages if an
     # update changed them. The pages are not part of fp, so an update never forces a rebuild.
-    fp = hashlib.sha1(json.dumps([sorted((r, e["oid"]) for r, e in refs.items()), died, sections, section_of, marks,
-                                  posts, cfg["cgit"]], sort_keys=True).encode()).hexdigest()[:12]
+    fp = hashlib.sha1(json.dumps([DATA_VERSION, sorted((r, e["oid"]) for r, e in refs.items()), died, sections, section_of,
+                                  marks, posts, cfg["cgit"]], sort_keys=True).encode()).hexdigest()[:12]
     stamp, legacy = cfg["work"] / "built-data", cfg["work"] / "built"
     have = (cfg["out"] / "data" / "meta.json").is_file()
     if have and not stamp.is_file() and legacy.is_file() and changed == 0:
@@ -736,8 +802,16 @@ def build(cfg, force=False):
                 reach.add(h)
                 stack.extend(p for p in commits[at[h]]["p"] if p in at)
         cross[mode] = [e for e in cross_events([p for p in parents if p[0] in reach], tip_of, gone)]
+        if mode == "default":
+            main_tips = {r: sorted(v, key=lambda h: -commits[at[h]]["ct"]) for r, v in tip_of.items()}
+    # Repos that are copies of each other, matching copied commits by what they are, not their hash
+    groups = copies(commits)
+    dups = duplicates(commits, at, groups, main_tips)
+    for r in repos:
+        if r["name"] in dups:
+            r["dup"] = dups[r["name"]]
 
-    data = {"repos": names, "authors": list(authors), "refs": ref_rows, "commits": rows}
+    data = {"repos": names, "authors": list(authors), "refs": ref_rows, "commits": rows, "copies": groups}
     lines = {"people": folks, "commits": [[who[h], *stats[h][:2]] for h in oids]}
 
     out = cfg["out"]

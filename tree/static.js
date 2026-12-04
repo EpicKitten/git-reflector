@@ -22,6 +22,9 @@ const staticApi = (() => {
         const commits = d.commits.map(([h, p, a, t, s]) => ({ h, p, a: d.authors[a], t, s }));
         const refsAt = new Map(), byRepo = new Map(d.repos.map((r) => [r, []])), byName = new Map(), at = new Map();
         commits.forEach((c, i) => at.set(c.h, i));
+        // The same change under other hashes (cherry-picked or rebased into another repo): a group number per commit
+        const group = new Map();
+        (d.copies || []).forEach((g, n) => { for (const i of g) group.set(i, n); });
         for (const [k, r, n, i] of d.refs) {
           const ref = { k, r: d.repos[r], n, i };
           if (!refsAt.has(i)) refsAt.set(i, []);
@@ -31,7 +34,7 @@ const staticApi = (() => {
         }
         logs.clear();
         shards.clear();
-        return snap = { fp: d.fp, metaFp: meta.fp, meta, commits, refsAt, byRepo, byName, at };
+        return snap = { fp: d.fp, metaFp: meta.fp, meta, commits, refsAt, byRepo, byName, at, group };
       } finally { loading = null; }
     })();
   }
@@ -95,6 +98,27 @@ const staticApi = (() => {
     }
     return out;
   }
+  // Marks the copies in a list: each gets the other repos it is in ("also"), and every copy after the
+  // first, in another repo than the first, is "folded" (the list view hides it under the first).
+  function markCopies(s, list) {
+    const repos = new Map(), first = new Map();
+    for (const e of list) {
+      const g = s.group.get(e.i);
+      if (g === undefined) continue;
+      e.x = g;
+      if (!repos.has(g)) repos.set(g, new Set());
+      repos.get(g).add(e.r);
+    }
+    let folded = 0;
+    for (const e of list) {
+      if (e.x === undefined) continue;
+      e.also = [...repos.get(e.x)].filter((r) => r !== e.r);
+      if (!first.has(e.x)) first.set(e.x, e.r);
+      else if (first.get(e.x) !== e.r) { e.fold = 1; folded++; }
+    }
+    list.folded = folded;
+    return list;
+  }
   const refsOf = (s, i, max) => (s.refsAt.get(i) || []).slice(0, max).map(({ k, r, n }) => ({ k, r, n }));
   function resolve(s, value) {
     const i = s.at.has(value) ? s.at.get(value) : s.byName.get(value);
@@ -113,16 +137,20 @@ const staticApi = (() => {
       const s = await snapshot(), refs = tips(s, q), key = refs.map((x) => `${x.k} ${x.r}/${x.n}`).join("\n");
       if (!logs.has(key)) {
         if (logs.size >= 8) logs.delete(logs.keys().next().value);
-        logs.set(key, ordered(s, refs));
+        logs.set(key, markCopies(s, ordered(s, refs)));
       }
-      let list = logs.get(key);
+      let list = logs.get(key), folded = list.folded;
       const text = (q.q || "").trim().toLowerCase();
-      if (text) list = list.filter(({ i }) => { const c = s.commits[i];
-        return c.s.toLowerCase().includes(text) || c.a.toLowerCase().includes(text) || c.h.startsWith(text); });
+      if (text) {
+        list = list.filter(({ i }) => { const c = s.commits[i];
+          return c.s.toLowerCase().includes(text) || c.a.toLowerCase().includes(text) || c.h.startsWith(text); });
+        folded = list.filter((e) => e.fold).length;
+      }
       const skip = Number(q.skip) || 0;
-      return { fp: s.fp, total: list.length, items: list.slice(skip, skip + (Number(q.limit) || 200)).map(({ i, r }) => {
+      return { fp: s.fp, total: list.length, folded, items: list.slice(skip, skip + (Number(q.limit) || 200)).map(({ i, r, x, also, fold }) => {
         const c = s.commits[i];
-        return { h: c.h, p: c.p.map((p) => s.commits[p].h), a: c.a, t: c.t, r, s: c.s, refs: refsOf(s, i, 12) };
+        return { h: c.h, p: c.p.map((p) => s.commits[p].h), a: c.a, t: c.t, r, s: c.s, refs: refsOf(s, i, 12),
+          ...(x !== undefined ? { x, also, ...(fold ? { fold } : {}) } : {}) };
       }) };
     },
     async commit(q) {
