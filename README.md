@@ -265,10 +265,10 @@ of, another, in case you want to drop some from `repos.txt`.
 Three optional files next to `config.env` are read at every build:
 
 - `categories.txt`: `[key] Label | icon` starts a category, `owner/repo` lines under it
-  belong to it; the rest go under Other. cgit groups repos the same way: the build sets
-  each mirror's `cgit.section` to its category's label, and repos in no category stay
-  under their owner. A `cgit.section` you set by hand is left alone; `enable-git-config=0`
-  in `/etc/cgitrc` turns the grouping off
+  belong to it; the rest go under Other. cgit groups repos the same way: the build writes
+  a `cgitrc` file in each mirror of a category, setting its section to the category's
+  label and its name to `owner/repo`, and repos in no category stay under their owner.
+  A mirror's `cgitrc` that you wrote yourself is left alone
 - `milestones.txt`: `<time> | <name> | <note>` per line, drawn across every view and
   offered as "Since ..." on the contributors page; `by <time>` for an upper bound
 - `news.txt`: `<time> | good, bad or neutral | <title> | <link or note>` per line,

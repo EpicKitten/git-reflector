@@ -22,8 +22,8 @@ emails stay there and never reach the published files.
 Optional files next to config.env:
   categories.txt   "[key] Label | icon" lines start a category, owner/repo lines
                    under it belong to it (the order is the order on the page);
-                   each mirror's cgit.section is set to its category's label, so
-                   cgit groups them the same way (enable-git-config=1 in cgitrc)
+                   a cgitrc file in each mirror of a category groups it the same
+                   way in cgit
   milestones.txt   "<time> | <name> | <note>" lines, drawn across every view;
                    put "by" before the time when it is only an upper bound
   news.txt         "<time> | good, bad or neutral | <title> | <link or note>" lines,
@@ -285,34 +285,43 @@ def categories(path, names):
     return sections, {r: assigned.get(r.lower(), "other") for r in names}
 
 
+CGITRC_MARK = "# Written by gitreflector-tree from categories.txt; changes here are overwritten.\n"
+
+
 def cgit_sections(mirrors, sections, section_of):
-    """Sets cgit.section in each mirror to its category's label, so the cgit index groups
-    repos like the tree view. Repos in no category keep their owner as the heading. The
-    value written is also kept in gitreflector.section: a cgit.section that differs from
-    it was set by hand and is left alone."""
+    """Groups repos in cgit like the tree view: a cgitrc file in each mirror of a category
+    sets its section to the category's label, and its name to owner/repo (cgit reads that
+    file after section-from-path, so it wins). Repos in no category have no file and stay
+    under their owner. A cgitrc that does not start with CGITRC_MARK was written by hand
+    and is left alone."""
     label = {s["key"]: s["label"] for s in sections or [] if s["key"] != "other"}
     changed = 0
     for name, path in mirrors.items():
         want = label.get(section_of.get(name, "other"))
-        p = subprocess.run(["git", "config", "--file", str(path / "config"), "--get-regexp", r"^(cgit|gitreflector)\.section$"],
-                           env=ENV, capture_output=True)
-        have = dict(line.split(" ", 1) for line in p.stdout.decode("utf-8", "replace").splitlines() if " " in line)
-        cur, mine = have.get("cgit.section"), have.get("gitreflector.section")
-        if cur is not None and cur != mine:
-            continue  # set by hand
-        if want == cur:
-            continue
-        cmd = ["git", "config", "--file", str(path / "config")]
+        text = f"{CGITRC_MARK}section={want}\nname={name}\n" if want else None
+        f = path / "cgitrc"
         try:
-            if want:
-                subprocess.run([*cmd, "cgit.section", want], env=ENV, check=True, capture_output=True)
-                subprocess.run([*cmd, "gitreflector.section", want], env=ENV, check=True, capture_output=True)
-            else:
-                subprocess.run([*cmd, "--unset", "cgit.section"], env=ENV, capture_output=True)
-                subprocess.run([*cmd, "--remove-section", "gitreflector"], env=ENV, capture_output=True)
-            changed += 1
-        except subprocess.CalledProcessError as e:
-            log(f"WARN {name}: could not set its cgit section: {e.stderr.decode('utf-8', 'replace').strip()}")
+            have = f.read_text("utf-8") if f.is_file() else None
+            if (have is None or have.startswith(CGITRC_MARK)) and have != text:
+                if text:
+                    tmp = path / ".cgitrc.tmp"
+                    with open(tmp, "w", encoding="utf-8", newline="\n") as out:
+                        out.write(text)
+                    os.replace(tmp, f)
+                else:
+                    f.unlink()
+                changed += 1
+        except OSError as e:
+            log(f"WARN {name}: could not set its cgit section: {e}")
+        # An earlier version put the section in the repo's git config, which cgit's
+        # section-from-path overrides: take out what it wrote (only if left as it wrote it).
+        cfg = ["git", "config", "--file", str(path / "config")]
+        mine = subprocess.run([*cfg, "--get", "gitreflector.section"], env=ENV, capture_output=True)
+        if mine.returncode == 0:
+            cur = subprocess.run([*cfg, "--get", "cgit.section"], env=ENV, capture_output=True)
+            if cur.stdout == mine.stdout:
+                subprocess.run([*cfg, "--unset", "cgit.section"], env=ENV, capture_output=True)
+            subprocess.run([*cfg, "--remove-section", "gitreflector"], env=ENV, capture_output=True)
     if changed:
         log(f"cgit sections: {changed} {'repo' if changed == 1 else 'repos'} regrouped")
 

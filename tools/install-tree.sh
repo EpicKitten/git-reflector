@@ -196,16 +196,6 @@ if [ -f "$CGITRC" ]; then
     if ! grep -q '^max-repodesc-length=' "$CGITRC"; then
         sed -i '1i max-repodesc-length=200' "$CGITRC"; changed=1
     fi
-    # Groups from categories.txt: cgit reads each repo's cgit.section, which the tree
-    # build sets. Only added when the line is missing, so enable-git-config=0 stays off.
-    if ! grep -q '^enable-git-config=' "$CGITRC"; then
-        if grep -q '^scan-path=' "$CGITRC"; then
-            sed -i '0,/^scan-path=/s//enable-git-config=1\n&/' "$CGITRC"
-            changed=1; echo "    repo list: grouped by categories.txt (after the next tree build)"
-        else
-            echo "!!  no scan-path= in $CGITRC: add enable-git-config=1 above it to group repos by category"
-        fi
-    fi
     count_inc="include=${TORRENT_ROOT:-/srv/www/torrents}/.cgit-count.conf"
     if ! grep -qxF "$count_inc" "$CGITRC"; then
         if grep -q '^root-desc=' "$CGITRC"; then sed -i "/^root-desc=/a $count_inc" "$CGITRC"
