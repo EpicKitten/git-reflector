@@ -26,7 +26,7 @@ install -m 644 config.env /etc/gitreflector/config.env
 [ -e "$REPO_LIST" ] || install -m 644 repos.txt "$REPO_LIST"
 # Lets www-data (cgit/git-http-backend) read repos owned by the gitreflector user
 printf '[safe]\n\tdirectory = *\n' > /etc/gitreflector/www-gitconfig
-install -m 755 bin/gitreflector-sync bin/gitreflector-github bin/gitreflector-torrent bin/gitreflector-tree bin/gitreflector-doctor /usr/local/bin/
+install -m 755 bin/gitreflector-sync bin/gitreflector-github bin/gitreflector-torrent bin/gitreflector-tree bin/gitreflector-doctor bin/gitreflector-add /usr/local/bin/
 # The repo archive's page; gitreflector-github writes the data next to it
 install -m 644 archive/index.html archive/archive.js "$ARCHIVE_ROOT/"
 # Tree view pages; gitreflector-tree copies them into $TREE_ROOT with the data

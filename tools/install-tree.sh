@@ -66,7 +66,7 @@ if ! command -v python3 >/dev/null; then
     echo "    installing python3"
     if command -v apt-get >/dev/null; then apt-get install -y -q python3; else dnf install -y python3; fi
 fi
-install -m 755 bin/gitreflector-sync bin/gitreflector-github bin/gitreflector-torrent bin/gitreflector-tree bin/gitreflector-doctor /usr/local/bin/
+install -m 755 bin/gitreflector-sync bin/gitreflector-github bin/gitreflector-torrent bin/gitreflector-tree bin/gitreflector-doctor bin/gitreflector-add /usr/local/bin/
 install -d /usr/local/share/gitreflector/tree
 install -m 644 tree/* /usr/local/share/gitreflector/tree/
 for f in categories.txt milestones.txt news.txt; do [ -e "/etc/gitreflector/$f" ] || install -m 644 "$f" /etc/gitreflector/; done

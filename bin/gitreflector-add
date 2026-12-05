@@ -1,0 +1,297 @@
+#!/usr/bin/env python3
+"""Adds repos to the mirror list (REPO_LIST, /etc/gitreflector/repos.txt).
+
+  sudo gitreflector-add https://github.com/owner/repo
+  sudo gitreflector-add URL URL ...            several at once
+  sudo gitreflector-add -f list.txt            from a file: one per line, # comments
+  some-command | sudo gitreflector-add -f -    from standard input
+
+  sudo gitreflector-add --now URL ...          add them and fetch them right away
+  sudo gitreflector-add --all                  start a full sync of every repo now
+
+Options:
+  -f FILE     read addresses from FILE ("-" for standard input); can be given twice
+  -c KEY      also put the new repos in category KEY of categories.txt
+  --check     ask each host first (git ls-remote) and skip repos it cannot find
+  --now       fetch the repos given now (new ones and ones already listed), instead
+              of waiting for the hourly sync; the tree view shows them after its next run
+  --all       start the whole hourly run now (every repo, then the tree view, archive
+              and torrent), in the background: follow it with journalctl -fu gitreflector
+  -n          only show what would be added and fetched
+
+Addresses can be https://<host>/<owner>/<repo>, the same without https://, an SSH
+address (git@<host>:<owner>/<repo>.git, added as https), or a link copied from the
+browser (.../tree/main, .../-/blob/...), which is cut back to the repo. Repos already
+in the list, or commented out in it (gone upstream), are left as they are. The next
+hourly sync fetches the new ones.
+"""
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+from datetime import datetime, timezone
+from pathlib import Path
+from urllib.parse import urlsplit
+
+# Path parts that start a page inside a repo, not the repo's own address
+BROWSE = {"-", "tree", "blob", "commit", "commits", "issues", "pull", "pulls", "merge_requests", "releases",
+          "tags", "branches", "wiki", "wikis", "actions", "src", "archive", "raw", "compare", "network", "graphs"}
+PART = re.compile(r"[A-Za-z0-9._-]{1,100}")
+HOST = re.compile(r"[A-Za-z0-9.-]+(:[0-9]{1,5})?")
+SECTION = re.compile(r"\[([a-z][a-z0-9-]{0,30})\]")
+URL_IN = re.compile(r"(?:https?://|git@)\S+")
+
+
+def config():
+    """REPO_LIST and CATEGORIES from config.env, read the way the shell scripts read it."""
+    path = os.environ.get("GITREFLECTOR_CONFIG", "/etc/gitreflector/config.env")
+    script = 'set -a; . "$1" >/dev/null; shift; for n; do printf "%s=%s\\0" "$n" "${!n}"; done'
+    bash = shutil.which("bash") or "bash"
+    out = subprocess.run([bash, "-c", script, "config", path, "REPO_LIST", "CATEGORIES"], capture_output=True, check=True).stdout
+    c = dict(kv.split("=", 1) for kv in out.decode("utf-8", "replace").split("\0") if "=" in kv)
+    etc = Path(path).parent
+    return Path(c.get("REPO_LIST") or etc / "repos.txt"), Path(c.get("CATEGORIES") or etc / "categories.txt")
+
+
+def normalize(text):
+    """(url, owner/repo) for an address as people paste it, or raises ValueError."""
+    text = text.strip().strip("<>\"'")
+    m = re.fullmatch(r"(?:ssh://)?git@([^:/]+)[:/](.+)", text)
+    if m:
+        text = f"https://{m[1]}/{m[2]}"
+    elif not re.match(r"https?://", text):
+        if text.count("/") < 2 or "." not in text.split("/", 1)[0]:
+            raise ValueError("give the whole address, like https://github.com/owner/repo")
+        text = "https://" + text
+    u = urlsplit(text)
+    if not HOST.fullmatch(u.netloc or ""):
+        raise ValueError("no host name in it")
+    parts = [p for p in u.path.split("/") if p]
+    for i, p in enumerate(parts):
+        if i >= 2 and p in BROWSE:
+            parts = parts[:i]
+            break
+    if parts and parts[-1].endswith(".git"):
+        parts[-1] = parts[-1][:-4]
+    if len(parts) < 2 or not all(PART.fullmatch(p) and p not in (".", "..") for p in parts):
+        raise ValueError("expected <host>/<owner>/<repo>")
+    # The mirror is kept as <owner>/<repo>.git: the last two parts, as the sync reads them
+    return f"{u.scheme}://{u.netloc.lower()}/{'/'.join(parts)}", f"{parts[-2]}/{parts[-1]}"
+
+
+def listed(path):
+    """{owner/repo lowered: (line number, url, still active)} for every address in the list,
+    including commented-out ones (repos gone upstream are kept as comments)."""
+    out = {}
+    if not path.is_file():
+        return out
+    for n, line in enumerate(path.read_text("utf-8").splitlines(), 1):
+        active = line.split("#", 1)[0].strip()
+        for raw in URL_IN.findall(line):
+            try:
+                url, key = normalize(raw)
+            except ValueError:
+                continue
+            out.setdefault(key.lower(), (n, url, bool(active) and raw in active))
+    return out
+
+
+def reachable(url):
+    try:
+        return subprocess.run(["git", "ls-remote", "--heads", url], capture_output=True, timeout=60,
+                              env={**os.environ, "GIT_TERMINAL_PROMPT": "0"}).returncode == 0
+    except subprocess.TimeoutExpired:
+        return False
+
+
+def sync_running():
+    """True while the hourly run is going (a oneshot service is "activating" until it ends)."""
+    p = subprocess.run(["systemctl", "show", "-p", "ActiveState", "--value", "gitreflector.service"],
+                       capture_output=True, text=True)
+    return p.returncode == 0 and p.stdout.strip() in ("activating", "active", "reloading")
+
+
+def fetch_now(urls):
+    """Runs gitreflector-sync over just these repos, as the service's user. It reads the same
+    config, with REPO_LIST pointed at a list of these. Its stats for the homepage go to a
+    scratch file: they would count only these repos. Returns the sync's exit status."""
+    sync = shutil.which("gitreflector-sync") or "/usr/local/bin/gitreflector-sync"
+    conf = os.environ.get("GITREFLECTOR_CONFIG", "/etc/gitreflector/config.env")
+    with tempfile.TemporaryDirectory(prefix="gitreflector-add.") as d:
+        os.chmod(d, 0o755)   # the sync runs as the service's user, which must read these
+        lst, cfg = Path(d) / "repos.txt", Path(d) / "config.env"
+        lst.write_text("".join(u + "\n" for u in urls), "utf-8", newline="\n")
+        cfg.write_text(f". {shlex.quote(conf)}\nREPO_LIST={shlex.quote(str(lst))}\n"
+                       f"STATS_FILE={shlex.quote(str(Path(d) / 'stats.json'))}\n", "utf-8", newline="\n")
+        for f in (lst, cfg):
+            os.chmod(f, 0o644)
+        cmd = [sync]
+        if hasattr(os, "geteuid") and os.geteuid() == 0:
+            user = subprocess.run(["systemctl", "show", "-p", "User", "--value", "gitreflector.service"],
+                                  capture_output=True, text=True).stdout.strip() or "gitreflector"
+            cmd = ["runuser", "-u", user, "--", sync]
+        return subprocess.run(cmd, env={**os.environ, "GITREFLECTOR_CONFIG": str(cfg)}).returncode
+
+
+def sync_all():
+    if sync_running():
+        print("A sync is already running. Follow it with: journalctl -fu gitreflector")
+        return 0
+    p = subprocess.run(["systemctl", "start", "--no-block", "gitreflector.service"], capture_output=True, text=True)
+    if p.returncode:
+        print(f"could not start the sync: {p.stderr.strip() or 'run it with sudo'}", file=sys.stderr)
+        return 1
+    print("Full sync started in the background. Follow it with: journalctl -fu gitreflector")
+    return 0
+
+
+def add_to_category(path, key, repos):
+    """Puts owner/repo lines at the end of category [key]. Returns the ones added."""
+    lines = path.read_text("utf-8").splitlines()
+    starts = [i for i, l in enumerate(lines) if SECTION.match(l.split("#", 1)[0].strip())]
+    mine = [i for i in starts if SECTION.match(lines[i].split("#", 1)[0].strip())[1] == key]
+    have = {l.split("#", 1)[0].strip().lower() for l in lines}
+    new = [r for r in repos if r.lower() not in have]
+    if not new:
+        return []
+    end = next((i for i in starts if i > mine[0]), len(lines))
+    while end > mine[0] + 1 and not lines[end - 1].strip():
+        end -= 1   # before the blank lines that end the category
+    lines[end:end] = new
+    with open(path, "w", encoding="utf-8", newline="\n") as f:   # same file: owner and mode stay
+        f.write("\n".join(lines) + "\n")
+    return new
+
+
+def main(argv):
+    if any(a in ("-h", "--help") for a in argv):
+        print(__doc__.strip())
+        return 0
+    items, files, category, check, dry, now, everything = [], [], None, False, False, False, False
+    args = iter(argv)
+    for a in args:
+        if a in ("-f", "--file", "-c", "--category"):
+            value = next(args, None)
+            if value is None:
+                print(f"{a} needs a value (see --help)", file=sys.stderr)
+                return 2
+            if a in ("-f", "--file"):
+                files.append(value)
+            else:
+                category = value
+        elif a == "--check":
+            check = True
+        elif a in ("-n", "--dry-run"):
+            dry = True
+        elif a == "--now":
+            now = True
+        elif a == "--all":
+            everything = True
+        elif a.startswith("-") and a != "-":
+            print(f"unknown option {a} (see --help)", file=sys.stderr)
+            return 2
+        else:
+            items.append(a)
+    for name in files:
+        try:
+            text = sys.stdin.read() if name == "-" else Path(name).read_text("utf-8")
+        except OSError as e:
+            print(f"cannot read {name}: {e.strerror}", file=sys.stderr)
+            return 1
+        for line in text.splitlines():
+            line = line.split("#", 1)[0].strip()
+            items.extend(line.split())
+    if not items and everything:
+        if dry:
+            print("would start a full sync")
+            return 0
+        return sync_all()
+    if not items:
+        print("nothing to add: give addresses, or -f FILE (see --help)", file=sys.stderr)
+        return 2
+
+    repo_list, cats = config()
+    if category is not None:
+        if not cats.is_file():
+            print(f"no {cats}: make it first, or leave out -c", file=sys.stderr)
+            return 1
+        keys = [m[1] for l in cats.read_text("utf-8").splitlines() if (m := SECTION.match(l.split("#", 1)[0].strip()))]
+        if category not in keys:
+            print(f"no category [{category}] in {cats}; there are: {', '.join(keys) or 'none'}", file=sys.stderr)
+            return 1
+
+    have = listed(repo_list)
+    new, keys, fetch, problems = [], [], [], 0
+    for item in items:
+        try:
+            url, key = normalize(item)
+        except ValueError as e:
+            print(f"SKIP  {item}: {e}")
+            problems += 1
+            continue
+        old = have.get(key.lower())
+        if old:
+            n, old_url, active = old
+            if old_url.lower() != url.lower():
+                print(f"SKIP  {url}: {key} is already in the list from {old_url} (line {n}); the mirror keeps one copy per owner/repo")
+                problems += 1
+                continue
+            if active:
+                print(f"have  {url} (line {n})")
+                fetch.append(old_url)
+            else:
+                print(f"have  {url}: commented out on line {n} (gone upstream?); remove the # there to fetch it again")
+            keys.append(normalize(old_url)[1])   # as the list spells it
+            continue
+        if check and not reachable(url):
+            print(f"SKIP  {url}: the host does not answer for it (wrong address, private or deleted?)")
+            problems += 1
+            continue
+        print(f"add   {url}")
+        have[key.lower()] = (0, url, True)
+        new.append(url)
+        fetch.append(url)
+        keys.append(key)
+
+    if dry:
+        print(f"\n{len(new)} would be added to {repo_list} (nothing written)")
+        if everything:
+            print("then a full sync would start")
+        elif now and fetch:
+            print(f"then {len(fetch)} would be fetched now")
+        return 1 if problems else 0
+    try:
+        if new:
+            text = repo_list.read_text("utf-8") if repo_list.is_file() else ""
+            with open(repo_list, "a", encoding="utf-8", newline="\n") as f:
+                if text and not text.endswith("\n"):
+                    f.write("\n")
+                stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+                f.write(f"# added {stamp} with gitreflector-add\n" + "".join(u + "\n" for u in new))
+        placed = add_to_category(cats, category, keys) if category is not None and keys else []
+    except PermissionError as e:
+        print(f"cannot write {e.filename}: run it with sudo", file=sys.stderr)
+        return 1
+    print(f"\n{len(new)} added to {repo_list}" + (f", {len(placed)} put in [{category}] of {cats}" if category is not None else ""))
+    if everything:
+        code = sync_all()
+    elif now and fetch:
+        if sync_running():
+            print("A sync is running now and fetches the list as it goes; new ones it has not reached yet "
+                  "are fetched by the next one. Follow it with: journalctl -fu gitreflector")
+            code = 0
+        else:
+            print(f"Fetching {len(fetch)} now:")
+            code = fetch_now(fetch)
+    else:
+        code = 0
+        if new:
+            print("The next hourly sync fetches them. To fetch them now, run this again with --now")
+    return 1 if problems or code else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

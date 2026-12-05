@@ -32,6 +32,7 @@ bin/gitreflector-torrent  every 12h: hard-linked snapshot, torrent, magnet link,
 bin/gitreflector-tree     hourly: the tree view's pages and data, from the mirrors
 bin/gitreflector-github   hourly: the repo archive: release files, issues, forks from the GitHub API (time-limited)
 bin/gitreflector-doctor   checks the install and says what is wrong, with a fix for each problem
+bin/gitreflector-add      adds repos to the list (one, several, or from a file), and can fetch them now
 archive/               the repo archive's page, installed to ARCHIVE_ROOT
 tree/                  tree view pages and scripts, installed to /usr/local/share/gitreflector/tree
 categories.txt         example tree view categories, installed to /etc/gitreflector/
@@ -434,6 +435,7 @@ journalctl -u gitreflector                         # logs (progress, NEW, GONE, 
 ls /var/lib/gitreflector/gone                      # repos gone upstream
 sudo du -sh /srv/git/mirrors /srv/snapshots     # real disk use (one du counts hard links once)
 sudo gitreflector-doctor                           # health check: what is wrong, and how to fix it
+sudo gitreflector-add --all                        # sync every repo now, in the background
 ```
 
 ### Doctor
@@ -492,7 +494,23 @@ sudo systemctl start gitreflector-update.service && journalctl -u gitreflector-u
 
 To reinstall when there are no new commits, run `sudo ./update.sh` from the checkout.
 
-- **Add a repo:** add its URL to `/etc/gitreflector/repos.txt`.
+- **Add repos:** `gitreflector-add` puts them in `/etc/gitreflector/repos.txt` for you
+  (editing the file by hand works too):
+
+  ```sh
+  sudo gitreflector-add https://github.com/owner/repo        # one
+  sudo gitreflector-add URL URL URL                          # several
+  sudo gitreflector-add -f new-repos.txt                     # from a file, one per line
+  sudo gitreflector-add -c tools URL                         # and put it in category [tools]
+  sudo gitreflector-add --now URL                            # and fetch it right away
+  ```
+
+  It takes links copied from the browser (`.../tree/main`), addresses without `https://`
+  and SSH addresses, and skips repos already in the list, including ones commented out
+  because they went away upstream. `--check` asks the host first and skips addresses it
+  doesn't know, `-n` shows what would happen, and `--all` starts a sync of every repo.
+  `--now` fetches only the repos given; the tree view and the homepage's numbers catch up
+  at the next hourly run.
 - **Dead repo you have a copy of:** remove it from `repos.txt` to freeze it; it stays
   in cgit and in the torrent.
 - **Disk:** about 1x the size of the mirrors, plus the release files
