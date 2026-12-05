@@ -110,9 +110,14 @@ if [ -d "${MIRROR_ROOT:-}" ]; then
     read -r size avail pct mnt < <(df -P -BM "$MIRROR_ROOT" | awk 'NR == 2 {print $2, $4, $5, $6}')
     size=${size%M} avail=${avail%M} pct=${pct%\%}
     min=${MIN_FREE_MB:-2048}
-    line="$mnt: ${avail} MB free of ${size} MB (${pct}% used)"
-    if [ "$avail" -lt "$min" ]; then bad "$line; below MIN_FREE_MB ($min), so syncing and archiving have stopped" "free some space, or lower RELEASE_MAX_MB; du -xh --max-depth=2 $mnt | sort -h | tail shows what is big"
-    elif [ "$pct" -ge 90 ]; then warn "$line" "the sync stops new repos below MIN_FREE_MB ($min MB)"
+    minpct=${MIN_FREE_PERCENT:-5}
+    [[ $minpct =~ ^[0-9]+$ ]] || minpct=5
+    freepct=$(( size > 0 ? avail * 100 / size : 100 ))
+    line="$mnt: ${avail} MB free of ${size} MB (${freepct}% free)"
+    big="du -xh --max-depth=2 $mnt | sort -h | tail shows what is big; gitreflector-admin trim retires copies"
+    if [ "$freepct" -lt "$minpct" ]; then bad "$line; below MIN_FREE_PERCENT ($minpct%), so the sync stops fetching and the archive stops saving files" "free some space; $big"
+    elif [ "$avail" -lt "$min" ]; then bad "$line; below MIN_FREE_MB ($min), so new repos and release files are skipped" "free some space, or lower RELEASE_MAX_MB; $big"
+    elif [ "$freepct" -lt $((minpct * 2)) ] || [ "$pct" -ge 90 ]; then warn "$line" "the sync stops fetching below MIN_FREE_PERCENT ($minpct%) free"
     else ok "$line"; fi
     if [ "$(id -u)" = 0 ]; then
         info "mirrors $(du -sh "$MIRROR_ROOT" 2>/dev/null | cut -f1), archive $(du -sh "$ARCHIVE_ROOT" 2>/dev/null | cut -f1)"

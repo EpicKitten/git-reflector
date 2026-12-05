@@ -69,11 +69,16 @@ sync_wiki() {
 }
 
 mkdir -p "$MIRROR_ROOT"
+# Free space on the mirrors' disk, in whole percent of its size (what users other than
+# root can still use). Below MIN_FREE_PERCENT the sync stops fetching for this run.
+free_pct() { df -P "$MIRROR_ROOT" 2>/dev/null | awk 'NR == 2 && $2 > 0 {printf "%d", $4 * 100 / $2}'; }
+MIN_PCT=${MIN_FREE_PERCENT:-5}
+[[ $MIN_PCT =~ ^[0-9]+$ ]] || MIN_PCT=5
 # Repos found deleted/private/taken down upstream get a marker here and are only
 # re-checked every GONE_RECHECK_HOURS, instead of failing every hour.
 GONE_DIR="${STATE_DIR:-/var/lib/gitreflector}/gone"
 mkdir -p "$GONE_DIR"
-failed=0 ok=0 gone=0 i=0
+failed=0 ok=0 gone=0 i=0 low_space=0
 total=$(grep -cvE '^[[:space:]]*(#|$)' "$REPO_LIST" || true)
 log "sync start: $total repos"
 # A duration as 45s, 12m05s or 1h07m
@@ -96,6 +101,15 @@ while IFS= read -r line || [ -n "$line" ]; do
     repo=${u##*/}; rest=${u%/*}; owner=${rest##*/}
     if [ -z "$owner" ] || [ -z "$repo" ] || [ "$owner" = "$rest" ]; then
         log "SKIP unparseable URL: $url"; failed=$((failed+1)); continue
+    fi
+    # Checked before every repo: fetches of existing repos fill the disk too
+    pct=$(free_pct)
+    if [ "$MIN_PCT" -gt 0 ] && [ -n "$pct" ] && [ "$pct" -lt "$MIN_PCT" ]; then
+        left=$((total - i + 1))
+        log "STOP only ${pct}% of the disk is free (MIN_FREE_PERCENT=$MIN_PCT): $(plural "$left" repo) not fetched this run." \
+            "Free some space (sudo gitreflector-doctor shows what is big; gitreflector-admin trim retires copies)"
+        failed=$((failed + left)); low_space=1
+        break
     fi
     if [ $(( i % ${PROGRESS_EVERY:-5} )) -eq 0 ]; then
         # Time left from the average per repo so far (repos before this one are done)
@@ -255,7 +269,8 @@ while IFS= read -r line || [ -n "$line" ]; do
     fi
 done < "$REPO_LIST"
 
-log "sync done in $(dur $((SECONDS - started))): $ok ok, $gone gone upstream, $failed failed"
+log "sync done in $(dur $((SECONDS - started))): $ok ok, $gone gone upstream, $failed failed" \
+    "$([ "$low_space" = 1 ] && echo "(stopped early: under MIN_FREE_PERCENT=$MIN_PCT free)")"
 
 # Public stats for the homepage (served at /torrents/stats.json)
 STATS_FILE=${STATS_FILE:-$TORRENT_ROOT/stats.json}

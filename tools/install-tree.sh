@@ -57,6 +57,10 @@ if ! grep -q '^ARCHIVE_ROOT=' "$CONFIG"; then
     { echo; sed -n '/^# Repo archive/,/^TORRENT_ARCHIVE=/p' config.env; } >> "$CONFIG"
     echo "    added the repo archive settings (ARCHIVE_ROOT=/srv/archive; a token goes in GITHUB_TOKEN_FILE)"
 fi
+if ! grep -q '^MIN_FREE_PERCENT=' "$CONFIG"; then
+    { echo; sed -n '/^# Free disk space to keep, as a percentage/,/^MIN_FREE_PERCENT=/p' config.env; } >> "$CONFIG"
+    echo "    added MIN_FREE_PERCENT=5 (the sync stops fetching when less than 5% of the disk is free)"
+fi
 if ! grep -q 'REPO_SOURCES' "$CONFIG"; then
     # Commented out, as in the repo's config.env: nothing changes until it's set
     { echo; sed -n '/^# Pages or JSON files whose repos are added/,/^#AUTO_TRIM=/p' config.env; } >> "$CONFIG"

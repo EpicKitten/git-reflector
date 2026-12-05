@@ -69,7 +69,7 @@ def config():
     path = os.environ.get("GITREFLECTOR_CONFIG", "/etc/gitreflector/config.env")
     names = ["MIRROR_ROOT", "STATE_DIR", "REPO_LIST", "ARCHIVE_ROOT", "GITHUB_TOKEN_FILE", "GITHUB_API", "GITHUB_WEB",
              "GITHUB_EVERY_HOURS", "GITHUB_MAX_MINUTES", "SAVE_RELEASES", "SAVE_ISSUES", "SAVE_FORKS",
-             "RELEASE_MAX_MB", "MIN_FREE_MB", "FORK_RESCUE", "FETCH_TIMEOUT"]
+             "RELEASE_MAX_MB", "MIN_FREE_MB", "MIN_FREE_PERCENT", "FORK_RESCUE", "FETCH_TIMEOUT"]
     script = 'set -a; . "$1" >/dev/null; shift; for n; do printf "%s=%s\\0" "$n" "${!n}"; done'
     bash = shutil.which("bash") or "bash"
     out = subprocess.run([bash, "-c", script, "config", path, *names], capture_output=True, check=True).stdout
@@ -105,6 +105,7 @@ def config():
         "forks": c.get("SAVE_FORKS", "1") != "0",
         "max_bytes": num("RELEASE_MAX_MB", 2048) * 1024 * 1024,
         "min_free": num("MIN_FREE_MB", 2048) * 1024 * 1024,
+        "min_free_pct": num("MIN_FREE_PERCENT", 5),
         "rescue": num("FORK_RESCUE", 5),
         "fetch_timeout": num("FETCH_TIMEOUT", 1800),
     }
@@ -317,10 +318,12 @@ class Archiver:
                 log(f"{name}: skipping {a['name']} ({a['size'] >> 20} MB > RELEASE_MAX_MB)")
             a["skipped"] = "larger than RELEASE_MAX_MB"
             return
-        free = shutil.disk_usage(self.cfg["out"]).free
-        if free - a["size"] < self.cfg["min_free"]:
+        disk = shutil.disk_usage(self.cfg["out"])
+        floor = max(self.cfg["min_free"], disk.total * self.cfg["min_free_pct"] // 100)
+        if disk.free - a["size"] < floor:
             a["skipped"] = "not enough free disk space"
-            log(f"{name}: not saving {a['name']}: only {free >> 20} MB free (MIN_FREE_MB)")
+            log(f"{name}: not saving {a['name']}: only {disk.free >> 20} MB free "
+                f"(MIN_FREE_MB {self.cfg['min_free'] >> 20}, MIN_FREE_PERCENT {self.cfg['min_free_pct']}%)")
             return
         self.api.check_time()
         rel = Path("releases") / safe_name(release["tag"] or str(release["id"])) / safe_name(a["name"])
