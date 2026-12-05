@@ -12,11 +12,30 @@
 # For the FIRST domain, the certificate already in your nginx config is used if
 # those files don't exist.
 #
+# No certificate for a domain yet? --no-cert <domain> makes every other change, and
+# serves that domain (and git.<domain>) over plain HTTP until you run this again
+# without it. Set that zone's Cloudflare SSL/TLS mode to Flexible meanwhile:
+#   sudo tools/split-domains.sh example.com example.org --no-cert example.org
+#
 # Backups are made first; if nginx rejects the new config, everything is restored.
 set -euo pipefail
 cd "$(dirname "$0")/.."   # repo root
 [ "$(id -u)" -eq 0 ] || { echo "run as root"; exit 1; }
-[ $# -ge 1 ] || { echo "usage: $0 <domain>... (every domain, the main one first)"; exit 1; }
+domains=() nocert=()
+while [ $# -gt 0 ]; do
+    case $1 in
+        --no-cert) [ $# -ge 2 ] || { echo "ERROR: --no-cert needs a domain"; exit 1; }; nocert+=("$2"); shift 2 ;;
+        -*) echo "ERROR: unknown option $1"; exit 1 ;;
+        *) domains+=("$1"); shift ;;
+    esac
+done
+set -- "${domains[@]}"
+[ $# -ge 1 ] || { echo "usage: $0 <domain>... [--no-cert <domain>]... (every domain, the main one first)"; exit 1; }
+# no_cert <domain>: true if it was named with --no-cert
+no_cert() { local n; for n in "${nocert[@]}"; do [ "$n" = "$1" ] && return 0; done; return 1; }
+for n in "${nocert[@]}"; do
+    [[ " $* " == *" $n "* ]] || { echo "ERROR: --no-cert $n: $n is not one of the domains given"; exit 1; }
+done
 
 for d in "$@"; do
     [[ "$d" =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ ]] || { echo "ERROR: invalid domain: $d"; exit 1; }
@@ -65,13 +84,18 @@ echo "==> Certificates"
 declare -A CERT KEY
 missing=0
 for d in "$@"; do
-    if [ -f "/etc/pki/tls/certs/$d.pem" ] && [ -f "/etc/pki/tls/private/$d.key" ]; then
+    if no_cert "$d"; then
+        echo "    NO CERT  $d: served over plain HTTP for now (Cloudflare SSL/TLS: Flexible);"
+        echo "             add the certificate, then run this again without --no-cert $d"
+        continue
+    elif [ -f "/etc/pki/tls/certs/$d.pem" ] && [ -f "/etc/pki/tls/private/$d.key" ]; then
         CERT[$d]=/etc/pki/tls/certs/$d.pem; KEY[$d]=/etc/pki/tls/private/$d.key
     elif [ "$d" = "$1" ]; then
         CERT[$d]=$OLD_CERT; KEY[$d]=$OLD_KEY
     else
         echo "    MISSING  $d: create a Cloudflare origin certificate in the $d zone and save it as"
         echo "             /etc/pki/tls/certs/$d.pem and /etc/pki/tls/private/$d.key"
+        echo "             (or add --no-cert $d to make every other change now, and serve it over HTTP)"
         missing=1; continue
     fi
     sans=$(openssl x509 -noout -ext subjectAltName -in "${CERT[$d]}" 2>/dev/null | tail -1)
@@ -170,16 +194,24 @@ ARCHIVE_ROOT=$( . /etc/gitreflector/config.env; echo "${ARCHIVE_ROOT:-/srv/archi
     echo 'limit_req_zone $binary_remote_addr zone=cgit:10m rate=5r/s;'
     all_names=""
     for d in "$@"; do
-        g=git.$d; all_names+=" $d $g"
+        g=git.$d
+        if no_cert "$d"; then
+            # No certificate yet: plain HTTP, for Cloudflare's Flexible mode
+            tls="    listen 80;
+    listen [::]:80;"
+        else
+            all_names+=" $d $g"
+            tls="    listen 443 ssl;
+    listen [::]:443 ssl;
+    ssl_certificate     ${CERT[$d]};
+    ssl_certificate_key ${KEY[$d]};"
+        fi
         cat <<EOF
 
 # ---- $d: homepage ----
 server {
-    listen 443 ssl;
-    listen [::]:443 ssl;
+$tls
     server_name $d;
-    ssl_certificate     ${CERT[$d]};
-    ssl_certificate_key ${KEY[$d]};
     include $INC;
 
     location = / {
@@ -196,11 +228,8 @@ server {
 
 # ---- $g: cgit ----
 server {
-    listen 443 ssl;
-    listen [::]:443 ssl;
+$tls
     server_name $g;
-    ssl_certificate     ${CERT[$d]};
-    ssl_certificate_key ${KEY[$d]};
     include $INC;
 
     # Old /repos/ links from when cgit lived there
@@ -231,9 +260,9 @@ server {
 }
 EOF
     done
-    cat <<EOF
+    [ -z "$all_names" ] || cat <<EOF
 
-# ---- Plain HTTP: redirect every name to HTTPS ----
+# ---- Plain HTTP: redirect every name with a certificate to HTTPS ----
 server {
     listen 80;
     listen [::]:80;
@@ -261,6 +290,8 @@ cat <<EOF
 For each domain in Cloudflare:
   - DNS: proxied (orange cloud) records for <domain> and git.<domain> -> this server
   - SSL/TLS: Full (strict), with the same origin connection settings that fixed the 525
+$( [ ${#nocert[@]} -eq 0 ] || echo "  - except ${nocert[*]}, served over plain HTTP for now: set those to Flexible, then
+    add their certificates and run this again without --no-cert" )
 
 To undo:
   cp -p $CONF.bak-$stamp $CONF

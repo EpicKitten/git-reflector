@@ -133,6 +133,11 @@ homepage, and cgit moves to that domain's `git.` subdomain:
    the certificate already in the nginx config. The script checks each certificate and
    changes nothing if one is missing.
 
+   No certificate for a domain yet? Add `--no-cert <domain>`: the script makes every
+   other change, and serves that domain and its `git.` name over plain HTTP. Set that
+   zone's SSL/TLS mode to Flexible meanwhile. Once you have the certificate, run the
+   script again without `--no-cert`, and set the zone back to Full (strict).
+
 **Run it** with every domain, the main one first:
 
 ```sh
