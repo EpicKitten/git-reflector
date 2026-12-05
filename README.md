@@ -429,6 +429,7 @@ is served for any domain without its own file.
 | `TREE_ROOT` | `/srv/www/tree` | where the tree view is written |
 | `KEEP_REWRITTEN` | `1` | keep force-pushed and deleted work under `refs/archive/` |
 | `MIN_FREE_PERCENT` | `5` | stop fetching (checked before every repo) and saving release files when less than this percentage of the disk is free; `0` = off |
+| `DISK_ALERT_PERCENT` | `10` | warn (in the sync's log each run, and in `gitreflector-doctor`) when less than this percentage of the disk is free; `0` = off |
 | `MIN_FREE_MB` | `2048` | skip new repos and release files when free space is below this |
 | `GONE_RECHECK_HOURS` | `24` | how often to recheck repos gone upstream |
 | `PROGRESS_EVERY` | `5` | log a progress line every N repos |
@@ -559,7 +560,7 @@ It looks at:
 - **Programs:** git (2.32+), curl, python3, nginx, mktorrent, cgit and git-reflector's own commands
 - **User and folders:** the `gitreflector` user can write every folder, and mirrors and
   snapshots share a filesystem
-- **Disk:** free space against `MIN_FREE_PERCENT` and `MIN_FREE_MB`, half-built or set-aside repos, stray copies
+- **Disk:** free space against `DISK_ALERT_PERCENT`, `MIN_FREE_PERCENT` and `MIN_FREE_MB`, half-built or set-aside repos, stray copies
   such as `mirrors.partial`
 - **Service:** the timer is on, how the last run and the last self-update went, a run
   stuck for hours, error lines in the last day's log
