@@ -52,7 +52,9 @@ operator already has.
   are what's there. Both Debian/Ubuntu and Fedora/RHEL must keep working.
 - **Mirrors are never deleted or rewritten.** Work that upstream rewrites or deletes is
   kept (`refs/archive/`, `refs/forks/`), and repos that disappear are frozen, not
-  removed. Don't add pruning.
+  removed. Don't add pruning. The one exception is `gitreflector-admin trim`, which an
+  operator runs by hand: it folds a copy's refs into the kept mirror first, and moves its
+  folder to `.attic/` instead of deleting it.
 - **Not only GitHub.** The mirror works with any host that serves
   `https://<host>/<owner>/<repo>`. Text that users see says "git host", not "GitHub".
   The exception is something that really is about GitHub: the repo archive

@@ -12,14 +12,26 @@
   sudo gitreflector-admin banner "Text" [--warning] [--link URL]
                                                         a note across the top of the site's pages
   sudo gitreflector-admin banner --clear                take it down
+  sudo gitreflector-admin trim                          repos that are the same as, or a copy of,
+                                                        another, and which copy would be kept
+  sudo gitreflector-admin trim --apply                  fold each extra copy into the kept one,
+                                                        retire it, and redirect its addresses
+  sudo gitreflector-admin trim --redirects              write the redirects again from moved.txt
 
 Categories show in the tree view and cgit after the next hourly build (or run
 sudo -u gitreflector gitreflector-tree). The banner shows at once, on the homepage, the
 tree view, timeline, contributors and archive.
+
+trim keeps every commit: each retired copy's branches and tags are fetched into the kept
+mirror under refs/forks/<owner>/<repo>/, and its folder is moved to <MIRROR_ROOT>/.attic/
+(delete that folder yourself to free the space). /etc/gitreflector/moved.txt records
+what was retired into what; cgit pages, clone addresses and tree view links of a retired
+copy go to the kept one.
 """
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -35,7 +47,7 @@ URL = re.compile(r"(?:https?://|git@)\S+")
 
 def config():
     path = os.environ.get("GITREFLECTOR_CONFIG", "/etc/gitreflector/config.env")
-    names = ["REPO_LIST", "CATEGORIES", "TORRENT_ROOT", "MIRROR_ROOT", "STATE_DIR"]
+    names = ["REPO_LIST", "CATEGORIES", "TORRENT_ROOT", "MIRROR_ROOT", "STATE_DIR", "TREE_ROOT"]
     script = 'set -a; . "$1" >/dev/null; shift; for n; do printf "%s=%s\\0" "$n" "${!n}"; done'
     out = subprocess.run([shutil.which("bash") or "bash", "-c", script, "config", path, *names],
                          capture_output=True, check=True).stdout
@@ -47,6 +59,9 @@ def config():
         "banner": Path(c.get("TORRENT_ROOT") or "/srv/www/torrents") / "banner.json",
         "mirrors": Path(c.get("MIRROR_ROOT") or "/srv/git/mirrors"),
         "gone": Path(c.get("STATE_DIR") or "/var/lib/gitreflector") / "gone",
+        "meta": Path(c.get("TREE_ROOT") or "/srv/www/tree") / "data" / "meta.json",
+        "moved": etc / "moved.txt",
+        "nginx": Path(os.environ.get("GITREFLECTOR_NGINX_MOVED", "/etc/nginx/gitreflector-moved.inc")),
     }
 
 
@@ -331,8 +346,261 @@ def cmd_banner(cfg, args):
     print(f"banner up ({tone}): {text}")
     return 0
 
+# --- trim: one mirror for repos that are copies of each other ----------------------
 
-COMMANDS = {"categories": cmd_categories, "move": cmd_move, "unsorted": cmd_unsorted, "check": cmd_check, "banner": cmd_banner}
+# First parts of the site's own addresses: a retired repo whose owner has one of these
+# names gets no redirect at the top level, where it would take over a page of the site.
+RESERVED = {"repos", "git", "tree", "timeline", "contributors", "archive", "torrents", "snapshots",
+            "cgit-static", "keybase", "robots.txt", "canary.txt", "canary-key.asc", "keybase.txt"}
+
+
+def read_moved(path):
+    """{old owner/repo: new owner/repo} from moved.txt, followed to the end of each chain
+    (a repo retired into one that was itself retired later goes to the last one)."""
+    pairs = {}
+    if path.is_file():
+        for line in path.read_text("utf-8").splitlines():
+            f = line.split("#", 1)[0].split()
+            if len(f) == 2 and REPO.fullmatch(f[0]) and REPO.fullmatch(f[1]) and f[0] != f[1]:
+                pairs[f[0]] = f[1]
+    out = {}
+    for old in pairs:
+        new, seen = pairs[old], {old}
+        while new in pairs and new not in seen:
+            seen.add(new)
+            new = pairs[new]
+        if new != old:
+            out[old] = new
+    return out
+
+
+def nginx_redirects(moved):
+    """The nginx include that sends a retired repo's addresses to the one it was folded into:
+    cgit at /repos/ (and at / on a separate cgit domain) and clones at /git/."""
+    out = ["# Written by gitreflector-admin trim from /etc/gitreflector/moved.txt; don't edit.",
+           "# Included by gitreflector-tree.inc in every gitreflector server block.", ""]
+    for old, new in sorted(moved.items(), key=lambda kv: kv[0].lower()):
+        o, n = old.replace(".", r"\."), new
+        out.append(f"# {old} -> {new}")
+        if old.split("/")[0].lower() not in RESERVED:
+            out.append(f"location = /{old} {{ return 301 /{n}/$is_args$args; }}")
+            out.append(f"location ^~ /{old}/ {{ rewrite ^/{o}/(.*)$ /{n}/$1 permanent; }}")
+        out.append(f"location = /repos/{old} {{ return 301 /repos/{n}/$is_args$args; }}")
+        out.append(f"location ^~ /repos/{old}/ {{ rewrite ^/repos/{o}/(.*)$ /repos/{n}/$1 permanent; }}")
+        out.append(rf"location ^~ /git/{old}.git/ {{ rewrite ^/git/{o}\.git/(.*)$ /git/{n}.git/$1 permanent; }}")
+        out.append("")
+    return "\n".join(out)
+
+
+def write_redirects(cfg):
+    """Writes the nginx include from moved.txt, checks the config and reloads nginx. A config
+    that fails the check is put back as it was."""
+    moved = read_moved(cfg["moved"])
+    path = cfg["nginx"]
+    if not path.parent.is_dir():
+        print(f"note: no {path.parent}, so no redirects were written (is nginx installed here?)")
+        return True
+    old = path.read_bytes() if path.exists() else None
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(nginx_redirects(moved))
+    os.chmod(path, 0o644)
+    if not shutil.which("nginx"):
+        print(f"wrote {path}; nginx isn't on PATH, so reload it yourself")
+        return True
+    test = subprocess.run(["nginx", "-t"], capture_output=True, text=True)
+    if test.returncode:
+        if old is None:
+            path.unlink()
+        else:
+            path.write_bytes(old)
+        print(f"PROBLEM  nginx -t failed with the redirects, so they were taken back out:\n{test.stderr.strip()}")
+        return False
+    if not Path("/etc/nginx/gitreflector-tree.inc").is_file() or \
+            "gitreflector-moved" not in Path("/etc/nginx/gitreflector-tree.inc").read_text("utf-8", "replace"):
+        print("note: nginx doesn't read the redirects yet; run sudo /opt/gitreflector/update.sh (or tools/install-tree.sh)")
+    reload = subprocess.run(["systemctl", "reload", "nginx"], capture_output=True, text=True)
+    if reload.returncode:
+        subprocess.run(["nginx", "-s", "reload"], capture_output=True)
+    print(f"redirects: {plural(len(moved), 'retired repo', 'retired repos')} point to the copy kept ({path})")
+    return True
+
+
+def as_owner(folder):
+    """The command prefix that runs git as the owner of a mirror folder: the service's
+    user, so the objects it writes stay theirs. Nothing when that's already us."""
+    try:
+        import pwd
+        uid = folder.stat().st_uid
+        if os.geteuid() == 0 and uid != 0:
+            return ["runuser", "-u", pwd.getpwuid(uid).pw_name, "--"]
+    except (ImportError, KeyError, AttributeError):
+        pass
+    return []
+
+
+def git_out(folder, *args):
+    p = subprocess.run([*as_owner(folder), "git", "--git-dir", str(folder), *args], capture_output=True)
+    if p.returncode:
+        raise RuntimeError(p.stderr.decode("utf-8", "replace").strip()[-400:])
+    return p.stdout.decode("utf-8", "replace")
+
+
+def ref_part(name):
+    """A repo or owner name as one part of a ref name (git refuses a part that starts with a dot)."""
+    return "_" + name if name.startswith(".") or name.endswith(".lock") else name
+
+
+def trim_plan(cfg):
+    """[(keep, [(retire, kind)])] from the last tree build's findings: a repo whose main
+    line is the same as another's, or wholly in another, goes to the copy with the most
+    history among all those that hold it."""
+    if not cfg["meta"].is_file():
+        die(f"no {cfg['meta']}: the tree view hasn't been built yet")
+    meta = json.loads(cfg["meta"].read_text("utf-8"))
+    repos = {r["name"]: r for r in meta.get("repos", [])}
+    holds = {}   # repo -> repos that hold everything on its main line
+    for name, r in repos.items():
+        d = r.get("dup") or {}
+        if d.get("kind") in ("same", "copy"):
+            holds[name] = [o for o in d.get("of", []) if o in repos]
+    if not holds:
+        return [], {}
+    listed = {r.lower() for _, _, r, active in read_repos(cfg["repos"]) if active and r}
+    gone = {m.name.replace("@", "/", 1).lower() for m in cfg["gone"].iterdir()} if cfg["gone"].is_dir() else set()
+    facts = {}
+
+    def score(name):
+        """Higher is the better copy to keep: still fetched, most commits, most branches,
+        newest work, then the oldest mirror."""
+        if name not in facts:
+            folder = cfg["mirrors"] / f"{name}.git"
+            try:
+                commits = int(git_out(folder, "rev-list", "--count", "--branches", "--tags").strip() or 0)
+                branches = len(git_out(folder, "for-each-ref", "--format=x", "refs/heads").split())
+                born = (folder / "description").stat().st_mtime if (folder / "description").exists() else folder.stat().st_mtime
+            except (RuntimeError, OSError):
+                commits, branches, born = -1, 0, time.time()
+            alive = name.lower() in listed and name.lower() not in gone
+            facts[name] = {"commits": commits, "branches": branches, "alive": alive,
+                           "key": (alive, commits, branches, repos[name].get("latest") or 0, -born, name.lower())}
+        return facts[name]["key"]
+
+    keep_of = {}
+    for name in holds:
+        seen, stack = {name}, [name]
+        while stack:   # every repo that holds it, directly or through another
+            for o in holds.get(stack.pop(), []):
+                if o not in seen:
+                    seen.add(o)
+                    stack.append(o)
+        if not (cfg["mirrors"] / f"{name}.git").is_dir():
+            continue
+        best = max((n for n in seen if (cfg["mirrors"] / f"{n}.git").is_dir()), key=score)
+        if best != name and facts[best]["commits"] >= 0:
+            keep_of[name] = best
+    groups = {}
+    for name, keep in keep_of.items():
+        groups.setdefault(keep, []).append((name, repos[name]["dup"]["kind"]))
+    plan = sorted(((k, sorted(v, key=lambda x: x[0].lower())) for k, v in groups.items()), key=lambda g: g[0].lower())
+    return plan, facts
+
+
+def retire(cfg, old, new, stamp):
+    """Folds old into new and retires it. Returns an error message, or None."""
+    if not (REPO.fullmatch(old) and REPO.fullmatch(new)):
+        return "not a plain owner/repo name; left as it was"
+    src, dst = cfg["mirrors"] / f"{old}.git", cfg["mirrors"] / f"{new}.git"
+    owner, name = old.split("/")
+    prefix = f"refs/forks/{ref_part(owner)}/{ref_part(name)}/"
+    try:
+        git_out(dst, "-c", f"safe.directory={src}", "fetch", "--quiet", "--no-tags", str(src), f"+refs/*:{prefix}*")
+        theirs = dict(l.split(" ", 1)[::-1] for l in git_out(src, "for-each-ref", "--format=%(objectname) %(refname)").splitlines())
+        ours = dict(l.split(" ", 1)[::-1] for l in git_out(dst, "for-each-ref", "--format=%(objectname) %(refname)", prefix).splitlines())
+    except RuntimeError as e:
+        return f"could not fold it into {new}: {e}"
+    missing = [r for r, oid in theirs.items() if ours.get(prefix + r[len("refs/"):]) != oid]
+    if missing:
+        return f"{len(missing)} of its refs didn't arrive in {new} (first: {missing[0]}); left as it was"
+
+    # Off the lists: commented out in repos.txt, so it's on record and easy to put back
+    lines = cfg["repos"].read_text("utf-8").splitlines()
+    for i, line in enumerate(lines):
+        active = line.split("#", 1)[0].strip()
+        if active and owner_repo(active.split()[0] if len(active.split()) == 1 else active) == old:
+            lines[i] = f"# {line.strip()}   # trimmed {stamp[:10]}: copy kept is {new}"
+    with open(cfg["repos"], "w", encoding="utf-8", newline="\n") as f:
+        f.write("\n".join(lines) + "\n")
+    cats = Categories(cfg["categories"])
+    if cats.lines:
+        kept = [l for l in cats.lines if l.split("#", 1)[0].strip() != old]
+        if kept != cats.lines:
+            cats.lines = kept
+            cats.save()
+    (cfg["gone"] / f"{owner}@{name}").unlink(missing_ok=True)
+
+    # The folder to the attic: hidden, so cgit, the tree view and the torrent skip it
+    attic = cfg["mirrors"] / ".attic" / owner / f"{name}.git"
+    if attic.exists():
+        attic = attic.with_name(f"{name}.git.{stamp.replace(':', '')}")
+    attic.parent.mkdir(parents=True, exist_ok=True)
+    os.replace(src, attic)
+    try:
+        src.parent.rmdir()   # the owner's folder, if that was its only repo
+    except OSError:
+        pass
+    with open(cfg["moved"], "a", encoding="utf-8", newline="\n") as f:
+        f.write(f"{old} {new}   # {stamp}\n")
+    os.chmod(cfg["moved"], 0o644)
+    return None
+
+
+def cmd_trim(cfg, args):
+    if args == ["--redirects"]:
+        return 0 if write_redirects(cfg) else 1
+    if args not in ([], ["--apply"]):
+        die("usage: gitreflector-admin trim [--apply | --redirects]", 2)
+    apply = args == ["--apply"]
+    if apply and shutil.which("systemctl"):
+        state = subprocess.run(["systemctl", "is-active", "gitreflector.service"], capture_output=True, text=True).stdout.strip()
+        if state in ("active", "activating", "reloading"):
+            die("the hourly sync is running right now; try again when it's done (systemctl status gitreflector)")
+    plan, facts = trim_plan(cfg)
+    if not plan:
+        print("nothing to trim: no repo is the same as, or a copy of, another (as of the last tree build)")
+        return 0
+    words = {"same": "the same main line", "copy": "everything on its main line is in the kept copy"}
+    for keep, rest in plan:
+        f = facts[keep]
+        print(f"keep    {keep}  ({plural(f['commits'], 'commit', 'commits')}, {plural(f['branches'], 'branch', 'branches')}"
+              + ("" if f["alive"] else "; not fetched any more") + ")")
+        for old, kind in rest:
+            print(f"  retire {old}: {words[kind]}")
+    n = sum(len(rest) for _, rest in plan)
+    if not apply:
+        print(f"\n{plural(n, 'repo', 'repos')} to retire into {plural(len(plan), 'kept copy', 'kept copies')}. "
+              "Run again with --apply to do it. Their branches and tags are kept in the kept copy, "
+              "under refs/forks/<owner>/<repo>/.")
+        return 0
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    done, failed = 0, 0
+    print()
+    for keep, rest in plan:
+        for old, _ in rest:
+            err = retire(cfg, old, keep, stamp)
+            if err:
+                failed += 1
+                print(f"PROBLEM  {old}: {err}")
+            else:
+                done += 1
+                print(f"retired  {old} -> {keep}")
+    ok = write_redirects(cfg) if done else True
+    print(f"\n{done} retired, {failed} failed. Their folders are in {cfg['mirrors'] / '.attic'}: delete them to free the "
+          "space once you're happy. The tree view and cgit leave them out after the next hourly build.")
+    return 0 if ok and not failed else 1
+
+
+COMMANDS = {"categories": cmd_categories, "move": cmd_move, "unsorted": cmd_unsorted, "check": cmd_check, "banner": cmd_banner,
+            "trim": cmd_trim}
 
 
 def main(argv):

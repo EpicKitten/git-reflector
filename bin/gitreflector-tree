@@ -112,7 +112,28 @@ def config():
         "categories": Path(c.get("CATEGORIES") or etc / "categories.txt"),
         "milestones": Path(c.get("MILESTONES") or etc / "milestones.txt"),
         "news": Path(c.get("NEWS") or etc / "news.txt"),
+        "moved": etc / "moved.txt",
     }
+
+
+def read_moved(path):
+    """{old owner/repo: kept owner/repo} for repos retired by gitreflector-admin trim
+    (moved.txt), each chain followed to its end. The pages send old links on with it."""
+    pairs = {}
+    if path.is_file():
+        for line in path.read_text("utf-8", "replace").splitlines():
+            f = line.split("#", 1)[0].split()
+            if len(f) == 2 and f[0] != f[1] and all(re.fullmatch(r"[^/\s]+/[^/\s]+", x) for x in f):
+                pairs[f[0]] = f[1]
+    out = {}
+    for old, new in pairs.items():
+        seen = {old}
+        while new in pairs and new not in seen:
+            seen.add(new)
+            new = pairs[new]
+        if new != old:
+            out[old] = new
+    return out
 
 
 class Git:
@@ -906,6 +927,7 @@ def build(cfg, force=False):
             shards.setdefault(c["h"][:2], {})[c["h"]] = [c["at"], c["cn"], c["ct"], c["b"], *n]
     for k, v in shards.items():
         write_json(new / "data" / "d" / f"{k}.json", v)
+    write_json(new / "data" / "moved.json", read_moved(cfg["moved"]))
     write_pages(cfg, new)
     # meta.json last: the pages read it first, and it names the build the other files belong to.
     write_json(new / "data" / "meta.json", {"fp": fp, "checked": int(time.time()), "repos": repos, "sections": sections,

@@ -124,6 +124,25 @@ function siteBanner() {
   }).catch(function () {});
 }
 siteBanner();
+
+// A link to a repo that gitreflector-admin trim retired (folded into another copy of it)
+// opens the copy that was kept instead: the build lists them in data/moved.json.
+async function followMoved() {
+  const params = new URLSearchParams(location.search);
+  const repos = (params.get("repos") || "").split(",").filter(Boolean);
+  if (!STATIC || !repos.length) return;
+  try {
+    const res = await fetch(`${BASE}data/moved.json`, { cache: "no-cache" });
+    if (!res.ok) return;
+    const moved = await res.json();
+    if (!repos.some((r) => Object.hasOwn(moved, r))) return;
+    params.set("repos", [...new Set(repos.map((r) => (Object.hasOwn(moved, r) ? moved[r] : r)))].join(","));
+    const project = params.get("project") || "";
+    if (Object.hasOwn(moved, project)) params.set("project", moved[project]);
+    location.replace(`${location.pathname}?${params}${location.hash}`);
+  } catch { /* no list: the link opens as it is */ }
+}
+followMoved();
 function showUpdated(sec) {
   const box = document.getElementById("updated");
   if (!box) return;

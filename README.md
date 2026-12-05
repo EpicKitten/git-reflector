@@ -37,7 +37,7 @@ bin/gitreflector-tree     hourly: the tree view's pages and data, from the mirro
 bin/gitreflector-github   hourly: the repo archive: release files, issues, forks from the GitHub API (time-limited)
 bin/gitreflector-doctor   checks the install and says what is wrong, with a fix for each problem
 bin/gitreflector-add      adds repos to the list (one, several, or from a file), and can fetch them now
-bin/gitreflector-admin    site admin: categories, a check of the repo list, the site banner
+bin/gitreflector-admin    site admin: categories, a check of the repo list, the site banner, trimming copies
 archive/               the repo archive's page, installed to ARCHIVE_ROOT
 tree/                  tree view pages and scripts, installed to /usr/local/share/gitreflector/tree
 categories.txt         example tree view categories, installed to /etc/gitreflector/
@@ -463,6 +463,8 @@ sudo gitreflector-admin check                            # problems in the lists
 sudo gitreflector-admin check --online                   # ... and ask each host for each repo
 sudo gitreflector-admin banner "Maintenance tonight at 22:00 UTC" --warning --link https://example.com/status
 sudo gitreflector-admin banner --clear
+sudo gitreflector-admin trim                             # repos that are copies of another
+sudo gitreflector-admin trim --apply                     # ... fold them into one and retire the rest
 ```
 
 - **Categories:** edits `categories.txt` in place, keeping its comments. The tree view and
@@ -475,6 +477,24 @@ sudo gitreflector-admin banner --clear
 - **Banner:** a note across the top of the homepage, tree view, timeline, contributors
   and archive, shown at once (`/torrents/banner.json`). `--warning` shows it in red. A
   visitor can hide it; a new banner shows again. It isn't shown in cgit.
+- **Trim:** finds repos the tree view marks as the same as another, or a copy of one
+  (everything on their main line is in a bigger one), and keeps one copy of each: the
+  one still fetched with the most commits, then the most branches. Without `--apply` it
+  only shows what it would do. With it, for each other copy it:
+  1. fetches all its branches and tags into the kept mirror, under
+     `refs/forks/<owner>/<repo>/`, and checks that every one arrived (it stops for that
+     repo if not), so no commit is lost;
+  2. comments its line out in `repos.txt` (with a note) and takes it out of `categories.txt`;
+  3. moves its folder to `<MIRROR_ROOT>/.attic/`, which cgit, the tree view and the torrent
+     skip. Delete that folder yourself to free the space;
+  4. records it in `/etc/gitreflector/moved.txt`, from which it writes
+     `/etc/nginx/gitreflector-moved.inc`, runs `nginx -t` and reloads nginx. The retired
+     repo's cgit pages and clone address then redirect to the kept copy, and tree view
+     links to it open the kept copy.
+
+  Forks with work of their own are left alone. It won't run while the hourly sync does.
+  To undo one, move its folder back from the attic, uncomment its line, delete its line
+  in `moved.txt` and run `sudo gitreflector-admin trim --redirects`.
 
 ### Doctor
 

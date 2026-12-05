@@ -5,6 +5,10 @@
 
 location = /tree { return 301 /tree/; }
 
+# Repos retired by gitreflector-admin trim: their cgit and clone addresses go to the copy
+# kept. Written by that command; the * lets nginx start when there is none yet.
+include /etc/nginx/gitreflector-moved*.inc;
+
 # Pages: /tree/ (list), /tree/graph/ (full tree)
 location /tree/ {
     alias @TREE_ROOT@/;
