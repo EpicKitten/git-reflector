@@ -16,6 +16,10 @@ A minimal, read-only mirror of public repositories from git hosts:
 
 No database. Only nginx runs all the time; everything else is an hourly systemd job.
 
+> **100% vibecoded.** Every line of git-reflector, its code, pages and docs, was written
+> by an AI (Claude) from plain-language requests. Read it before you trust it with
+> anything that matters.
+
 The project is called git-reflector. Its commands, service, system user and paths keep
 the short form `gitreflector` (`gitreflector-sync`, `gitreflector.service`,
 `/etc/gitreflector/`), so existing installs carry on unchanged.
@@ -33,6 +37,7 @@ bin/gitreflector-tree     hourly: the tree view's pages and data, from the mirro
 bin/gitreflector-github   hourly: the repo archive: release files, issues, forks from the GitHub API (time-limited)
 bin/gitreflector-doctor   checks the install and says what is wrong, with a fix for each problem
 bin/gitreflector-add      adds repos to the list (one, several, or from a file), and can fetch them now
+bin/gitreflector-admin    site admin: categories, a check of the repo list, the site banner
 archive/               the repo archive's page, installed to ARCHIVE_ROOT
 tree/                  tree view pages and scripts, installed to /usr/local/share/gitreflector/tree
 categories.txt         example tree view categories, installed to /etc/gitreflector/
@@ -442,7 +447,34 @@ ls /var/lib/gitreflector/gone                      # repos gone upstream
 sudo du -sh /srv/git/mirrors /srv/snapshots     # real disk use (one du counts hard links once)
 sudo gitreflector-doctor                           # health check: what is wrong, and how to fix it
 sudo gitreflector-add --all                        # sync every repo now, in the background
+sudo gitreflector-admin check                      # problems in repos.txt and categories.txt
 ```
+
+### Admin
+
+`gitreflector-admin` does the jobs that would otherwise mean editing files by hand:
+
+```sh
+sudo gitreflector-admin categories                       # each category and how many repos it has
+sudo gitreflector-admin categories add tools "Asset & file tools" 🧰   # a new category
+sudo gitreflector-admin move tools owner/repo owner/other   # put repos in a category
+sudo gitreflector-admin unsorted                         # repos in no category (they show under Other)
+sudo gitreflector-admin check                            # problems in the lists
+sudo gitreflector-admin check --online                   # ... and ask each host for each repo
+sudo gitreflector-admin banner "Maintenance tonight at 22:00 UTC" --warning --link https://example.com/status
+sudo gitreflector-admin banner --clear
+```
+
+- **Categories:** edits `categories.txt` in place, keeping its comments. The tree view and
+  cgit show the change after the next hourly build.
+- **Check** finds what would make the sync or the build go wrong: addresses it can't
+  read, a repo listed twice or from two hosts (they would share one mirror folder),
+  category lines it ignores, repos in two categories, and repos in a category but not in
+  the list. It also notes repos gone upstream and mirrors no longer in the list. It exits
+  1 when it finds a problem, so it can run from a monitoring job.
+- **Banner:** a note across the top of the homepage, tree view, timeline, contributors
+  and archive, shown at once (`/torrents/banner.json`). `--warning` shows it in red. A
+  visitor can hide it; a new banner shows again. It isn't shown in cgit.
 
 ### Doctor
 

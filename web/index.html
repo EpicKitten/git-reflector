@@ -24,6 +24,12 @@
     margin: 0; background: var(--bg); color: var(--fg);
     font: 16px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif;
   }
+  /* The site's banner (gitreflector-admin banner) */
+  .site-banner { display: flex; align-items: center; gap: 12px; padding: 8px clamp(14px, 4vw, 56px); background: var(--accent); color: var(--accent-fg); }
+  .site-banner.warning { background: var(--warn); color: var(--bg); }
+  .site-banner span { flex: 1; }
+  .site-banner a { color: inherit; font-weight: 600; }
+  .site-banner button { background: none; border: 0; color: inherit; font: inherit; font-size: 1.3em; line-height: 1; cursor: pointer; padding: 0 4px; }
   /* Full width on every screen; the cards and stats add columns as it widens */
   main { padding: clamp(24px, 4vw, 48px) clamp(14px, 4vw, 56px) 32px; }
   .lede, .how p { max-width: 80ch; }
@@ -390,6 +396,41 @@
     document.getElementById("canary-verify").hidden = false;
   }).catch(function () {});
   }
+  // The site's banner (gitreflector-admin banner): a note across the top of every page.
+  // Its × hides it in this browser until a new one is put up.
+  function siteBanner() {
+    fetch("/torrents/banner.json", { cache: "no-store" }).then(function (r) { return r.ok ? r.json() : null; }).then(function (b) {
+      if (!b || !b.text) return;
+      var key = "gitreflector.banner-hidden";
+      try { if (localStorage.getItem(key) === String(b.set)) return; } catch (e) {}
+      var box = document.createElement("div");
+      box.className = "site-banner" + (b.tone === "warning" ? " warning" : "");
+      box.setAttribute("role", "note");
+      var t = document.createElement("span");
+      t.textContent = b.text;
+      box.appendChild(t);
+      var link = b.link || "";
+      if (link.indexOf("https://") === 0 || link.indexOf("http://") === 0 || link.charAt(0) === "/") {
+        var a = document.createElement("a");
+        a.href = link;
+        a.textContent = "More";
+        box.appendChild(a);
+      }
+      var x = document.createElement("button");
+      x.type = "button";
+      x.textContent = "×";
+      x.title = "Hide this note";
+      x.setAttribute("aria-label", "Hide this note");
+      x.addEventListener("click", function () {
+        box.remove();
+        try { localStorage.setItem(key, String(b.set)); } catch (e) {}
+      });
+      box.appendChild(x);
+      document.body.insertBefore(box, document.body.firstChild);
+    }).catch(function () {});
+  }
+  siteBanner();
+
   load();
 
   // The toggle: UTC or local time, for this page and every other page of the site

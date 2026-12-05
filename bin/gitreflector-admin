@@ -1,0 +1,354 @@
+#!/usr/bin/env python3
+"""Site admin: categories, a check of the repo list, and a banner on the site.
+
+  sudo gitreflector-admin categories                    each category and how many repos it has
+  sudo gitreflector-admin categories add KEY "Label" [ICON]
+                                                        a new category (before Other)
+  sudo gitreflector-admin move KEY owner/repo ...       put repos in category KEY
+  sudo gitreflector-admin unsorted                      repos that no category lists
+  sudo gitreflector-admin check [--online]              problems in repos.txt and categories.txt;
+                                                        --online also asks each host for its repo
+  sudo gitreflector-admin banner                        show the banner
+  sudo gitreflector-admin banner "Text" [--warning] [--link URL]
+                                                        a note across the top of the site's pages
+  sudo gitreflector-admin banner --clear                take it down
+
+Categories show in the tree view and cgit after the next hourly build (or run
+sudo -u gitreflector gitreflector-tree). The banner shows at once, on the homepage, the
+tree view, timeline, contributors and archive.
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+SECTION = re.compile(r"\[([a-z][a-z0-9-]{0,30})\]\s*([^|]{1,40}?)\s*(?:\|\s*(\S{1,8}))?")
+KEY = re.compile(r"[a-z][a-z0-9-]{0,30}")
+REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}")
+URL = re.compile(r"(?:https?://|git@)\S+")
+
+
+def config():
+    path = os.environ.get("GITREFLECTOR_CONFIG", "/etc/gitreflector/config.env")
+    names = ["REPO_LIST", "CATEGORIES", "TORRENT_ROOT", "MIRROR_ROOT", "STATE_DIR"]
+    script = 'set -a; . "$1" >/dev/null; shift; for n; do printf "%s=%s\\0" "$n" "${!n}"; done'
+    out = subprocess.run([shutil.which("bash") or "bash", "-c", script, "config", path, *names],
+                         capture_output=True, check=True).stdout
+    c = dict(kv.split("=", 1) for kv in out.decode("utf-8", "replace").split("\0") if "=" in kv)
+    etc = Path(path).parent
+    return {
+        "repos": Path(c.get("REPO_LIST") or etc / "repos.txt"),
+        "categories": Path(c.get("CATEGORIES") or etc / "categories.txt"),
+        "banner": Path(c.get("TORRENT_ROOT") or "/srv/www/torrents") / "banner.json",
+        "mirrors": Path(c.get("MIRROR_ROOT") or "/srv/git/mirrors"),
+        "gone": Path(c.get("STATE_DIR") or "/var/lib/gitreflector") / "gone",
+    }
+
+
+def plural(n, one, many):
+    return f"{n} {one if n == 1 else many}"
+
+
+def die(msg, code=1):
+    print(msg, file=sys.stderr)
+    sys.exit(code)
+
+
+def owner_repo(url):
+    """owner/repo as the sync makes it: the last two parts of the address, or None."""
+    u = re.sub(r"^git@([^:/]+):", r"https://\1/", url).rstrip("/")
+    u = u[:-4] if u.endswith(".git") else u
+    parts = u.split("/")
+    if len(parts) < 5 or not parts[-1] or not parts[-2]:
+        return None
+    return f"{parts[-2]}/{parts[-1]}"
+
+
+def read_repos(path):
+    """[(line number, url, owner/repo or None, active)] for every address in repos.txt,
+    including commented-out ones."""
+    out = []
+    if not path.is_file():
+        return out
+    for n, line in enumerate(path.read_text("utf-8").splitlines(), 1):
+        active = line.split("#", 1)[0].strip()
+        if active:
+            url = active.split()[0] if len(active.split()) == 1 else active
+            out.append((n, url, owner_repo(url), True))
+        for raw in URL.findall(line.split("#", 1)[1] if "#" in line else ""):
+            out.append((n, raw, owner_repo(raw), False))
+    return out
+
+
+class Categories:
+    """categories.txt, kept line by line so comments and blank lines survive edits."""
+
+    def __init__(self, path):
+        self.path = path
+        self.lines = path.read_text("utf-8").splitlines() if path.is_file() else []
+
+    def sections(self):
+        """[(line index, key, label, icon)] in file order."""
+        out = []
+        for i, line in enumerate(self.lines):
+            m = SECTION.fullmatch(line.split("#", 1)[0].strip())
+            if m:
+                out.append((i, m[1], m[2] or m[1], m[3] or ""))
+        return out
+
+    def members(self):
+        """{key: [(line index, owner/repo)]}, in file order."""
+        out, key = {}, None
+        for i, line in enumerate(self.lines):
+            text = line.split("#", 1)[0].strip()
+            m = SECTION.fullmatch(text)
+            if m:
+                key = m[1]
+                out.setdefault(key, [])
+            elif key and REPO.fullmatch(text):
+                out[key].append((i, text))
+        return out
+
+    def end_of(self, key):
+        """Where a new line for category key goes: after its last line that isn't blank."""
+        heads = self.sections()
+        start = next(i for i, k, *_ in heads if k == key)
+        end = next((i for i, *_ in heads if i > start), len(self.lines))
+        while end > start + 1 and not self.lines[end - 1].strip():
+            end -= 1
+        return end
+
+    def save(self):
+        with open(self.path, "w", encoding="utf-8", newline="\n") as f:   # same file: owner and mode stay
+            f.write("\n".join(self.lines) + "\n")
+
+
+def cmd_categories(cfg, args):
+    cats = Categories(cfg["categories"])
+    if args and args[0] == "add":
+        if len(args) not in (3, 4):
+            die('usage: gitreflector-admin categories add KEY "Label" [ICON]', 2)
+        key, label, icon = args[1], args[2].strip(), (args[3] if len(args) == 4 else "")
+        if not KEY.fullmatch(key):
+            die("the key is lower-case letters, digits and dashes, starting with a letter (up to 31)")
+        if not label or "|" in label or "#" in label or len(label) > 40:
+            die("the label is up to 40 characters, without | or #")
+        if icon and (len(icon) > 8 or " " in icon):
+            die("the icon is one emoji (up to 8 characters, no spaces)")
+        if any(k == key for _, k, *_ in cats.sections()):
+            die(f"there is already a category [{key}]")
+        head = f"[{key}] {label}" + (f" | {icon}" if icon else "")
+        other = next((i for i, k, *_ in cats.sections() if k == "other"), None)
+        if other is None:
+            cats.lines += ([""] if cats.lines and cats.lines[-1].strip() else []) + [head]
+        else:
+            cats.lines[other:other] = [head, ""]
+        cats.save()
+        print(f"added [{key}] {label}. Put repos in it with: sudo gitreflector-admin move {key} owner/repo")
+        return 0
+    if args:
+        die("usage: gitreflector-admin categories [add KEY \"Label\" [ICON]]", 2)
+    if not cats.lines:
+        print(f"no categories yet ({cfg['categories']}). Make one with: sudo gitreflector-admin categories add KEY \"Label\"")
+    members, seen = cats.members(), set()
+    for _, key, label, icon in cats.sections():
+        repos = [r for _, r in members.get(key, []) if r.lower() not in seen]
+        seen.update(r.lower() for r in repos)
+        print(f"{key:<16} {len(repos):>5}  {(icon + ' ') if icon else ''}{label}")
+    unsorted = sorted({r for _, _, r, active in read_repos(cfg["repos"]) if active and r and r.lower() not in seen}, key=str.lower)
+    if unsorted:
+        print(f"{'(none)':<16} {len(unsorted):>5}  in no category: they go under Other (see: gitreflector-admin unsorted)")
+    return 0
+
+
+def cmd_move(cfg, args):
+    if len(args) < 2:
+        die("usage: gitreflector-admin move KEY owner/repo ...", 2)
+    key, repos = args[0], args[1:]
+    cats = Categories(cfg["categories"])
+    if not any(k == key for _, k, *_ in cats.sections()):
+        keys = ", ".join(k for _, k, *_ in cats.sections()) or "none"
+        die(f"no category [{key}]; there are: {keys}. Make it with: sudo gitreflector-admin categories add {key} \"Label\"")
+    known = {r.lower(): r for _, _, r, _ in read_repos(cfg["repos"]) if r}
+    names = []
+    for r in repos:
+        r = owner_repo(r) or r if "://" in r or r.startswith("git@") else r.strip("/")
+        if not REPO.fullmatch(r):
+            die(f"{r}: give owner/repo (or the repo's address)")
+        if r.lower() not in known:
+            print(f"note: {r} is not in {cfg['repos']} (add it with gitreflector-add)")
+        names.append(known.get(r.lower(), r))
+    lower = {n.lower() for n in names}
+    # Out of every category it was in, then at the end of the new one
+    cats.lines = [l for l in cats.lines if l.split("#", 1)[0].strip().lower() not in lower]
+    at = cats.end_of(key)
+    cats.lines[at:at] = names
+    cats.save()
+    print(f"{len(names)} moved to [{key}]. The tree view and cgit show it after the next hourly build.")
+    return 0
+
+
+def cmd_unsorted(cfg, args):
+    listed = {r.lower() for rs in Categories(cfg["categories"]).members().values() for _, r in rs}
+    left = sorted({r for _, _, r, active in read_repos(cfg["repos"]) if active and r and r.lower() not in listed}, key=str.lower)
+    for r in left:
+        print(r)
+    print(f"{len(left)} in no category. Sort them with: sudo gitreflector-admin move KEY owner/repo ...", file=sys.stderr)
+    return 0
+
+
+def cmd_check(cfg, args):
+    online = "--online" in args
+    problems, notes = [], []
+    entries = read_repos(cfg["repos"])
+    if not cfg["repos"].is_file():
+        die(f"no {cfg['repos']}")
+    active = [(n, u, r) for n, u, r, a in entries if a]
+    by_key = {}
+    for n, u, r in active:
+        if not r:
+            problems.append(f"repos.txt line {n}: {u} is not <host>/<owner>/<repo>; the sync skips it")
+            continue
+        if not re.match(r"https?://", u):
+            problems.append(f"repos.txt line {n}: {u} is not an http(s) address; the sync can't sign in to fetch it")
+        by_key.setdefault(r.lower(), []).append((n, u))
+    for key, hits in by_key.items():
+        if len(hits) > 1:
+            urls = {u.rstrip("/").removesuffix(".git").lower() for _, u in hits}
+            lines = ", ".join(str(n) for n, _ in hits)
+            if len(urls) == 1:
+                problems.append(f"repos.txt lines {lines}: {hits[0][1]} is listed {len(hits)} times")
+            else:
+                problems.append(f"repos.txt lines {lines}: {key} from {len(urls)} different addresses; "
+                                "they share one mirror folder, so they overwrite each other")
+    for n, u, r, a in entries:
+        if not a and r and r.lower() in by_key:
+            notes.append(f"repos.txt line {n}: {r} is both commented out and listed")
+
+    cats = Categories(cfg["categories"])
+    in_list = {r.lower() for _, _, r, _ in entries if r}
+    keys = [k for _, k, *_ in cats.sections()]
+    for k in {k for k in keys if keys.count(k) > 1}:
+        problems.append(f"categories.txt: [{k}] is there {keys.count(k)} times; only the first counts")
+    first = {}
+    for key, rs in cats.members().items():
+        for i, r in rs:
+            if r.lower() in first:
+                notes.append(f"categories.txt line {i + 1}: {r} is also in [{first[r.lower()]}], which wins")
+                continue
+            first[r.lower()] = key
+            if r.lower() not in in_list:
+                notes.append(f"categories.txt line {i + 1}: {r} is in [{key}] but not in repos.txt")
+    for i, line in enumerate(cats.lines):
+        text = line.split("#", 1)[0].strip()
+        if text and not SECTION.fullmatch(text) and not REPO.fullmatch(text):
+            problems.append(f"categories.txt line {i + 1}: {text!r} is neither a [key] Label line nor owner/repo; it is ignored")
+    unsorted = [r for r in by_key if r not in first]
+    if unsorted:
+        notes.append(f"{plural(len(unsorted), 'repo', 'repos')} in no category (they go under Other): gitreflector-admin unsorted")
+
+    gone = cfg["gone"]
+    if gone.is_dir():
+        down = sorted(m.name.replace("@", "/", 1) for m in gone.iterdir() if m.name.replace("@", "/", 1).lower() in by_key)
+        if down:
+            notes.append(f"{plural(len(down), 'listed repo is', 'listed repos are')} gone upstream (re-checked once a day): " + ", ".join(down[:10])
+                         + (" ..." if len(down) > 10 else ""))
+    if cfg["mirrors"].is_dir():
+        kept = [f"{p.parent.name}/{p.name[:-4]}" for p in cfg["mirrors"].glob("*/*.git")
+                if not p.name.startswith(".") and not p.name.endswith(".wiki.git")]
+        frozen = [k for k in kept if k.lower() not in by_key]
+        if frozen:
+            notes.append(f"{plural(len(frozen), 'mirror is', 'mirrors are')} no longer in the list: kept as they are, not fetched")
+
+    if online:
+        urls = [(n, u) for n, u, r in active if r]
+        print(f"asking the hosts about {len(urls)} repos ...", file=sys.stderr)
+        env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+
+        def ask(item):
+            try:
+                ok = subprocess.run(["git", "ls-remote", "--heads", item[1]], capture_output=True,
+                                    timeout=60, env=env).returncode == 0
+            except subprocess.TimeoutExpired:
+                ok = False
+            return item, ok
+        with ThreadPoolExecutor(8) as pool:
+            for (n, u), ok in pool.map(ask, urls):
+                if not ok:
+                    problems.append(f"repos.txt line {n}: {u} does not answer (deleted, private, renamed or a typo?)")
+
+    for p in problems:
+        print(f"PROBLEM  {p}")
+    for p in notes:
+        print(f"note     {p}")
+    print(f"\n{plural(len(by_key), 'repo', 'repos')} listed, {plural(len(problems), 'problem', 'problems')}, {plural(len(notes), 'note', 'notes')}"
+          + ("" if online else " (add --online to also ask each host)"))
+    return 1 if problems else 0
+
+
+def cmd_banner(cfg, args):
+    path = cfg["banner"]
+    if not args:
+        if not path.is_file():
+            print("no banner")
+            return 0
+        b = json.loads(path.read_text("utf-8"))
+        print(f"{b.get('tone', 'info')}: {b.get('text', '')}" + (f"\nlink: {b['link']}" if b.get("link") else ""))
+        print(f"set {time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime(b.get('set', 0)))}")
+        return 0
+    if args == ["--clear"]:
+        path.unlink(missing_ok=True)
+        print("banner taken down")
+        return 0
+    text, tone, link, rest = None, "info", "", iter(args)
+    for a in rest:
+        if a == "--warning":
+            tone = "warning"
+        elif a == "--link":
+            link = next(rest, "")
+            if not re.fullmatch(r"https?://\S+|/\S*", link):
+                die("--link needs an address starting with https://, http:// or /")
+        elif a.startswith("--"):
+            die(f"unknown option {a} (see --help)", 2)
+        elif text is None:
+            text = a.strip()
+        else:
+            die('put the text in quotes: gitreflector-admin banner "Your note"', 2)
+    if not text or len(text) > 300:
+        die("the banner text is 1 to 300 characters")
+    if not path.parent.is_dir():
+        die(f"no folder {path.parent} (TORRENT_ROOT): the sync makes it on its first run")
+    tmp = path.with_name(".banner.json.tmp")
+    tmp.write_text(json.dumps({"text": text, "tone": tone, "link": link, "set": int(time.time())}, ensure_ascii=False) + "\n",
+                   "utf-8", newline="\n")
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, path)
+    print(f"banner up ({tone}): {text}")
+    return 0
+
+
+COMMANDS = {"categories": cmd_categories, "move": cmd_move, "unsorted": cmd_unsorted, "check": cmd_check, "banner": cmd_banner}
+
+
+def main(argv):
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(errors="replace")   # an emoji on a console that can't show it
+    if not argv or argv[0] in ("-h", "--help", "help"):
+        print(__doc__.strip())
+        return 0 if argv else 2
+    cmd = COMMANDS.get(argv[0])
+    if not cmd:
+        die(f"unknown command {argv[0]}; there are: {', '.join(COMMANDS)} (see --help)", 2)
+    try:
+        return cmd(config(), argv[1:])
+    except PermissionError as e:
+        die(f"cannot write {e.filename}: run it with sudo")
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

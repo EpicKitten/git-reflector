@@ -30,6 +30,12 @@ button:hover { background: var(--hover); }
 .button.primary:hover { background: var(--accent); }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
 .accent { border-color: var(--accent); color: var(--accent); }
+/* The site's banner (gitreflector-admin banner), above the header */
+.site-banner { flex: none; display: flex; align-items: center; gap: 12px; padding: 7px 16px; background: var(--accent); color: var(--accent-fg); font-size: 13px; }
+.site-banner.warning { background: var(--warn); color: var(--bg); }
+.site-banner span { flex: 1; }
+.site-banner a { color: inherit; font-weight: 600; }
+.site-banner button { background: none; border: 0; color: inherit; font: inherit; font-size: 18px; line-height: 1; cursor: pointer; padding: 0 4px; }
 header { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; padding: 10px 16px;
   background: var(--panel); border-bottom: 1px solid var(--line); }
 h1 { font-size: 16px; margin: 0 6px 0 0; letter-spacing: -0.01em; }

@@ -10,7 +10,8 @@ database, no build step and no package manager. The only daemon is nginx; the re
 one hourly systemd oneshot (`gitreflector.service`) that runs, in order:
 `gitreflector-sync` → `gitreflector-github` → `gitreflector-tree` → `gitreflector-torrent`.
 
-- `bin/`: the hourly jobs. Bash (`gitreflector-sync`, `gitreflector-torrent`) and
+- `bin/`: the hourly jobs, and the admin commands (`gitreflector-add`, `gitreflector-admin`,
+  `gitreflector-doctor`). Bash (`gitreflector-sync`, `gitreflector-torrent`) and
   Python 3 with the standard library only (`gitreflector-tree`, `gitreflector-github`).
 - `web/`: the homepage. `tree/`: tree view, timeline and contributors pages.
   `archive/`: the repo archive page. All plain HTML, CSS and JavaScript, no frameworks.
@@ -72,7 +73,7 @@ There is no test suite. Before committing:
 
 ```sh
 for f in bin/gitreflector-sync bin/gitreflector-torrent bin/gitreflector-doctor update.sh setup-*.sh tools/*.sh; do bash -n "$f"; done
-python3 -B -m py_compile bin/gitreflector-tree bin/gitreflector-github bin/gitreflector-add tools/nginx-well-known.py
+python3 -B -m py_compile bin/gitreflector-tree bin/gitreflector-github bin/gitreflector-add bin/gitreflector-admin tools/nginx-well-known.py
 node --check tree/*.js archive/archive.js
 ```
 

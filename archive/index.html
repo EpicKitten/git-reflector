@@ -55,6 +55,12 @@
   .thread { border-top: 1px solid var(--line); padding: 8px 0 0; margin: 8px 0 0; }
   .who { font-size: 0.85rem; color: var(--muted); }
   .more { margin: 6px 0 0; }
+  /* The site's banner (gitreflector-admin banner) */
+  .site-banner { display: flex; align-items: center; gap: 12px; padding: 8px 16px; background: var(--accent); color: var(--accent-fg); }
+  .site-banner.warning { background: var(--warn); color: var(--bg); }
+  .site-banner span { flex: 1; }
+  .site-banner a { color: inherit; font-weight: 600; }
+  .site-banner button { background: none; border: 0; color: inherit; font: inherit; font-size: 1.3em; line-height: 1; cursor: pointer; padding: 0 4px; }
   /* A spinner before anything that is still loading */
   .busy::before { content: ""; display: inline-block; width: .9em; height: .9em; margin-right: 6px; vertical-align: -.12em;
     border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; }

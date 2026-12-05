@@ -90,6 +90,40 @@ for (const id of ["status", "log-count"]) {
   new MutationObserver(spin).observe(box, { childList: true, characterData: true, subtree: true });
   spin();
 }
+// The site's banner (gitreflector-admin banner): a note across the top of every page.
+// Its × hides it in this browser until a new one is put up.
+function siteBanner() {
+  fetch("/torrents/banner.json", { cache: "no-store" }).then(function (r) { return r.ok ? r.json() : null; }).then(function (b) {
+    if (!b || !b.text) return;
+    var key = "gitreflector.banner-hidden";
+    try { if (localStorage.getItem(key) === String(b.set)) return; } catch (e) {}
+    var box = document.createElement("div");
+    box.className = "site-banner" + (b.tone === "warning" ? " warning" : "");
+    box.setAttribute("role", "note");
+    var t = document.createElement("span");
+    t.textContent = b.text;
+    box.appendChild(t);
+    var link = b.link || "";
+    if (link.indexOf("https://") === 0 || link.indexOf("http://") === 0 || link.charAt(0) === "/") {
+      var a = document.createElement("a");
+      a.href = link;
+      a.textContent = "More";
+      box.appendChild(a);
+    }
+    var x = document.createElement("button");
+    x.type = "button";
+    x.textContent = "×";
+    x.title = "Hide this note";
+    x.setAttribute("aria-label", "Hide this note");
+    x.addEventListener("click", function () {
+      box.remove();
+      try { localStorage.setItem(key, String(b.set)); } catch (e) {}
+    });
+    box.appendChild(x);
+    document.body.insertBefore(box, document.body.firstChild);
+  }).catch(function () {});
+}
+siteBanner();
 function showUpdated(sec) {
   const box = document.getElementById("updated");
   if (!box) return;
