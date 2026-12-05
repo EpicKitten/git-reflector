@@ -196,6 +196,11 @@ if [ -f "$CGITRC" ]; then
     if ! grep -q '^max-repodesc-length=' "$CGITRC"; then
         sed -i '1i max-repodesc-length=200' "$CGITRC"; changed=1
     fi
+    # The old default subtitle named GitHub only; a subtitle set by hand stays
+    if grep -qx 'root-desc=Read-only mirrors of public GitHub repositories' "$CGITRC"; then
+        sed -i 's/^root-desc=Read-only mirrors of public GitHub repositories$/root-desc=Read-only mirrors of public repositories from git hosts/' "$CGITRC"
+        changed=1; echo "    subtitle: mirrors from git hosts, not GitHub only (after the next sync)"
+    fi
     count_inc="include=${TORRENT_ROOT:-/srv/www/torrents}/.cgit-count.conf"
     if ! grep -qxF "$count_inc" "$CGITRC"; then
         if grep -q '^root-desc=' "$CGITRC"; then sed -i "/^root-desc=/a $count_inc" "$CGITRC"
