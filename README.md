@@ -602,7 +602,8 @@ To reinstall when there are no new commits, run `sudo ./update.sh` from the chec
 
   It takes links copied from the browser (`.../tree/main`), addresses without `https://`
   and SSH addresses, and skips repos already in the list, including ones commented out
-  because they went away upstream. `--check` asks the host first and skips addresses it
+  because they went away upstream, and repos that `gitreflector-admin trim` retired into
+  another copy (it says which, and how to mirror one on its own again). `--check` asks the host first and skips addresses it
   doesn't know, `-n` shows what would happen, and `--all` starts a sync of every repo.
   `--now` fetches only the repos given; the tree view and the homepage's numbers catch up
   at the next hourly run.
