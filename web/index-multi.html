@@ -113,7 +113,7 @@
 
   <div class="stats" id="stats" hidden>
     <div><b id="st-repos">&ndash;</b><span>repositories</span></div>
-    <div><b id="st-size">&ndash;</b><span>mirrored</span></div>
+    <div><b id="st-size">&ndash;</b><span id="st-size-label">mirrored</span></div>
     <div><b id="st-sync">&ndash;</b><span>last sync</span></div>
     <div id="st-next-box" hidden><b id="st-next">&ndash;</b><span>next sync</span></div>
     <div id="st-gone-box" title="Deleted, made private or taken down on its git host"><b id="st-gone">&ndash;</b><span>inaccessible on its git host</span></div>
@@ -290,13 +290,25 @@
     document.getElementById("repo-stat").innerHTML = "<b>" + n.toLocaleString() + "</b> repositories";
   }
 
+  // "Mirrored": the code (the hourly sync's stats) plus the release files the repo archive
+  // saved, shown as soon as the code's size is in and again when the releases' arrives
+  var sizes = { code: null, releases: 0 };
+  function showSize() {
+    if (sizes.code == null) return;
+    set("st-size", size(sizes.code + sizes.releases));
+    set("st-size-label", sizes.releases ? "mirrored, code + releases" : "mirrored");
+    document.getElementById("st-size").parentNode.title = "Code " + size(sizes.code) +
+      (sizes.releases ? ", release files " + size(sizes.releases) : "");
+  }
+
   // Everything below that shows a time; run again when the time setting changes
   function load() {
   // Live stats written by the hourly sync; falls back to the snapshot manifest
   text("/torrents/stats.json").then(function (t) {
     var st = JSON.parse(t);
     set("st-repos", st.repos.toLocaleString());
-    set("st-size", size(st.size_bytes));
+    sizes.code = st.size_bytes;
+    showSize();
     var when = new Date(st.last_sync);
     set("st-sync", ago(when));
     document.getElementById("st-sync").parentNode.title = "Finished " + stamp(when);
@@ -375,6 +387,8 @@
     var idx = JSON.parse(t), repos = idx.repos, files = 0, bytes = 0, talk = 0;
     if (!repos.length) return;
     repos.forEach(function (r) { files += r.files || 0; bytes += r.bytes || 0; talk += (r.issues || 0) + (r.pulls || 0); });
+    sizes.releases = bytes;
+    showSize();
     var el = document.getElementById("archive-stat"), b1 = document.createElement("b"), b2 = document.createElement("b");
     b1.textContent = files.toLocaleString(); b2.textContent = talk.toLocaleString();
     el.textContent = "";

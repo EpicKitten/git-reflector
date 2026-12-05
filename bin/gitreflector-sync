@@ -290,7 +290,8 @@ if [ -n "${TORRENT_ROOT:-}" ] && [ -d "$(dirname "$STATS_FILE")" ]; then
         m=${m##*/}
         [ -d "$MIRROR_ROOT/${m%%@*}/${m#*@}.git" ] && preserved=$((preserved+1))
     done
-    size_bytes=$(du -sb "$MIRROR_ROOT" | cut -f1)
+    # Retired copies waiting in .attic for the operator to delete aren't mirrored any more
+    size_bytes=$(du -sb --exclude=.attic "$MIRROR_ROOT" | cut -f1)
     # When the timer runs next (it is set as soon as this run started); else the next hour
     now=$(date +%s) next_sync=""
     t=$(systemctl show -p NextElapseUSecRealtime --value gitreflector.timer 2>/dev/null || true)
