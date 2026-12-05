@@ -419,7 +419,7 @@ is served for any domain without its own file.
 | `DOMAIN`, `SCHEME` | | public address, used in clone URLs, web seeds, feeds |
 | `REPO_SOURCES` | | pages or JSON files (space-separated) whose repos are added to `repos.txt` before each sync; `URL#key,key` takes only those lists of a JSON file |
 | `SOURCE_MAX_NEW` | `50` | most new repos `REPO_SOURCES` adds in one run |
-| `AUTO_TRIM` | `0` | `1` = after each build, retire repos added with `gitreflector-add` (by hand or from `REPO_SOURCES`) that are copies of repos already here |
+| `AUTO_TRIM` | `0` | `1` = `REPO_SOURCES` doesn't clone copies of repos already here, and after each build, repos added with `gitreflector-add` that turn out to be copies are retired |
 | `KEEP_SNAPSHOTS` | `1` | snapshots to keep |
 | `TORRENT_EVERY_HOURS` | `12` | hours between torrent snapshots, from midnight UTC |
 | `WEBSEED` | `1` | add the HTTP web seed to torrents |
@@ -456,6 +456,7 @@ sudo du -sh /srv/git/mirrors /srv/snapshots     # real disk use (one du counts h
 sudo gitreflector-doctor                           # health check: what is wrong, and how to fix it
 sudo gitreflector-add --all                        # sync every repo now, in the background
 sudo gitreflector-add -n --from https://example.com/data/tracker.json   # the repos a page names
+sudo gitreflector-add --trim --from https://example.com/data/tracker.json   # ... without cloning copies
 sudo gitreflector-admin check                      # problems in repos.txt and categories.txt
 ```
 
@@ -633,6 +634,17 @@ To reinstall when there are no new commits, run `sudo ./update.sh` from the chec
   lines it adds. A repo you comment out in `repos.txt` stays out; one you delete comes
   back while the page names it. The page decides what you mirror, so only list sources
   you trust, and try `gitreflector-add -n --from URL` first.
+- **Trim as you go (`--trim`), when space is short:** before cloning a new repo,
+  `gitreflector-add` asks its host for its branches. If its default branch's newest
+  commit is already in a mirror here that is still fetched (looked up in the tree
+  build's hub, which sees every mirror), the repo is a copy: its branches and tags are
+  fetched into that mirror under `refs/forks/<owner>/<repo>/`, which downloads only the
+  commits it doesn't have, and no folder is made for it. It's put on record as if
+  `trim` had retired it: commented out in `repos.txt` and in `moved.txt`, and its
+  addresses here lead to the copy kept. Repos with work of their own are added and
+  cloned as usual. Copies whose commits were rebased (other hashes) can't be told apart
+  before cloning; `AUTO_TRIM=1` retires those after the next build. With `AUTO_TRIM=1`,
+  `REPO_SOURCES` trims as it goes too.
 - **Dead repo you have a copy of:** remove it from `repos.txt` to freeze it; it stays
   in cgit and in the torrent.
 - **Disk:** about 1x the size of the mirrors, plus the release files

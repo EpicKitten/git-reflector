@@ -9,6 +9,7 @@
   sudo gitreflector-add --now URL ...          add them and fetch them right away
   sudo gitreflector-add --all                  start a full sync of every repo now
   sudo gitreflector-add --from URL             the repos a web page or JSON file names
+  sudo gitreflector-add --trim URL ...         don't clone copies of repos already here
   sudo gitreflector-add --sources              the repos the pages in REPO_SOURCES name
                                                (run by the hourly service before each sync)
 
@@ -21,7 +22,12 @@ Options:
               blocked, spam or malware are never taken. URL#key,key takes repos only from
               those top-level keys of a JSON file. Implies --check.
   --sources   --from each address in REPO_SOURCES (config.env), adding at most
-              SOURCE_MAX_NEW repos (50) a run, and printing only what's added
+              SOURCE_MAX_NEW repos (50) a run, and printing only what's added; with
+              AUTO_TRIM=1 in config.env, also --trim
+  --trim      trim as you go, to save space: ask each new repo's host for its branches
+              first, and if its default branch is already in a mirror here (and still
+              fetched), keep its branches in that mirror under refs/forks/<owner>/<repo>/
+              instead of cloning it, as gitreflector-admin trim would later
   -c KEY      also put the new repos in category KEY of categories.txt
   --check     ask each host first (git ls-remote) and skip repos it cannot find
   --now       fetch the repos given now (new ones and ones already listed), instead
@@ -79,12 +85,96 @@ def config():
     path = os.environ.get("GITREFLECTOR_CONFIG", "/etc/gitreflector/config.env")
     script = 'set -a; . "$1" >/dev/null; shift; for n; do printf "%s=%s\\0" "$n" "${!n}"; done'
     bash = shutil.which("bash") or "bash"
-    out = subprocess.run([bash, "-c", script, "config", path, "REPO_LIST", "CATEGORIES", "STATE_DIR"],
+    out = subprocess.run([bash, "-c", script, "config", path, "REPO_LIST", "CATEGORIES", "STATE_DIR", "MIRROR_ROOT"],
                          capture_output=True, check=True).stdout
     c = dict(kv.split("=", 1) for kv in out.decode("utf-8", "replace").split("\0") if "=" in kv)
     etc = Path(path).parent
     return (Path(c.get("REPO_LIST") or etc / "repos.txt"), Path(c.get("CATEGORIES") or etc / "categories.txt"),
-            Path(c.get("STATE_DIR") or "/var/lib/gitreflector") / "trim-pending")
+            Path(c.get("STATE_DIR") or "/var/lib/gitreflector") / "trim-pending", Path(c.get("MIRROR_ROOT") or "/srv/git/mirrors"))
+
+
+def as_owner(folder):
+    """The command prefix that runs git as the owner of a mirror folder (the service's user),
+    so the objects it writes stay theirs. Nothing when that's already us."""
+    try:
+        import pwd
+        uid = folder.stat().st_uid
+        if os.geteuid() == 0 and uid != 0:
+            return ["runuser", "-u", pwd.getpwuid(uid).pw_name, "--"]
+    except (ImportError, KeyError, AttributeError, OSError):
+        pass
+    return []
+
+
+def ref_part(name):
+    """A repo or owner name as one part of a ref name (git refuses a part that starts with a dot)."""
+    return "_" + name if name.startswith(".") or name.endswith(".lock") else name
+
+
+def remote_refs(url):
+    """(default branch's commit, {ref: object}) from the host, or None if it doesn't answer."""
+    try:
+        p = subprocess.run(["git", "ls-remote", "--symref", url, "HEAD", "refs/heads/*", "refs/tags/*"],
+                           capture_output=True, timeout=60, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+    except subprocess.TimeoutExpired:
+        return None
+    if p.returncode:
+        return None
+    head, refs = None, {}
+    for line in p.stdout.decode("utf-8", "replace").splitlines():
+        a, _, b = line.partition("\t")
+        if a.startswith("ref: ") and b == "HEAD":
+            head = a[5:]
+        elif b and b != "HEAD":
+            refs[b] = a
+    main = refs.get(head) if head else None
+    return main, refs
+
+
+def copy_of(hub, mirrors, main, active, gone_into):
+    """The mirror here that already has commit main on a branch, and is still fetched: the
+    best copy to keep, or None. From the tree build's hub, which sees every mirror's objects
+    and keeps their branches as refs/remotes/<owner>/<repo>/<branch>."""
+    if not main or not (hub / "HEAD").exists():
+        return None
+    git = ["git", "--git-dir", str(hub)]
+    if subprocess.run([*git, "cat-file", "-e", f"{main}^{{commit}}"], capture_output=True).returncode:
+        return None   # a commit no mirror has: work of its own
+    p = subprocess.run([*git, "for-each-ref", "--contains", main, "--format=%(refname) %(objectname)", "refs/remotes/"],
+                       capture_output=True)
+    holders = {}
+    for line in p.stdout.decode("utf-8", "replace").splitlines():
+        ref, _, oid = line.partition(" ")
+        parts = ref.split("/")
+        if len(parts) < 5 or parts[2] == "_archived":
+            continue
+        name = f"{parts[2]}/{parts[3]}"
+        if name.lower() in active and name.lower() not in gone_into and (mirrors / f"{name}.git").is_dir():
+            h = holders.setdefault(name, [False, 0])
+            h[0] = h[0] or oid == main   # a branch of it is exactly this commit: the same work
+            h[1] += 1                    # how many of its branches hold it
+    if not holders:
+        return None
+    return max(holders, key=lambda n: (holders[n][0], holders[n][1], n.lower()))
+
+
+def fold_into(mirrors, keep, url, key, refs):
+    """Fetches the new repo's branches and tags into the kept mirror, under
+    refs/forks/<owner>/<repo>/: only commits it doesn't have yet come over the network.
+    Returns an error message, or None once every ref has arrived."""
+    dst = mirrors / f"{keep}.git"
+    owner, name = key.split("/")
+    prefix = f"refs/forks/{ref_part(owner)}/{ref_part(name)}/"
+    run = [*as_owner(dst), "git", "--git-dir", str(dst)]
+    p = subprocess.run([*run, "fetch", "--quiet", "--no-tags", url, f"+refs/heads/*:{prefix}heads/*", f"+refs/tags/*:{prefix}tags/*"],
+                       capture_output=True, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"}, timeout=3600)
+    if p.returncode:
+        return p.stderr.decode("utf-8", "replace").strip()[-300:] or "fetch failed"
+    have = subprocess.run([*run, "for-each-ref", "--format=%(refname) %(objectname)", prefix], capture_output=True)
+    got = dict(l.split(" ", 1) for l in have.stdout.decode("utf-8", "replace").splitlines() if " " in l)
+    missing = [r for r, oid in refs.items() if (r.startswith("refs/heads/") or r.startswith("refs/tags/"))
+               and not r.endswith("^{}") and got.get(prefix + r[len("refs/"):]) != oid]
+    return f"{len(missing)} refs didn't arrive (first: {missing[0]})" if missing else None
 
 
 def note_new(pending, keys):
@@ -97,10 +187,15 @@ def note_new(pending, keys):
         f.write("".join(f"{k} {now}\n" for k in keys))
 
 
+def moved_path():
+    """moved.txt (repos trimmed into another copy), next to config.env."""
+    return Path(os.environ.get("GITREFLECTOR_CONFIG", "/etc/gitreflector/config.env")).parent / "moved.txt"
+
+
 def trimmed():
     """{owner/repo lowered: copy kept} for repos gitreflector-admin trim retired (moved.txt,
     next to config.env), each chain followed to its end."""
-    path = Path(os.environ.get("GITREFLECTOR_CONFIG", "/etc/gitreflector/config.env")).parent / "moved.txt"
+    path = moved_path()
     pairs = {}
     try:
         for line in path.read_text("utf-8").splitlines():
@@ -146,14 +241,14 @@ def normalize(text):
 
 
 def source_settings():
-    """REPO_SOURCES (space-separated addresses) and SOURCE_MAX_NEW from config.env."""
+    """REPO_SOURCES (space-separated addresses), SOURCE_MAX_NEW and AUTO_TRIM from config.env."""
     path = os.environ.get("GITREFLECTOR_CONFIG", "/etc/gitreflector/config.env")
     script = 'set -a; . "$1" >/dev/null; shift; for n; do printf "%s=%s\\0" "$n" "${!n}"; done'
-    out = subprocess.run([shutil.which("bash") or "bash", "-c", script, "config", path, "REPO_SOURCES", "SOURCE_MAX_NEW"],
+    out = subprocess.run([shutil.which("bash") or "bash", "-c", script, "config", path, "REPO_SOURCES", "SOURCE_MAX_NEW", "AUTO_TRIM"],
                          capture_output=True, check=True).stdout
     c = dict(kv.split("=", 1) for kv in out.decode("utf-8", "replace").split("\0") if "=" in kv)
     limit = c.get("SOURCE_MAX_NEW", "").strip()
-    return (c.get("REPO_SOURCES") or "").split(), int(limit) if limit.isdigit() else 50
+    return (c.get("REPO_SOURCES") or "").split(), int(limit) if limit.isdigit() else 50, (c.get("AUTO_TRIM") or "").strip() == "1"
 
 
 def repos_in(text, only=None):
@@ -306,7 +401,7 @@ def main(argv):
         print(__doc__.strip())
         return 0
     items, files, category, check, dry, now, everything = [], [], None, False, False, False, False
-    sources, quiet, limit, origin = [], False, 0, {}
+    sources, quiet, limit, origin, trim = [], False, 0, {}, False
     args = iter(argv)
     for a in args:
         if a in ("-f", "--file", "-c", "--category", "--from"):
@@ -320,10 +415,13 @@ def main(argv):
                 files.append(value)
             else:
                 category = value
+        elif a == "--trim":
+            trim = True
         elif a == "--check":
             check = True
         elif a == "--sources":
-            listed_sources, limit = source_settings()
+            listed_sources, limit, auto_trim = source_settings()
+            trim = trim or auto_trim   # AUTO_TRIM=1: copies are found before they're cloned
             if not listed_sources:
                 return 0   # none set up: nothing to do, quietly (the hourly service runs this)
             sources += listed_sources
@@ -373,7 +471,7 @@ def main(argv):
         print("nothing to add: give addresses, or -f FILE (see --help)", file=sys.stderr)
         return 2
 
-    repo_list, cats, pending = config()
+    repo_list, cats, pending, mirrors = config()
     if category is not None:
         if not cats.is_file():
             print(f"no {cats}: make it first, or leave out -c", file=sys.stderr)
@@ -422,9 +520,10 @@ def main(argv):
         new.append(url)
         origin[url] = origin.get(item)
         keys.append(key)
-    if check and new:   # ask the hosts, 8 at a time
+    folded = []   # (url, owner/repo, copy kept): copies saved in a mirror here, never cloned
+    if (check or trim) and new:   # ask the hosts, 8 at a time
         with ThreadPoolExecutor(8) as pool:
-            answers = dict(zip(new, pool.map(reachable, new)))
+            answers = dict(zip(new, pool.map(remote_refs if trim else reachable, new)))
         missing = [u for u in new if not answers[u]]
         for u in missing:
             if not quiet:
@@ -435,6 +534,29 @@ def main(argv):
         gone = {normalize(u)[1] for u in missing}
         new = [u for u in new if answers[u]]
         keys = [k for k in keys if k not in gone]
+        if trim:
+            active = {k for k, (_, _, on) in have.items() if on and k not in {normalize(u)[1].lower() for u in new}}
+            hub = pending.parent / "tree" / "hub.git"
+            if not (hub / "HEAD").exists():
+                print(f"note: no {hub} yet (the tree view hasn't been built), so copies can't be found before cloning")
+            for u in list(new):
+                main, refs = answers[u]
+                keep = copy_of(hub, mirrors, main, active, gone_into)
+                if not keep:
+                    continue
+                key = normalize(u)[1]
+                if dry:
+                    print(f"copy  {u}: its work is already in {keep}; would be kept there, not cloned")
+                else:
+                    err = fold_into(mirrors, keep, u, key, refs)
+                    if err:
+                        print(f"note  {u}: a copy of {keep}, but saving it there failed ({err}); adding it as usual")
+                        continue
+                    print(f"copy  {u}: its work is already in {keep}; its branches are kept there "
+                          f"(refs/forks/{ref_part(key.split('/')[0])}/{ref_part(key.split('/')[1])}/), not cloned")
+                folded.append((u, key, keep))
+                new.remove(u)
+                keys = [k for k in keys if k != key]
     if limit and len(new) > limit:
         print(f"{len(new)} new repos named; adding the first {limit} now (SOURCE_MAX_NEW), the rest next run")
         cut = {normalize(u)[1] for u in new[limit:]}
@@ -443,10 +565,11 @@ def main(argv):
         print(f"add   {u}")
     fetch += new
 
-    if quiet and not new:
+    if quiet and not new and not folded:
         return 1 if failed_sources else 0
     if dry:
-        print(f"\n{len(new)} would be added to {repo_list} (nothing written)")
+        print(f"\n{len(new)} would be added to {repo_list} (nothing written)"
+              + (f", {len(folded)} kept in mirrors here as copies instead" if folded else ""))
         if everything:
             print("then a full sync would start")
         elif now and fetch:
@@ -466,11 +589,26 @@ def main(argv):
                     f.write(f"# added {stamp} " + (f"from {src}" if src else "with gitreflector-add") + "\n"
                             + "".join(u + "\n" for u in urls))
         note_new(pending, [normalize(u)[1] for u in new])
+        if folded:   # on record like a repo trimmed later: commented out, and in moved.txt
+            stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+            with open(repo_list, "a", encoding="utf-8", newline="\n") as f:
+                f.write(f"# added {stamp}, already here as a copy (gitreflector-add --trim)\n"
+                        + "".join(f"# {u}   # trimmed {stamp}: copy kept is {keep}\n" for u, _, keep in folded))
+            moved = moved_path()
+            when = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            with open(moved, "a", encoding="utf-8", newline="\n") as f:
+                f.write("".join(f"{key} {keep}   # {when}, before cloning\n" for _, key, keep in folded))
+            os.chmod(moved, 0o644)
         placed = add_to_category(cats, category, keys) if category is not None and keys else []
     except PermissionError as e:
         print(f"cannot write {e.filename}: run it with sudo", file=sys.stderr)
         return 1
-    print(f"\n{len(new)} added to {repo_list}" + (f", {len(placed)} put in [{category}] of {cats}" if category is not None else ""))
+    if folded:   # their addresses on this site lead to the copy kept, as for any trimmed repo
+        admin = shutil.which("gitreflector-admin") or "/usr/local/bin/gitreflector-admin"
+        if Path(admin).exists():
+            subprocess.run([admin, "trim", "--redirects"])
+    print(f"\n{len(new)} added to {repo_list}" + (f", {len(folded)} kept in mirrors here as copies (no new folder)" if folded else "")
+          + (f", {len(placed)} put in [{category}] of {cats}" if category is not None else ""))
     if everything:
         code = sync_all()
     elif now and fetch:
