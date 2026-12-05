@@ -286,8 +286,13 @@
     return (i ? bytes.toFixed(bytes < 10 ? 1 : 0) : bytes) + " " + u[i];
   }
   function set(id, v) { document.getElementById(id).textContent = v; }
-  function repoCount(n) {
-    document.getElementById("repo-stat").innerHTML = "<b>" + n.toLocaleString() + "</b> repositories";
+  // The repo count, and beside it the attic: retired duplicate copies that
+  // gitreflector-admin trim set aside, kept until the operator deletes them
+  function repoCount(n, attic) {
+    var el = document.getElementById("repo-stat");
+    el.innerHTML = "<b>" + n.toLocaleString() + "</b> repositories" +
+      (attic ? " &middot; <b>" + size(attic) + "</b> in the attic" : "");
+    el.title = attic ? "The attic holds retired duplicate copies, set aside and not counted in the mirrored size" : "";
   }
 
   // "Mirrored": the code (the hourly sync's stats) plus the release files the repo archive
@@ -323,7 +328,7 @@
       "Deleted, made private or taken down on its git host. " +
       st.preserved.toLocaleString() + " of them were mirrored before that and are still available here.";
     document.getElementById("stats").hidden = false;
-    repoCount(st.repos);
+    repoCount(st.repos, st.attic_bytes || 0);
   }).catch(function () {
     text("/snapshots/latest/MANIFEST.tsv").then(function (t) {
       repoCount(t.trim().split("\n").length - 1);
