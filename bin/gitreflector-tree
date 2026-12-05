@@ -318,6 +318,10 @@ def cgit_sections(mirrors, sections, section_of):
     and is left alone."""
     # The heading is the category's icon (when it has one) and label, as in the tree view
     label = {s["key"]: " ".join(filter(None, (s.get("icon"), s["label"]))) for s in sections or []}
+    # cgit sorts headings by their bytes. Other goes last: an invisible TAG SPACE (U+E0020)
+    # in front of it sorts after every letter and emoji the other headings start with.
+    if "other" in label:
+        label["other"] = "\U000E0020" + label["other"]
     changed = 0
     for name, path in mirrors.items():
         want = label.get(section_of.get(name, "other"))
