@@ -8,9 +8,20 @@
 
   sudo gitreflector-add --now URL ...          add them and fetch them right away
   sudo gitreflector-add --all                  start a full sync of every repo now
+  sudo gitreflector-add --from URL             the repos a web page or JSON file names
+  sudo gitreflector-add --sources              the repos the pages in REPO_SOURCES name
+                                               (run by the hourly service before each sync)
 
 Options:
   -f FILE     read addresses from FILE ("-" for standard input); can be given twice
+  --from URL  fetch URL and take the repos in it; can be given twice. In JSON, owner/repo
+              in a "repo" (or "repository", "full_name") field is a GitHub repo, and a link
+              to a repo's front page anywhere counts (GitHub, GitLab, Codeberg, Bitbucket).
+              In a web page or text, those links. Lists named like ignored, flagged,
+              blocked, spam or malware are never taken. URL#key,key takes repos only from
+              those top-level keys of a JSON file. Implies --check.
+  --sources   --from each address in REPO_SOURCES (config.env), adding at most
+              SOURCE_MAX_NEW repos (50) a run, and printing only what's added
   -c KEY      also put the new repos in category KEY of categories.txt
   --check     ask each host first (git ls-remote) and skip repos it cannot find
   --now       fetch the repos given now (new ones and ones already listed), instead
@@ -26,6 +37,7 @@ in the list, or commented out in it (gone upstream), are left as they are, and s
 repos that gitreflector-admin trim retired into another copy. The next hourly sync
 fetches the new ones.
 """
+import json
 import os
 import re
 import shlex
@@ -33,6 +45,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -44,6 +58,18 @@ PART = re.compile(r"[A-Za-z0-9._-]{1,100}")
 HOST = re.compile(r"[A-Za-z0-9.-]+(:[0-9]{1,5})?")
 SECTION = re.compile(r"\[([a-z][a-z0-9-]{0,30})\]")
 URL_IN = re.compile(r"(?:https?://|git@)\S+")
+# --from: a link to a repo's front page on a well-known git host (not a file, release or
+# user page in it), and the fields of a JSON file that name a repo
+REPO_LINK = re.compile(r"https?://(?:www\.)?(github\.com|gitlab\.com|codeberg\.org|bitbucket\.org)/"
+                       r"([A-Za-z0-9][A-Za-z0-9._-]*)/([A-Za-z0-9._-]+?)(?:\.git)?/?(?=$|[\s\"'<>)\]},#?])")
+NOT_OWNERS = {"orgs", "sponsors", "topics", "features", "settings", "marketplace", "apps", "collections", "users",
+              "about", "pricing", "login", "search", "notifications", "explore", "trending", "site", "security",
+              "enterprise", "solutions", "resources", "readme", "events", "codespaces", "issues", "pulls", "dashboard"}
+REPO_KEYS = {"repo", "repository", "full_name", "repo_url", "repository_url", "html_url", "clone_url", "git", "repos"}
+# Lists a page keeps of repos it rejects or warns about (spam, malware, copies): never taken
+SKIP_KEYS = {"ignored", "ignore", "flagged", "blocked", "blocklist", "denylist", "blacklist", "spam", "malware",
+             "excluded", "exclude", "rejected", "banned", "hidden"}
+OWNER_REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}")
 
 
 def config():
@@ -103,6 +129,78 @@ def normalize(text):
         raise ValueError("expected <host>/<owner>/<repo>")
     # The mirror is kept as <owner>/<repo>.git: the last two parts, as the sync reads them
     return f"{u.scheme}://{u.netloc.lower()}/{'/'.join(parts)}", f"{parts[-2]}/{parts[-1]}"
+
+
+def source_settings():
+    """REPO_SOURCES (space-separated addresses) and SOURCE_MAX_NEW from config.env."""
+    path = os.environ.get("GITREFLECTOR_CONFIG", "/etc/gitreflector/config.env")
+    script = 'set -a; . "$1" >/dev/null; shift; for n; do printf "%s=%s\\0" "$n" "${!n}"; done'
+    out = subprocess.run([shutil.which("bash") or "bash", "-c", script, "config", path, "REPO_SOURCES", "SOURCE_MAX_NEW"],
+                         capture_output=True, check=True).stdout
+    c = dict(kv.split("=", 1) for kv in out.decode("utf-8", "replace").split("\0") if "=" in kv)
+    limit = c.get("SOURCE_MAX_NEW", "").strip()
+    return (c.get("REPO_SOURCES") or "").split(), int(limit) if limit.isdigit() else 50
+
+
+def repos_in(text, only=None):
+    """Repo addresses named in a page or file, in order, each once (see --from). only: the
+    top-level keys of a JSON file to take repos from (all, when None)."""
+    found = []
+    try:
+        data = json.loads(text)
+    except ValueError:
+        data = None
+
+    def walk(v, key=None):
+        if key in SKIP_KEYS:
+            return
+        if isinstance(v, dict):
+            for k, x in v.items():
+                walk(x, str(k).lower())
+        elif isinstance(v, list):
+            for x in v:
+                walk(x, key)
+        elif isinstance(v, str):
+            s = v.strip()
+            if key in REPO_KEYS and OWNER_REPO.fullmatch(s):
+                found.append(f"https://github.com/{s}")
+            elif key in REPO_KEYS and re.match(r"https?://", s) and " " not in s:
+                found.append(s)
+            else:
+                found.extend(m.group(0) for m in REPO_LINK.finditer(s))
+    if data is not None and only is not None and isinstance(data, dict):
+        for k in only:
+            walk(data.get(k), "")
+    elif data is not None:
+        walk(data)
+    else:
+        found = [m.group(0) for m in REPO_LINK.finditer(text)]
+    out, seen = [], set()
+    for u in found:
+        m = REPO_LINK.match(u + " ")
+        if m and m[2].lower() in NOT_OWNERS:
+            continue
+        try:
+            key = normalize(u)[1].lower()
+        except ValueError:
+            continue
+        if key not in seen:
+            seen.add(key)
+            out.append(u)
+    return out
+
+
+def fetch_source(url):
+    """The text at url (up to 32 MB), or raises OSError."""
+    if not re.match(r"https?://", url):
+        raise OSError("give the whole address, starting with https://")
+    req = urllib.request.Request(url, headers={"User-Agent": "git-reflector (repo list import)",
+                                               "Accept": "application/json, text/html;q=0.9, */*;q=0.5"})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        body = r.read(32 * 1024 * 1024 + 1)
+        if len(body) > 32 * 1024 * 1024:
+            raise OSError("bigger than 32 MB")
+        return body.decode(r.headers.get_content_charset() or "utf-8", "replace")
 
 
 def listed(path):
@@ -194,19 +292,28 @@ def main(argv):
         print(__doc__.strip())
         return 0
     items, files, category, check, dry, now, everything = [], [], None, False, False, False, False
+    sources, quiet, limit, origin = [], False, 0, {}
     args = iter(argv)
     for a in args:
-        if a in ("-f", "--file", "-c", "--category"):
+        if a in ("-f", "--file", "-c", "--category", "--from"):
             value = next(args, None)
             if value is None:
                 print(f"{a} needs a value (see --help)", file=sys.stderr)
                 return 2
-            if a in ("-f", "--file"):
+            if a == "--from":
+                sources.append(value)
+            elif a in ("-f", "--file"):
                 files.append(value)
             else:
                 category = value
         elif a == "--check":
             check = True
+        elif a == "--sources":
+            listed_sources, limit = source_settings()
+            if not listed_sources:
+                return 0   # none set up: nothing to do, quietly (the hourly service runs this)
+            sources += listed_sources
+            quiet = True
         elif a in ("-n", "--dry-run"):
             dry = True
         elif a == "--now":
@@ -227,6 +334,22 @@ def main(argv):
         for line in text.splitlines():
             line = line.split("#", 1)[0].strip()
             items.extend(line.split())
+    failed_sources = 0
+    for src in sources:
+        address, _, keys_wanted = src.partition("#")
+        try:
+            got = repos_in(fetch_source(address), [k for k in keys_wanted.split(",") if k] or None)
+        except (OSError, ValueError) as e:
+            print(f"cannot read {src}: {getattr(e, 'reason', None) or e}", file=sys.stderr)
+            failed_sources += 1
+            continue
+        print(f"{src}: {len(got)} repos named")
+        for u in got:
+            origin.setdefault(u, src)
+        items.extend(got)
+        check = True
+    if sources and not items:
+        return 1 if failed_sources else 0
     if not items and everything:
         if dry:
             print("would start a full sync")
@@ -259,6 +382,8 @@ def main(argv):
         old = have.get(key.lower())
         kept = gone_into.get(key.lower())
         if kept and not (old and old[2]):
+            if quiet:
+                continue
             o, r = key.split("/")
             print(f"have  {url}: trimmed into {kept}, which has all its branches and tags under refs/forks/{o}/{r}/; "
                   f"its addresses lead there. To mirror it on its own again, delete its line in moved.txt, "
@@ -266,6 +391,8 @@ def main(argv):
             continue
         if old:
             n, old_url, active = old
+            if quiet:   # the hourly run: only what's new is worth a line in the log
+                continue
             if old_url.lower() != url.lower():
                 print(f"SKIP  {url}: {key} is already in the list from {old_url} (line {n}); the mirror keeps one copy per owner/repo")
                 problems += 1
@@ -277,16 +404,33 @@ def main(argv):
                 print(f"have  {url}: commented out on line {n} (gone upstream?); remove the # there to fetch it again")
             keys.append(normalize(old_url)[1])   # as the list spells it
             continue
-        if check and not reachable(url):
-            print(f"SKIP  {url}: the host does not answer for it (wrong address, private or deleted?)")
-            problems += 1
-            continue
-        print(f"add   {url}")
         have[key.lower()] = (0, url, True)
         new.append(url)
-        fetch.append(url)
+        origin[url] = origin.get(item)
         keys.append(key)
+    if check and new:   # ask the hosts, 8 at a time
+        with ThreadPoolExecutor(8) as pool:
+            answers = dict(zip(new, pool.map(reachable, new)))
+        missing = [u for u in new if not answers[u]]
+        for u in missing:
+            if not quiet:
+                print(f"SKIP  {u}: the host does not answer for it (wrong address, private or deleted?)")
+        if missing and quiet:
+            print(f"{len(missing)} named repos don't answer on their host (deleted, private or renamed); skipped")
+        problems += 0 if quiet else len(missing)
+        gone = {normalize(u)[1] for u in missing}
+        new = [u for u in new if answers[u]]
+        keys = [k for k in keys if k not in gone]
+    if limit and len(new) > limit:
+        print(f"{len(new)} new repos named; adding the first {limit} now (SOURCE_MAX_NEW), the rest next run")
+        cut = {normalize(u)[1] for u in new[limit:]}
+        new, keys = new[:limit], [k for k in keys if k not in cut]
+    for u in new:
+        print(f"add   {u}")
+    fetch += new
 
+    if quiet and not new:
+        return 1 if failed_sources else 0
     if dry:
         print(f"\n{len(new)} would be added to {repo_list} (nothing written)")
         if everything:
@@ -301,7 +445,12 @@ def main(argv):
                 if text and not text.endswith("\n"):
                     f.write("\n")
                 stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-                f.write(f"# added {stamp} with gitreflector-add\n" + "".join(u + "\n" for u in new))
+                groups = {}
+                for u in new:
+                    groups.setdefault(origin.get(u), []).append(u)
+                for src, urls in groups.items():
+                    f.write(f"# added {stamp} " + (f"from {src}" if src else "with gitreflector-add") + "\n"
+                            + "".join(u + "\n" for u in urls))
         placed = add_to_category(cats, category, keys) if category is not None and keys else []
     except PermissionError as e:
         print(f"cannot write {e.filename}: run it with sudo", file=sys.stderr)
@@ -319,9 +468,11 @@ def main(argv):
             code = fetch_now(fetch)
     else:
         code = 0
-        if new:
+        if new and quiet:
+            print("The sync that runs next fetches them.")
+        elif new:
             print("The next hourly sync fetches them. To fetch them now, run this again with --now")
-    return 1 if problems or code else 0
+    return 1 if problems or code or failed_sources else 0
 
 
 if __name__ == "__main__":

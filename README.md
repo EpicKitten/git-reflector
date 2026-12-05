@@ -417,6 +417,8 @@ is served for any domain without its own file.
 | Setting | Default | Meaning |
 |---|---|---|
 | `DOMAIN`, `SCHEME` | | public address, used in clone URLs, web seeds, feeds |
+| `REPO_SOURCES` | | pages or JSON files (space-separated) whose repos are added to `repos.txt` before each sync; `URL#key,key` takes only those lists of a JSON file |
+| `SOURCE_MAX_NEW` | `50` | most new repos `REPO_SOURCES` adds in one run |
 | `KEEP_SNAPSHOTS` | `1` | snapshots to keep |
 | `TORRENT_EVERY_HOURS` | `12` | hours between torrent snapshots, from midnight UTC |
 | `WEBSEED` | `1` | add the HTTP web seed to torrents |
@@ -452,6 +454,7 @@ ls /var/lib/gitreflector/gone                      # repos gone upstream
 sudo du -sh /srv/git/mirrors /srv/snapshots     # real disk use (one du counts hard links once)
 sudo gitreflector-doctor                           # health check: what is wrong, and how to fix it
 sudo gitreflector-add --all                        # sync every repo now, in the background
+sudo gitreflector-add -n --from https://example.com/data/tracker.json   # the repos a page names
 sudo gitreflector-admin check                      # problems in repos.txt and categories.txt
 ```
 
@@ -607,6 +610,19 @@ To reinstall when there are no new commits, run `sudo ./update.sh` from the chec
   doesn't know, `-n` shows what would happen, and `--all` starts a sync of every repo.
   `--now` fetches only the repos given; the tree view and the homepage's numbers catch up
   at the next hourly run.
+- **Repos from a tracker:** `gitreflector-add --from URL` fetches a web page or JSON file
+  and adds the repos it names: in JSON, `owner/repo` in a `repo`, `repository` or
+  `full_name` field (a GitHub repo), and anywhere, links to a repo's front page on
+  GitHub, GitLab, Codeberg or Bitbucket (not to a file, release or user page). Lists the
+  page keeps of repos it rejects or warns about (`ignored`, `flagged`, `blocked`, `spam`,
+  `malware` and the like) are never taken, and `URL#efforts,tools` takes repos only from
+  those top-level lists. Each one is checked with the host first, so deleted repos are
+  skipped. Put the address in `REPO_SOURCES` to do this before every hourly sync: that
+  step runs as root (`ExecStartPre=+` in the service, since `repos.txt` is root's), adds
+  at most `SOURCE_MAX_NEW` a run, logs only what's new, and notes the source above the
+  lines it adds. A repo you comment out in `repos.txt` stays out; one you delete comes
+  back while the page names it. The page decides what you mirror, so only list sources
+  you trust, and try `gitreflector-add -n --from URL` first.
 - **Dead repo you have a copy of:** remove it from `repos.txt` to freeze it; it stays
   in cgit and in the torrent.
 - **Disk:** about 1x the size of the mirrors, plus the release files

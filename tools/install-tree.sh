@@ -57,6 +57,11 @@ if ! grep -q '^ARCHIVE_ROOT=' "$CONFIG"; then
     { echo; sed -n '/^# Repo archive/,/^TORRENT_ARCHIVE=/p' config.env; } >> "$CONFIG"
     echo "    added the repo archive settings (ARCHIVE_ROOT=/srv/archive; a token goes in GITHUB_TOKEN_FILE)"
 fi
+if ! grep -q 'REPO_SOURCES' "$CONFIG"; then
+    # Commented out, as in the repo's config.env: nothing changes until it's set
+    { echo; sed -n '/^# Pages or JSON files whose repos are added/,/^#SOURCE_MAX_NEW=/p' config.env; } >> "$CONFIG"
+    echo "    added the REPO_SOURCES settings (commented out: repos from a tracker page or JSON file)"
+fi
 # shellcheck source=/dev/null
 . "$CONFIG"
 
@@ -238,6 +243,14 @@ if ! grep -q 'gitreflector-github' "$UNIT"; then
     sed -i 's|^ExecStart=-/usr/local/bin/gitreflector-sync$|&\nExecStart=-/usr/local/bin/gitreflector-github|' "$UNIT"
     grep -q 'gitreflector-github' "$UNIT" || { echo "ERROR: could not add the repo archive to $UNIT"; exit 1; }
     echo "    Repo archive added after the sync"
+fi
+if ! grep -q 'gitreflector-add --sources' "$UNIT"; then
+    sed -i 's|^ExecStart=-/usr/local/bin/gitreflector-sync$|ExecStartPre=+-/usr/local/bin/gitreflector-add --sources\n&|' "$UNIT"
+    if grep -q 'gitreflector-add --sources' "$UNIT"; then
+        echo "    Repo sources (REPO_SOURCES) are read before each sync"
+    else
+        echo "!!  could not add the REPO_SOURCES step to $UNIT (no ExecStart=-/usr/local/bin/gitreflector-sync line)"
+    fi
 fi
 # The service may only write where ReadWritePaths says; add each folder unless it's inside one
 for need in "$TREE_ROOT" "$ARCHIVE_ROOT"; do

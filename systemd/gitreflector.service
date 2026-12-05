@@ -14,6 +14,10 @@ IOSchedulingClass=idle
 TimeoutStartSec=3h
 # On shutdown/reboot: give it 30s to stop cleanly, then kill it (default is 90s)
 TimeoutStopSec=30s
+# New repos named by the pages in REPO_SOURCES go in repos.txt first. "+" runs this one
+# step as root (repos.txt is root's, and read-only to the service); "-" goes on if a page
+# can't be read. With no REPO_SOURCES it does nothing.
+ExecStartPre=+-/usr/local/bin/gitreflector-add --sources
 # Leading "-": go on even if a few repos failed to fetch, or the tree view failed
 ExecStart=-/usr/local/bin/gitreflector-sync
 ExecStart=-/usr/local/bin/gitreflector-github
