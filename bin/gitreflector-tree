@@ -295,7 +295,8 @@ def cgit_sections(mirrors, sections, section_of):
     the tree view. Without categories.txt there are no files, and each repo stays under its
     owner. A cgitrc that does not start with CGITRC_MARK was written by hand
     and is left alone."""
-    label = {s["key"]: s["label"] for s in sections or []}
+    # The heading is the category's icon (when it has one) and label, as in the tree view
+    label = {s["key"]: " ".join(filter(None, (s.get("icon"), s["label"]))) for s in sections or []}
     changed = 0
     for name, path in mirrors.items():
         want = label.get(section_of.get(name, "other"))

@@ -307,8 +307,9 @@ Three optional files next to `config.env` are read at every build:
 
 - `categories.txt`: `[key] Label | icon` starts a category, `owner/repo` lines under it
   belong to it; the rest go under Other. cgit groups repos the same way: the build writes
-  a `cgitrc` file in each mirror, setting its section to the category's label (Other for
-  the rest) and its name to `owner/repo`. Without `categories.txt`, cgit lists repos under
+  a `cgitrc` file in each mirror, setting its section to the category's icon and label
+  (Other for the rest) and its name to `owner/repo`. cgit sorts the headings by their
+  text, so headings that start with an icon come after those that don't. Without `categories.txt`, cgit lists repos under
   their owner. A mirror's `cgitrc` that you wrote yourself is left alone
 - `milestones.txt`: `<time> | <name> | <note>` per line, drawn across every view and
   offered as "Since ..." on the contributors page; `by <time>` for an upper bound
