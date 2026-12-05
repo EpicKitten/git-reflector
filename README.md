@@ -311,7 +311,11 @@ of, another, in case you want to drop some from `repos.txt`.
 Three optional files next to `config.env` are read at every build:
 
 - `categories.txt`: `[key] Label | icon` starts a category, `owner/repo` lines under it
-  belong to it; the rest go under Other. cgit groups repos the same way: the build writes
+  belong to it; the rest go under Other. A repo in no category (or listed under `[other]`)
+  is shown in the category of the repos it's tied to: the repo it's a fork of on GitHub
+  (from the repo archive), else the repos it's the same as, a copy of, or shares most of
+  its history with, when they're all or mostly in one category. The file isn't changed:
+  `gitreflector-admin categories auto` writes them in. cgit groups repos the same way: the build writes
   a `cgitrc` file in each mirror, setting its section to the category's icon and label
   (Other for the rest) and its name to `owner/repo`. Headings come in the same order as in
   the file: cgit sorts them by their text, so each one starts with its place in the order,
@@ -461,6 +465,8 @@ sudo gitreflector-admin categories add tools "Asset & file tools" 🧰   # a new
 sudo gitreflector-admin categories up tools 2             # move a category 2 places up the pages
 sudo gitreflector-admin categories down tools             # ... or 1 place down
 sudo gitreflector-admin categories top tools              # ... or to the top (or bottom)
+sudo gitreflector-admin categories auto                  # a category for each repo in none, and why
+sudo gitreflector-admin categories auto --apply          # ... write them into categories.txt (or --pick)
 sudo gitreflector-admin move tools owner/repo owner/other   # put repos in a category
 sudo gitreflector-admin unsorted                         # repos in no category (they show under Other)
 sudo gitreflector-admin check                            # problems in the lists
@@ -477,6 +483,13 @@ sudo gitreflector-admin trim --pick                      # ... choosing yourself
   its repos and the comment lines right above its heading. A repo listed in two categories
   belongs to the first one, so moving a category can change where it shows (`check` lists
   those). The tree view and cgit show the change after the next hourly build.
+- **Auto:** `categories auto` suggests a category for each repo in none (or under
+  `[other]`), with the reason. It offers the ones the hourly build already shows in a
+  category because of their forks and copies, so they stay there for good, and also
+  name matches: a repo whose name has a category's key, or the name of a repo in it, as
+  a word (`xcl-layer` for `[xcl]`). Name matches are only suggested, never placed on
+  their own, and a name that fits two categories isn't suggested. `--apply` writes them
+  all in; `--pick` asks for each (y, n, or another category's key).
 - **Check** finds what would make the sync or the build go wrong: addresses it can't
   read, a repo listed twice or from two hosts (they would share one mirror folder),
   category lines it ignores, repos in two categories, and repos in a category but not in

@@ -94,7 +94,7 @@ def config():
     """Settings from config.env, read the way the shell scripts read it."""
     path = os.environ.get("GITREFLECTOR_CONFIG", "/etc/gitreflector/config.env")
     names = ["MIRROR_ROOT", "STATE_DIR", "TREE_ROOT", "TREE_ASSETS", "CGIT_URL", "TORRENT_ROOT",
-             "CATEGORIES", "MILESTONES", "NEWS", "DOMAIN", "SCHEME"]
+             "CATEGORIES", "MILESTONES", "NEWS", "DOMAIN", "SCHEME", "ARCHIVE_ROOT"]
     script = 'set -a; . "$1" >/dev/null; shift; for n; do printf "%s=%s\\0" "$n" "${!n}"; done'
     bash = shutil.which("bash") or "bash"  # by PATH: on Windows, System32 would otherwise win
     out = subprocess.run([bash, "-c", script, "config", path, *names], capture_output=True, check=True).stdout
@@ -113,6 +113,7 @@ def config():
         "milestones": Path(c.get("MILESTONES") or etc / "milestones.txt"),
         "news": Path(c.get("NEWS") or etc / "news.txt"),
         "moved": etc / "moved.txt",
+        "archive": Path(c.get("ARCHIVE_ROOT") or "/srv/archive"),
     }
 
 
@@ -285,10 +286,11 @@ def deaths(cfg, names):
 
 
 def categories(path, names):
-    """categories.txt: the categories in page order, and the category of each repo."""
+    """categories.txt: the categories in page order, the category of each repo, and the
+    repos the file lists in a category other than Other."""
     sections, assigned = [], {}
     if not path.is_file():
-        return None, {}
+        return None, {}, set()
     for n, line in enumerate(path.read_text("utf-8").splitlines(), 1):
         line = line.split("#", 1)[0].strip()
         if not line:
@@ -303,7 +305,45 @@ def categories(path, names):
             log(f"WARN {path.name}:{n}: ignoring {line!r}")
     if not any(s["key"] == "other" for s in sections):
         sections.append(OTHER)
-    return sections, {r: assigned.get(r.lower(), "other") for r in names}
+    # Repos listed under [other] aren't sorted yet, so they can still be placed automatically
+    return (sections, {r: assigned.get(r.lower(), "other") for r in names},
+            {r for r in names if assigned.get(r.lower(), "other") != "other"})
+
+
+def auto_sections(sections, listed, dups, parents):
+    """Categories for repos that categories.txt doesn't list, from what ties them to listed
+    ones: the repo it's a fork of on its git host (the repo archive saves that for GitHub),
+    else the repos it's the same as, a copy of or shares most of its history with (dups),
+    when they're all, or mostly, in one category. A repo placed this way can place the next
+    (a fork of a fork). listed: {repo: category}. Returns {repo: {"section", "why"}}."""
+    keys = {s["key"] for s in sections or []} - {"other"}
+    known = {r: k for r, k in listed.items() if k in keys}
+    out = {}
+    for _ in range(3):
+        found = {}
+        for r in set(dups) | set(parents):
+            if r in known:
+                continue
+            p = parents.get(r)
+            if p in known:
+                found[r] = {"section": known[p], "why": f"a fork of {p} on its git host"}
+                continue
+            d = dups.get(r) or {}
+            ties = [o for o in d.get("of", []) if o in known]
+            if not ties:
+                continue
+            votes = Counter(known[o] for o in ties)
+            key, n = votes.most_common(1)[0]
+            if n * 2 <= len(ties):
+                continue   # split between categories: leave it to the operator
+            ties = [o for o in ties if known[o] == key]
+            what = {"same": "the same as", "copy": "a copy of"}.get(d.get("kind"), f"shares {d.get('shared', 0)}% of its history with")
+            found[r] = {"section": key, "why": f"{what} {', '.join(ties[:3])}" + (" ..." if len(ties) > 3 else "")}
+        if not found:
+            break
+        out.update(found)
+        known.update({r: a["section"] for r, a in found.items()})
+    return out
 
 
 CGITRC_MARK = "# Written by gitreflector-tree from categories.txt; changes here are overwritten.\n"
@@ -819,7 +859,16 @@ def build(cfg, force=False):
         log("no branches in any mirror yet")
         return 0
     died = deaths(cfg, set(names))
-    sections, every = categories(cfg["categories"], list(mirrors))
+    sections, every, listed = categories(cfg["categories"], list(mirrors))
+    # Repos placed automatically by the last full build (see auto_sections), until it runs again
+    auto_file = cfg["work"] / "auto-sections.json"
+    try:
+        auto = json.loads(auto_file.read_text("utf-8")) if sections else {}
+    except (OSError, ValueError):
+        auto = {}
+    keys = {x["key"] for x in sections or []}
+    auto = {r: a for r, a in auto.items() if r in every and r not in listed and a.get("section") in keys}
+    every = {**every, **{r: a["section"] for r, a in auto.items()}}
     section_of = {r: every.get(r, "other") for r in names} if sections else {}
     cgit_sections(mirrors, sections, every)
     cgit_ages(mirrors)
@@ -909,6 +958,27 @@ def build(cfg, force=False):
     for r in repos:
         if r["name"] in dups:
             r["dup"] = dups[r["name"]]
+    # Unlisted repos go to the category of the repos they're forks or copies of
+    if sections:
+        parents = {}
+        for r in names:
+            if r not in listed:
+                try:
+                    parent = json.loads((cfg["archive"] / r / "repo.json").read_text("utf-8")).get("parent")
+                except (OSError, ValueError, AttributeError):
+                    parent = None
+                if isinstance(parent, str):
+                    parents[r] = next((n for n in names if n.lower() == parent.lower()), parent)
+        placed = auto_sections(sections, {r: every[r] for r in listed if r in every}, dups, parents)
+        if placed != auto:
+            write_json(auto_file, placed)
+            every = {**{r: k for r, k in every.items() if r not in auto}, **{r: a["section"] for r, a in placed.items()}}
+            cgit_sections(mirrors, sections, every)
+            log(f"categories: {len(placed)} unlisted {'repo' if len(placed) == 1 else 'repos'} placed by their forks and copies")
+        for r in repos:
+            r["section"] = every.get(r["name"], "other")
+            if r["name"] in placed:
+                r["auto"] = placed[r["name"]]
 
     data = {"repos": names, "authors": list(authors), "refs": ref_rows, "commits": rows, "copies": groups}
     lines = {"people": folks, "commits": [[who[h], *stats[h][:2]] for h in oids]}

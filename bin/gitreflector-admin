@@ -8,6 +8,9 @@
   sudo gitreflector-admin categories down KEY [N]       ... or down
   sudo gitreflector-admin categories top KEY            ... or to the top, or the bottom
   sudo gitreflector-admin categories bottom KEY
+  sudo gitreflector-admin categories auto [--apply | --pick]
+                                                        categories for repos in none: from their
+                                                        forks and copies, or their name
   sudo gitreflector-admin move KEY owner/repo ...       put repos in category KEY
   sudo gitreflector-admin unsorted                      repos that no category lists
   sudo gitreflector-admin check [--online]              problems in repos.txt and categories.txt;
@@ -202,6 +205,8 @@ def cmd_categories(cfg, args):
         cats.save()
         print(f"added [{key}] {label}. Put repos in it with: sudo gitreflector-admin move {key} owner/repo")
         return 0
+    if args and args[0] == "auto":
+        return categories_auto(cfg, cats, args[1:])
     if args and args[0] in ("up", "down", "top", "bottom"):
         if len(args) not in (2, 3) or (len(args) == 3 and (args[0] in ("top", "bottom") or not args[2].isdigit())):
             die(f"usage: gitreflector-admin categories {args[0]} KEY" + (" [N]" if args[0] in ("up", "down") else ""), 2)
@@ -222,7 +227,8 @@ def cmd_categories(cfg, args):
         args = []   # show the new order
         print(f"moved [{key}] to place {place + 1} of {len(keys)}. The tree view and cgit show it after the next hourly build.\n")
     if args:
-        die("usage: gitreflector-admin categories [add KEY \"Label\" [ICON] | up KEY [N] | down KEY [N] | top KEY | bottom KEY]", 2)
+        die("usage: gitreflector-admin categories [add KEY \"Label\" [ICON] | up KEY [N] | down KEY [N] | top KEY | bottom KEY"
+            " | auto [--apply | --pick]]", 2)
     if not cats.lines:
         print(f"no categories yet ({cfg['categories']}). Make one with: sudo gitreflector-admin categories add KEY \"Label\"")
     members, seen = cats.members(), set()
@@ -233,6 +239,91 @@ def cmd_categories(cfg, args):
     unsorted = sorted({r for _, _, r, active in read_repos(cfg["repos"]) if active and r and r.lower() not in seen}, key=str.lower)
     if unsorted:
         print(f"     {'(none)':<16} {len(unsorted):>5}  in no category: they go under Other (see: gitreflector-admin unsorted)")
+    return 0
+
+
+def words(name):
+    """The words in a repo or category name, lower case: "XCL-layer_v2" -> {"xcl", "layer", "v2"}."""
+    return {w for w in re.split(r"[^a-z0-9]+", re.sub(r"([a-z])([A-Z])", r"\1 \2", name).lower()) if w}
+
+
+def categories_auto(cfg, cats, args):
+    """Suggests a category for each repo in none. Strong: the hourly build already shows it
+    in one, because it's a fork or copy of repos there. Weaker: its name has a category's
+    key, or the name of a repo in it, as a word (xcl-layer -> [xcl])."""
+    if args not in ([], ["--apply"], ["--pick"]):
+        die("usage: gitreflector-admin categories auto [--apply | --pick]", 2)
+    if args == ["--pick"] and not sys.stdin.isatty():
+        die("--pick asks questions: run it in a terminal")
+    heads = cats.sections()
+    keys = [k for _, k, *_ in heads if k != "other"]
+    if not keys:
+        die("no categories to put repos in yet: make one with gitreflector-admin categories add KEY \"Label\"")
+    members = cats.members()
+    # Repos listed under [other] aren't sorted yet either
+    listed = {r.lower() for k, rs in members.items() if k != "other" for _, r in rs}
+    unsorted = sorted({r for _, _, r, active in read_repos(cfg["repos"]) if active and r and r.lower() not in listed}, key=str.lower)
+    try:
+        meta = {r["name"].lower(): r for r in json.loads(cfg["meta"].read_text("utf-8")).get("repos", [])}
+    except (OSError, ValueError):
+        meta = {}
+        print(f"note: no {cfg['meta']} yet, so only names are matched", file=sys.stderr)
+    # A category's words: its key, and the names of the repos in it (3 letters or more)
+    hints = {k: {k} | {r.split("/")[1].lower() for _, r in members.get(k, [])} for k in keys}
+    hints = {k: {w for w in ws if len(w) >= 3} for k, ws in hints.items()}
+    found = []   # (repo, key, why, strong)
+    for r in unsorted:
+        auto = (meta.get(r.lower()) or {}).get("auto") or {}
+        if auto.get("section") in keys:
+            found.append((r, auto["section"], auto["why"], True))
+            continue
+        name = r.split("/")[1]
+        ws = words(name) | {name.lower()}
+        hits = [k for k in keys if hints[k] & ws]
+        if len(hits) == 1:
+            found.append((r, hits[0], f"its name has \"{sorted(hints[hits[0]] & ws)[0]}\"", False))
+    if not found:
+        print(f"no suggestions for the {plural(len(unsorted), 'repo', 'repos')} in no category")
+        return 0
+    label = {k: (icon + " " if icon else "") + lab for _, k, lab, icon in heads}
+    width = max(len(r) for r, *_ in found)
+    chosen = []
+    for r, key, why, strong in found:
+        line = f"{r:<{width}}  -> [{key}] {label[key]}: {why}" + ("" if strong else " (name only)")
+        if args != ["--pick"]:
+            print(line)
+            chosen.append((r, key))
+            continue
+        print(line)
+        while True:
+            try:
+                a = input(f"  Put it in [{key}]? [y = yes, n = no, a category key, q = stop] ").strip()
+            except EOFError:
+                a = "q"
+            if a.lower() in ("y", "yes", "n", "no", "q") or a in keys:
+                break
+            print(f"  type y, n, q or one of: {', '.join(keys)}")
+        if a.lower() == "q":
+            break
+        if a.lower() in ("y", "yes") or a in keys:
+            chosen.append((r, key if a.lower() in ("y", "yes") else a))
+    strong_n = sum(1 for *_, s in found if s)
+    if args == []:
+        print(f"\n{plural(len(found), 'suggestion', 'suggestions')} for {plural(len(unsorted), 'repo', 'repos')} in no category "
+              f"({strong_n} from forks and copies, which the tree view and cgit already show there; "
+              f"{len(found) - strong_n} from names only). Write them into categories.txt with --apply, "
+              "or go through them one by one with --pick.")
+        return 0
+    if not chosen:
+        print("nothing chosen; nothing changed")
+        return 0
+    lower = {r.lower() for r, _ in chosen}
+    cats.lines = [l for l in cats.lines if l.split("#", 1)[0].strip().lower() not in lower]   # out of [other]
+    for r, key in chosen:   # same place as move: the end of the category
+        at = cats.end_of(key)
+        cats.lines[at:at] = [r]
+    cats.save()
+    print(f"\n{plural(len(chosen), 'repo', 'repos')} written into categories.txt. The tree view and cgit show it after the next hourly build.")
     return 0
 
 
@@ -266,8 +357,13 @@ def cmd_move(cfg, args):
 def cmd_unsorted(cfg, args):
     listed = {r.lower() for rs in Categories(cfg["categories"]).members().values() for _, r in rs}
     left = sorted({r for _, _, r, active in read_repos(cfg["repos"]) if active and r and r.lower() not in listed}, key=str.lower)
+    try:
+        meta = {r["name"].lower(): r for r in json.loads(cfg["meta"].read_text("utf-8")).get("repos", [])}
+    except (OSError, ValueError):
+        meta = {}
     for r in left:
-        print(r)
+        auto = (meta.get(r.lower()) or {}).get("auto")
+        print(r + (f"   (shown in [{auto['section']}]: {auto['why']})" if auto else ""))
     print(f"{len(left)} in no category. Sort them with: sudo gitreflector-admin move KEY owner/repo ...", file=sys.stderr)
     return 0
 
