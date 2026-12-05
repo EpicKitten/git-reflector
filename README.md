@@ -313,9 +313,10 @@ Three optional files next to `config.env` are read at every build:
 - `categories.txt`: `[key] Label | icon` starts a category, `owner/repo` lines under it
   belong to it; the rest go under Other. cgit groups repos the same way: the build writes
   a `cgitrc` file in each mirror, setting its section to the category's icon and label
-  (Other for the rest) and its name to `owner/repo`. cgit sorts the headings by their
-  text, so headings that start with an icon come after those that don't. Without `categories.txt`, cgit lists repos under
-  their owner. A mirror's `cgitrc` that you wrote yourself is left alone
+  (Other for the rest) and its name to `owner/repo`. Headings come in the same order as in
+  the file: cgit sorts them by their text, so each one starts with its place in the order,
+  written in characters that browsers don't draw. Without `categories.txt`, cgit lists
+  repos under their owner. A mirror's `cgitrc` that you wrote yourself is left alone
 - `milestones.txt`: `<time> | <name> | <note>` per line, drawn across every view and
   offered as "Since ..." on the contributors page; `by <time>` for an upper bound
 - `news.txt`: `<time> | good, bad or neutral | <title> | <link or note>` per line,
@@ -457,6 +458,9 @@ sudo gitreflector-admin check                      # problems in repos.txt and c
 ```sh
 sudo gitreflector-admin categories                       # each category and how many repos it has
 sudo gitreflector-admin categories add tools "Asset & file tools" 🧰   # a new category
+sudo gitreflector-admin categories up tools 2             # move a category 2 places up the pages
+sudo gitreflector-admin categories down tools             # ... or 1 place down
+sudo gitreflector-admin categories top tools              # ... or to the top (or bottom)
 sudo gitreflector-admin move tools owner/repo owner/other   # put repos in a category
 sudo gitreflector-admin unsorted                         # repos in no category (they show under Other)
 sudo gitreflector-admin check                            # problems in the lists
@@ -468,8 +472,11 @@ sudo gitreflector-admin trim --apply                     # ... fold them into on
 sudo gitreflector-admin trim --pick                      # ... choosing yourself which copy to keep
 ```
 
-- **Categories:** edits `categories.txt` in place, keeping its comments. The tree view and
-  cgit show the change after the next hourly build.
+- **Categories:** edits `categories.txt` in place, keeping its comments. `categories` lists
+  them numbered in page order. `up`, `down`, `top` and `bottom` move a whole category, with
+  its repos and the comment lines right above its heading. A repo listed in two categories
+  belongs to the first one, so moving a category can change where it shows (`check` lists
+  those). The tree view and cgit show the change after the next hourly build.
 - **Check** finds what would make the sync or the build go wrong: addresses it can't
   read, a repo listed twice or from two hosts (they would share one mirror folder),
   category lines it ignores, repos in two categories, and repos in a category but not in

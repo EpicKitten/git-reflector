@@ -317,11 +317,11 @@ def cgit_sections(mirrors, sections, section_of):
     owner. A cgitrc that does not start with CGITRC_MARK was written by hand
     and is left alone."""
     # The heading is the category's icon (when it has one) and label, as in the tree view
-    label = {s["key"]: " ".join(filter(None, (s.get("icon"), s["label"]))) for s in sections or []}
-    # cgit sorts headings by their bytes. Other goes last: an invisible TAG SPACE (U+E0020)
-    # in front of it sorts after every letter and emoji the other headings start with.
-    if "other" in label:
-        label["other"] = "\U000E0020" + label["other"]
+    # cgit sorts headings by their bytes, not in the order of categories.txt. Each heading
+    # starts with its place in that order written in invisible TAG DIGITs (U+E0030-E0039,
+    # which browsers don't draw), so cgit sorts them in the same order as the tree view.
+    rank = lambda i: "".join(chr(0xE0030 + int(d)) for d in f"{i:03d}")
+    label = {s["key"]: rank(i) + " ".join(filter(None, (s.get("icon"), s["label"]))) for i, s in enumerate(sections or [])}
     changed = 0
     for name, path in mirrors.items():
         want = label.get(section_of.get(name, "other"))

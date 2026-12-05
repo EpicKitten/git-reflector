@@ -4,6 +4,10 @@
   sudo gitreflector-admin categories                    each category and how many repos it has
   sudo gitreflector-admin categories add KEY "Label" [ICON]
                                                         a new category (before Other)
+  sudo gitreflector-admin categories up KEY [N]         move a category N places up the pages (1)
+  sudo gitreflector-admin categories down KEY [N]       ... or down
+  sudo gitreflector-admin categories top KEY            ... or to the top, or the bottom
+  sudo gitreflector-admin categories bottom KEY
   sudo gitreflector-admin move KEY owner/repo ...       put repos in category KEY
   sudo gitreflector-admin unsorted                      repos that no category lists
   sudo gitreflector-admin check [--online]              problems in repos.txt and categories.txt;
@@ -141,6 +145,35 @@ class Categories:
             end -= 1
         return end
 
+    def blocks(self):
+        """(preamble end, [(key, start, end)]): each category's lines, from the comment lines
+        right above its heading (with no blank line between) to where the next one starts."""
+        heads = self.sections()
+        starts = []
+        for i, key, *_ in heads:
+            start = i
+            while start > 0 and self.lines[start - 1].strip().startswith("#") and                     not SECTION.fullmatch(self.lines[start - 1].lstrip("# ").split("#", 1)[0].strip()):
+                start -= 1
+            starts.append((key, start))
+        out = [(key, start, starts[n + 1][1] if n + 1 < len(starts) else len(self.lines))
+               for n, (key, start) in enumerate(starts)]
+        return (starts[0][1] if starts else len(self.lines)), out
+
+    def reorder(self, key, place):
+        """Moves category key's block so it's the place-th (from 0) category."""
+        pre, blocks = self.blocks()
+        chunks = [self.lines[a:b] for _, a, b in blocks]
+        keys = [k for k, *_ in blocks]
+        i = keys.index(key)
+        for c in chunks:   # each block ends with one blank line, so they stay apart when moved
+            while c and not c[-1].strip():
+                c.pop()
+            c.append("")
+        chunk = chunks.pop(i)
+        chunks.insert(place, chunk)
+        body = [l for c in chunks for l in c]
+        self.lines = self.lines[:pre] + body[:-1]
+
     def save(self):
         with open(self.path, "w", encoding="utf-8", newline="\n") as f:   # same file: owner and mode stay
             f.write("\n".join(self.lines) + "\n")
@@ -169,18 +202,37 @@ def cmd_categories(cfg, args):
         cats.save()
         print(f"added [{key}] {label}. Put repos in it with: sudo gitreflector-admin move {key} owner/repo")
         return 0
+    if args and args[0] in ("up", "down", "top", "bottom"):
+        if len(args) not in (2, 3) or (len(args) == 3 and (args[0] in ("top", "bottom") or not args[2].isdigit())):
+            die(f"usage: gitreflector-admin categories {args[0]} KEY" + (" [N]" if args[0] in ("up", "down") else ""), 2)
+        keys = [k for _, k, *_ in cats.sections()]
+        key = args[1]
+        if key not in keys:
+            die(f"no category [{key}]; there are: {', '.join(keys) or 'none'}")
+        if keys.count(key) > 1:
+            die(f"[{key}] is in categories.txt more than once; take out the extra one first")
+        at, steps = keys.index(key), int(args[2]) if len(args) == 3 else 1
+        place = {"up": at - steps, "down": at + steps, "top": 0, "bottom": len(keys) - 1}[args[0]]
+        place = max(0, min(len(keys) - 1, place))
+        if place == at:
+            print(f"[{key}] is already {'at the top' if at == 0 else 'at the bottom' if at == len(keys) - 1 else 'there'}")
+            return 0
+        cats.reorder(key, place)
+        cats.save()
+        args = []   # show the new order
+        print(f"moved [{key}] to place {place + 1} of {len(keys)}. The tree view and cgit show it after the next hourly build.\n")
     if args:
-        die("usage: gitreflector-admin categories [add KEY \"Label\" [ICON]]", 2)
+        die("usage: gitreflector-admin categories [add KEY \"Label\" [ICON] | up KEY [N] | down KEY [N] | top KEY | bottom KEY]", 2)
     if not cats.lines:
         print(f"no categories yet ({cfg['categories']}). Make one with: sudo gitreflector-admin categories add KEY \"Label\"")
     members, seen = cats.members(), set()
-    for _, key, label, icon in cats.sections():
+    for n, (_, key, label, icon) in enumerate(cats.sections(), 1):
         repos = [r for _, r in members.get(key, []) if r.lower() not in seen]
         seen.update(r.lower() for r in repos)
-        print(f"{key:<16} {len(repos):>5}  {(icon + ' ') if icon else ''}{label}")
+        print(f"{n:>3}. {key:<16} {len(repos):>5}  {(icon + ' ') if icon else ''}{label}")
     unsorted = sorted({r for _, _, r, active in read_repos(cfg["repos"]) if active and r and r.lower() not in seen}, key=str.lower)
     if unsorted:
-        print(f"{'(none)':<16} {len(unsorted):>5}  in no category: they go under Other (see: gitreflector-admin unsorted)")
+        print(f"     {'(none)':<16} {len(unsorted):>5}  in no category: they go under Other (see: gitreflector-admin unsorted)")
     return 0
 
 
