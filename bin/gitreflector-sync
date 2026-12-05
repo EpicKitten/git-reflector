@@ -84,6 +84,34 @@ mkdir -p "$GONE_DIR"
 failed=0 ok=0 gone=0 i=0 low_space=0
 total=$(grep -cvE '^[[:space:]]*(#|$)' "$REPO_LIST" || true)
 log "sync start: $total repos"
+
+# Live status for the homepage's sync panel (served at /torrents/status.json): rewritten
+# before every repo, so visitors see a sync in progress, and at the end with what failed.
+# Failures show only the repo and a short reason; the details stay in the journal.
+STATUS_FILE=${STATUS_FILE:-${TORRENT_ROOT:+$TORRENT_ROOT/status.json}}
+[ -n "$STATUS_FILE" ] && [ -d "$(dirname "$STATUS_FILE")" ] || STATUS_FILE=""
+state=running st_started=$(date -u +%FT%TZ) st_finished="" st_done=0 st_skipped=0 current="" fails=()
+json_str() { local s=${1//\\/\\\\}; s=${s//\"/\\\"}; printf '"%s"' "$s"; }
+# fail_note <owner/repo> <short reason>
+fail_note() { fails+=("$1"$'\t'"$2"); }
+write_status() {
+    [ -n "$STATUS_FILE" ] || return 0
+    local f list="" n=0 fin=null
+    for f in "${fails[@]}"; do
+        n=$((n+1)); [ "$n" -gt 50 ] && break   # the first 50 are enough to show
+        list+="${list:+, }{\"repo\": $(json_str "${f%%$'\t'*}"), \"why\": $(json_str "${f#*$'\t'}")}"
+    done
+    [ -n "$st_finished" ] && fin="\"$st_finished\""
+    printf '{"state": "%s", "started": "%s", "updated": "%s", "finished": %s, "total": %d, "done": %d, "ok": %d, "gone": %d, "failed": %d, "skipped": %d, "current": %s, "failures": [%s]}\n' \
+        "$state" "$st_started" "$(date -u +%FT%TZ)" "$fin" "$total" "$st_done" "$ok" "$gone" "$failed" "$st_skipped" \
+        "$(json_str "$current")" "$list" > "$STATUS_FILE.tmp" 2>/dev/null \
+        && chmod 644 "$STATUS_FILE.tmp" && mv "$STATUS_FILE.tmp" "$STATUS_FILE"
+}
+# Stopped part way (the service was stopped, or the server shut down): say so, rather
+# than leave the panel saying a sync is running
+trap 'if [ "$state" = running ]; then state=interrupted st_finished=$(date -u +%FT%TZ) current=""; write_status; fi' EXIT
+trap 'exit 143' TERM INT HUP
+write_status
 pct=$(free_pct)
 if [ -n "$pct" ] && [ "$ALERT_PCT" -gt 0 ] && [ "$pct" -lt "$ALERT_PCT" ] && [ "$pct" -ge "$MIN_PCT" ]; then
     log "WARN disk low: only ${pct}% free (DISK_ALERT_PERCENT=$ALERT_PCT). The sync stops fetching below" \
@@ -108,15 +136,17 @@ while IFS= read -r line || [ -n "$line" ]; do
     u=${url%/}; u=${u%.git}
     repo=${u##*/}; rest=${u%/*}; owner=${rest##*/}
     if [ -z "$owner" ] || [ -z "$repo" ] || [ "$owner" = "$rest" ]; then
-        log "SKIP unparseable URL: $url"; failed=$((failed+1)); continue
+        log "SKIP unparseable URL: $url"; failed=$((failed+1)); fail_note "$url" "address not understood"; continue
     fi
+    current="$owner/$repo" st_done=$((i - 1))
+    write_status
     # Checked before every repo: fetches of existing repos fill the disk too
     pct=$(free_pct)
     if [ "$MIN_PCT" -gt 0 ] && [ -n "$pct" ] && [ "$pct" -lt "$MIN_PCT" ]; then
         left=$((total - i + 1))
         log "STOP only ${pct}% of the disk is free (MIN_FREE_PERCENT=$MIN_PCT): $(plural "$left" repo) not fetched this run." \
             "Free some space (sudo gitreflector-doctor shows what is big; gitreflector-admin trim retires copies)"
-        failed=$((failed + left)); low_space=1
+        failed=$((failed + left)); low_space=1 st_skipped=$left
         break
     fi
     if [ $(( i % ${PROGRESS_EVERY:-5} )) -eq 0 ]; then
@@ -153,7 +183,7 @@ while IFS= read -r line || [ -n "$line" ]; do
         free_mb=$(df -Pm "$MIRROR_ROOT" | awk 'NR==2 {print $4}')
         if [ "$free_mb" -lt "${MIN_FREE_MB:-2048}" ]; then
             log "SKIP $owner/$repo: only ${free_mb} MB free (MIN_FREE_MB=${MIN_FREE_MB:-2048})"
-            failed=$((failed+1)); continue
+            failed=$((failed+1)); fail_note "$owner/$repo" "not enough disk space to add it"; continue
         fi
         log "NEW  $owner/$repo"
         new=1 work="$parent/.$repo.git.partial"
@@ -161,7 +191,7 @@ while IFS= read -r line || [ -n "$line" ]; do
         rm -rf "$work"
         if ! { init_mirror "$work" "$url" 1 && git --git-dir="$work" config remote.origin.prune true; }; then
             log "FAIL $owner/$repo: could not create repo (disk full?)"
-            rm -rf "$work"; failed=$((failed+1)); continue
+            rm -rf "$work"; failed=$((failed+1)); fail_note "$owner/$repo" "could not create its folder"; continue
         fi
     fi
 
@@ -273,12 +303,18 @@ while IFS= read -r line || [ -n "$line" ]; do
             touch "$marker"; gone=$((gone+1))
         else
             log "FAIL $owner/$repo ($url): $(printf '%s' "$err" | tail -n 2 | tr '\n' ' ')"; failed=$((failed+1))
+            fail_note "$owner/$repo" "$( [ -d "$dir" ] && echo "fetch failed; the last copy is still here" || echo "first fetch failed")"
         fi
     fi
 done < "$REPO_LIST"
 
 log "sync done in $(dur $((SECONDS - started))): $ok ok, $gone gone upstream, $failed failed" \
     "$([ "$low_space" = 1 ] && echo "(stopped early: under MIN_FREE_PERCENT=$MIN_PCT free)")"
+if [ "$low_space" = 1 ]; then state=stopped; st_done=$((i - 1))
+elif [ "$failed" -gt 0 ]; then state=problems; st_done=$i
+else state=ok; st_done=$i; fi
+st_finished=$(date -u +%FT%TZ) current=""
+write_status
 
 # Public stats for the homepage (served at /torrents/stats.json)
 STATS_FILE=${STATS_FILE:-$TORRENT_ROOT/stats.json}

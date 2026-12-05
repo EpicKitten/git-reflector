@@ -173,7 +173,7 @@ rejects the new config. At the end it prints the commands to undo it.
 
 | URL | What |
 |---|---|
-| `/` | homepage: links, live stats, clone commands, feeds; a "Times in UTC / Local time" toggle that the tree view, timeline, contributors and archive follow too (UTC by default, kept in the visitor's browser) (the site's address is written into the page at install, so copies on archive.org still name this site) |
+| `/` | homepage: links, live stats, a sync status panel (syncing now with its progress, all synced, synced with problems and which repos failed, stopped early, interrupted or overdue), clone commands, feeds; a "Times in UTC / Local time" toggle that the tree view, timeline, contributors and archive follow too (UTC by default, kept in the visitor's browser) (the site's address is written into the page at install, so copies on archive.org still name this site) |
 | `/tree/` | tree view: list, and `graph/` for the full tree |
 | `/timeline/` | timeline (built with the tree view) |
 | `/contributors/` | contributors (built with the tree view) |
@@ -186,6 +186,7 @@ rejects the new config. At the end it prints the commands to undo it.
 | `/torrents/feed.xml` | RSS of snapshot torrents (for torrent clients) |
 | `/torrents/updates.xml` | RSS of repository updates (new backups, commits, removals) |
 | `/torrents/stats.json` | stats shown on the homepage, with the last and next sync |
+| `/torrents/status.json` | the sync status panel's data: rewritten before every repo while a sync runs, then its result and up to 50 failed repos with a short reason (the details stay in the journal) |
 | `/torrents/schedule.json` | when the last snapshot was built and when the next is due |
 | `/snapshots/latest/<owner>/<repo>.git` | clone the latest snapshot over plain HTTP |
 

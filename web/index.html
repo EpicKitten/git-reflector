@@ -11,12 +11,12 @@
 <style>
   :root {
     --bg: #f7f7f5; --fg: #1d1d1b; --muted: #6b6b66; --card: #ffffff;
-    --line: #e2e2dc; --accent: #2f6f4f; --accent-fg: #ffffff; --code: #efefea; --warn: #b3261e;
+    --line: #e2e2dc; --accent: #2f6f4f; --accent-fg: #ffffff; --code: #efefea; --warn: #b3261e; --caution: #8a5a00;
   }
   @media (prefers-color-scheme: dark) {
     :root {
       --bg: #141413; --fg: #ebebe6; --muted: #9a9a93; --card: #1d1d1b;
-      --line: #2e2e2b; --accent: #5fb88a; --accent-fg: #0d1f15; --code: #262624; --warn: #f2b8b5;
+      --line: #2e2e2b; --accent: #5fb88a; --accent-fg: #0d1f15; --code: #262624; --warn: #f2b8b5; --caution: #e3b341;
     }
   }
   * { box-sizing: border-box; }
@@ -83,6 +83,30 @@
   }
   .card.lapsed { border-color: var(--warn); }
   .card.lapsed .stat, .card.lapsed .stat b { color: var(--warn); }
+  /* Sync status: a coloured mark and line for what the hourly sync is doing, or last did */
+  .sync {
+    --tone: var(--muted); background: var(--card); border: 1px solid var(--line);
+    border-left: 4px solid var(--tone); border-radius: 10px; padding: 12px 16px; margin: 0 0 24px;
+  }
+  .sync[hidden] { display: none; }
+  .sync.good, .sync.run { --tone: var(--accent); }
+  .sync.caution { --tone: var(--caution); }
+  .sync.bad { --tone: var(--warn); }
+  .sync-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; }
+  .sync-head b { color: var(--tone); }
+  .sync .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--tone); align-self: center; flex: none; }
+  .sync.run .dot { animation: pulse 1.6s ease-in-out infinite; }
+  @keyframes pulse { 50% { opacity: .25; } }
+  @media (prefers-reduced-motion: reduce) { .sync.run .dot { animation: none; } }
+  #sync-when { font-size: 0.85rem; color: var(--muted); }
+  .sync p { margin: 4px 0 0; color: var(--muted); font-size: 0.9rem; }
+  .sync-bar { height: 6px; border-radius: 3px; background: var(--code); overflow: hidden; margin-top: 8px; }
+  .sync-bar[hidden], .sync details[hidden] { display: none; }
+  .sync-bar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .4s; }
+  .sync details { margin-top: 6px; font-size: 0.88rem; }
+  .sync summary { cursor: pointer; color: var(--accent); }
+  .sync ul { margin: 6px 0 0; padding-left: 20px; max-height: 14em; overflow-y: auto; color: var(--muted); }
+  .sync li b { color: var(--fg); font-weight: 600; overflow-wrap: anywhere; }
   section.how { margin-top: 36px; }
   section.how h2 { font-size: 1.05rem; margin: 0 0 10px; }
   pre {
@@ -109,6 +133,15 @@
     <div id="st-next-box" hidden><b id="st-next">&ndash;</b><span>next sync</span></div>
     <div id="st-gone-box" title="Deleted, made private or taken down on its git host"><b id="st-gone">&ndash;</b><span>inaccessible on its git host</span></div>
   </div>
+
+  <!-- What the hourly sync is doing now, or how its last run went (/torrents/status.json);
+       shown once a sync has written it -->
+  <section class="sync" id="sync" hidden aria-live="polite">
+    <div class="sync-head"><span class="dot" aria-hidden="true"></span><b id="sync-title"></b><span id="sync-when"></span></div>
+    <div class="sync-bar" id="sync-bar" hidden><i id="sync-fill"></i></div>
+    <p id="sync-detail"></p>
+    <details id="sync-fails" hidden><summary id="sync-fails-sum"></summary><ul id="sync-list"></ul></details>
+  </section>
 
   <div class="grid">
     <div class="card">
@@ -296,8 +329,88 @@
       (sizes.releases ? ", release files " + size(sizes.releases) : "");
   }
 
+  // Sync status panel: what the hourly sync is doing now, or how its last run went.
+  // The sync rewrites /torrents/status.json before every repo; while one runs, the
+  // panel checks it again every 30 seconds.
+  var syncTimer = null, syncWas = null;
+  function took(s) {
+    if (s < 60) return s + " s";
+    var m = Math.round(s / 60); if (m < 90) return m + " min";
+    return Math.floor(m / 60) + " h " + (m % 60) + " min";
+  }
+  function count(n, one, many) { return n.toLocaleString() + " " + (n === 1 ? one : many); }
+  function syncShow(s) {
+    var started = new Date(s.started), updated = new Date(s.updated);
+    var fin = s.finished ? new Date(s.finished) : null, now = Date.now();
+    var tone, title, when, tip, parts = [], running = s.state === "running";
+    var failed = s.failed - (s.skipped || 0);   // repos tried that failed; skipped ones aren't tried
+    var bar = document.getElementById("sync-bar");
+    bar.hidden = true;
+    if (running && now - updated.getTime() > 3 * 3600e3) {
+      tone = "bad"; title = "Sync stalled";
+      when = "no progress since " + clock(updated); tip = "Started " + stamp(started) + ", last progress " + stamp(updated);
+    } else if (running) {
+      tone = "run"; title = "Syncing now";
+      when = "started " + ago(started); tip = "Started " + stamp(started);
+      bar.hidden = false;
+      document.getElementById("sync-fill").style.width = (s.total ? 100 * s.done / s.total : 0) + "%";
+    } else {
+      when = "finished " + ago(fin);
+      tip = "Started " + stamp(started) + ", finished " + stamp(fin) + ", took " + took(Math.round((fin - started) / 1000));
+      if (s.state === "ok") { tone = "good"; title = "All synced"; }
+      else if (s.state === "problems") { tone = "caution"; title = "Synced, with problems"; }
+      else if (s.state === "stopped") { tone = "bad"; title = "Stopped early: the server's disk is nearly full"; }
+      else { tone = "caution"; title = "The last sync was interrupted"; }
+      // Runs start every hour: none finished for 3 hours means they have stopped
+      if (now - fin.getTime() > 3 * 3600e3) {
+        parts.push("Last run: " + title.charAt(0).toLowerCase() + title.slice(1));
+        tone = "bad"; title = "Sync overdue"; when = "the last one finished " + ago(fin);
+      }
+    }
+    if (running) parts.push(s.done.toLocaleString() + " of " + count(s.total, "repository", "repositories") + " checked");
+    parts.push(count(s.ok, "repository", "repositories") + " up to date" + (running ? " so far" : ""));
+    if (failed) parts.push(count(failed, "failed", "failed") + (running ? " so far" : "") + " (their last copies stay here)");
+    if (s.gone) parts.push(count(s.gone, "repository", "repositories") + " inaccessible on " + (s.gone === 1 ? "its" : "their") + " git host");
+    if (s.state === "interrupted") parts.push("stopped after " + s.done.toLocaleString() + " of " + s.total.toLocaleString());
+    if (s.skipped) parts.push(count(s.skipped, "repository", "repositories") + " not checked this time");
+    if (running && s.current && tone === "run") parts.push("now: " + s.current);
+
+    var box = document.getElementById("sync");
+    box.className = "sync " + tone;
+    set("sync-title", title);
+    set("sync-when", when);
+    document.getElementById("sync-when").title = tip;
+    set("sync-detail", parts.join(" · "));
+    var list = document.getElementById("sync-list"), fails = s.failures || [];
+    list.textContent = "";
+    fails.forEach(function (f) {
+      var li = document.createElement("li");
+      li.append(bold(f.repo), ": " + f.why);
+      list.append(li);
+    });
+    var more = s.failed - (s.skipped || 0) - fails.length;
+    if (more > 0) {
+      var li = document.createElement("li");
+      li.textContent = "and " + more.toLocaleString() + " more; the server's log lists them all";
+      list.append(li);
+    }
+    document.getElementById("sync-fails").hidden = !fails.length;
+    set("sync-fails-sum", fails.length === 1 && more <= 0 ? "Which one failed" : "Which ones failed");
+    box.hidden = false;
+
+    clearTimeout(syncTimer);
+    if (running) syncTimer = setTimeout(syncLoad, 30000);
+    // A sync just ended: the stats and cards above have new numbers
+    if (syncWas === "running" && !running) { syncWas = s.state; load(); return; }
+    syncWas = s.state;
+  }
+  function syncLoad() {
+    text("/torrents/status.json").then(function (t) { syncShow(JSON.parse(t)); }).catch(function () {});
+  }
+
   // Everything below that shows a time; run again when the time setting changes
   function load() {
+  syncLoad();
   // Live stats written by the hourly sync; falls back to the snapshot manifest
   text("/torrents/stats.json").then(function (t) {
     var st = JSON.parse(t);

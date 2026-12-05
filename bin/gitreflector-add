@@ -346,7 +346,7 @@ def sync_running():
 
 def fetch_now(urls):
     """Runs gitreflector-sync over just these repos, as the service's user. It reads the same
-    config, with REPO_LIST pointed at a list of these. Its stats for the homepage go to a
+    config, with REPO_LIST pointed at a list of these. Its stats and status for the homepage go to a
     scratch file: they would count only these repos. Returns the sync's exit status."""
     sync = shutil.which("gitreflector-sync") or "/usr/local/bin/gitreflector-sync"
     conf = os.environ.get("GITREFLECTOR_CONFIG", "/etc/gitreflector/config.env")
@@ -355,7 +355,8 @@ def fetch_now(urls):
         lst, cfg = Path(d) / "repos.txt", Path(d) / "config.env"
         lst.write_text("".join(u + "\n" for u in urls), "utf-8", newline="\n")
         cfg.write_text(f". {shlex.quote(conf)}\nREPO_LIST={shlex.quote(str(lst))}\n"
-                       f"STATS_FILE={shlex.quote(str(Path(d) / 'stats.json'))}\n", "utf-8", newline="\n")
+                       f"STATS_FILE={shlex.quote(str(Path(d) / 'stats.json'))}\n"
+                       f"STATUS_FILE={shlex.quote(str(Path(d) / 'status.json'))}\n", "utf-8", newline="\n")
         for f in (lst, cfg):
             os.chmod(f, 0o644)
         cmd = [sync]
