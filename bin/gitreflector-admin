@@ -26,6 +26,9 @@
   sudo gitreflector-admin trim --pick                   the same, choosing yourself which copy
                                                         to keep in each group
   sudo gitreflector-admin trim --redirects              write the redirects again from moved.txt
+  gitreflector-admin trim --auto                        with AUTO_TRIM=1, run by the hourly service
+                                                        after the build: retire new repos that are
+                                                        copies of repos already here
 
 Categories show in the tree view and cgit after the next hourly build (or run
 sudo -u gitreflector gitreflector-tree). The banner shows at once, on the homepage, the
@@ -56,7 +59,7 @@ URL = re.compile(r"(?:https?://|git@)\S+")
 
 def config():
     path = os.environ.get("GITREFLECTOR_CONFIG", "/etc/gitreflector/config.env")
-    names = ["REPO_LIST", "CATEGORIES", "TORRENT_ROOT", "MIRROR_ROOT", "STATE_DIR", "TREE_ROOT", "ARCHIVE_ROOT"]
+    names = ["REPO_LIST", "CATEGORIES", "TORRENT_ROOT", "MIRROR_ROOT", "STATE_DIR", "TREE_ROOT", "ARCHIVE_ROOT", "AUTO_TRIM"]
     script = 'set -a; . "$1" >/dev/null; shift; for n; do printf "%s=%s\\0" "$n" "${!n}"; done'
     out = subprocess.run([shutil.which("bash") or "bash", "-c", script, "config", path, *names],
                          capture_output=True, check=True).stdout
@@ -68,6 +71,8 @@ def config():
         "banner": Path(c.get("TORRENT_ROOT") or "/srv/www/torrents") / "banner.json",
         "mirrors": Path(c.get("MIRROR_ROOT") or "/srv/git/mirrors"),
         "gone": Path(c.get("STATE_DIR") or "/var/lib/gitreflector") / "gone",
+        "pending": Path(c.get("STATE_DIR") or "/var/lib/gitreflector") / "trim-pending",
+        "auto_trim": (c.get("AUTO_TRIM") or "0").strip() == "1",
         "meta": Path(c.get("TREE_ROOT") or "/srv/www/tree") / "data" / "meta.json",
         "moved": etc / "moved.txt",
         "archive": Path(c.get("ARCHIVE_ROOT") or "/srv/archive"),
@@ -615,7 +620,7 @@ def trim_plan(cfg):
         if d.get("kind") in ("same", "copy"):
             holds[name] = [o for o in d.get("of", []) if o in repos]
     if not holds:
-        return [], {}
+        return [], {}, {"reach": {}, "score": None, "repos": repos}
     listed = {r.lower() for _, _, r, active in read_repos(cfg["repos"]) if active and r}
     gone = {m.name.replace("@", "/", 1).lower() for m in cfg["gone"].iterdir()} if cfg["gone"].is_dir() else set()
     facts = {}
@@ -646,9 +651,10 @@ def trim_plan(cfg):
                            "key": (alive, commits, branches, r.get("latest") or 0, -born, name.lower())}
         return facts[name]["key"]
 
-    keep_of = {}
+    keep_of, reach = {}, {}
     for name in holds:
         seen, stack = {name}, [name]
+        reach[name] = seen
         while stack:   # every repo that holds it, directly or through another
             for o in holds.get(stack.pop(), []):
                 if o not in seen:
@@ -663,7 +669,7 @@ def trim_plan(cfg):
     for name, keep in keep_of.items():
         groups.setdefault(keep, []).append((name, repos[name]["dup"]["kind"]))
     plan = sorted(((k, sorted(v, key=lambda x: x[0].lower())) for k, v in groups.items()), key=lambda g: g[0].lower())
-    return plan, facts
+    return plan, facts, {"reach": reach, "score": score, "repos": repos}
 
 
 def day(t):
@@ -817,9 +823,72 @@ def retire(cfg, old, new, stamp):
     return None
 
 
+def trim_auto(cfg):
+    """AUTO_TRIM=1: run by the hourly service after the tree build. Retires repos that
+    gitreflector-add added since (by hand or from REPO_SOURCES) and that turn out to be the
+    same as, or a copy of, a repo that was already here: into the best of those. It never
+    retires a repo that was here before; where a new repo is the better copy, or only other
+    new repos hold it, it says so and leaves the choice to trim --pick."""
+    path = cfg["pending"]
+    if not cfg["auto_trim"] or not path.is_file() or not cfg["meta"].is_file():
+        return 0
+    now = int(time.time())
+    pending = {}
+    for line in path.read_text("utf-8").splitlines():
+        f = line.split()
+        if f and REPO.fullmatch(f[0]):
+            pending.setdefault(f[0].lower(), (f[0], int(f[1]) if len(f) > 1 and f[1].isdigit() else now))
+    if not pending:
+        return 0
+    plan, facts, extra = trim_plan(cfg)
+    reach, score, built = extra["reach"], extra["score"], {n.lower(): n for n in extra["repos"]}
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    left, done, failed = {}, 0, 0
+    for low, (name, since) in pending.items():
+        real = built.get(low)
+        if real is None:
+            # Not in a build yet (fetched later, or failing): wait up to a week for it
+            if now - since < 7 * 86400:
+                left[low] = (name, since)
+            continue
+        if real not in reach:
+            bigger = [o for o, seen in reach.items() if real in seen and o.lower() not in pending]
+            if bigger:
+                print(f"note: {real} (new) has everything {', '.join(sorted(bigger)[:3])} {'has' if len(bigger) == 1 else 'have'}, "
+                      "and more; nothing retired. Choose with: gitreflector-admin trim --pick")
+            continue   # it has work of its own
+        # Only into a copy that is still fetched: a frozen one would stop its updates
+        holders = [o for o in reach[real] if o != real and o.lower() not in pending
+                   and (cfg["mirrors"] / f"{o}.git").is_dir() and score(o) and facts[o]["alive"]]
+        if not holders:
+            print(f"note: {real} is a copy of other new repos, or of mirrors no longer fetched, only; nothing retired. "
+                  "Choose with: gitreflector-admin trim --pick")
+            continue
+        keep = max(holders, key=score)
+        err = retire(cfg, real, keep, stamp)
+        if err:
+            failed += 1
+            print(f"PROBLEM  {real}: {err}")
+            left[low] = (name, since)   # try again next run
+        else:
+            done += 1
+            print(f"retired  {real} -> {keep} (new, and a copy of it)")
+    tmp = path.with_name(".trim-pending.tmp")
+    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+        f.write("".join(f"{n} {t}\n" for n, t in left.values()))
+    os.replace(tmp, path)
+    if done:
+        write_redirects(cfg)
+        print(f"auto-trim: {done} new {'repo was a copy' if done == 1 else 'repos were copies'} of repos already here, retired. "
+              "The tree view and cgit leave them out after the next build.")
+    return 1 if failed else 0
+
+
 def cmd_trim(cfg, args):
     if args == ["--redirects"]:
         return 0 if write_redirects(cfg) else 1
+    if args == ["--auto"]:
+        return trim_auto(cfg)
     if args not in ([], ["--apply"], ["--pick"]):
         die("usage: gitreflector-admin trim [--apply | --pick | --redirects]", 2)
     apply = args in (["--apply"], ["--pick"])
@@ -829,7 +898,7 @@ def cmd_trim(cfg, args):
         state = subprocess.run(["systemctl", "is-active", "gitreflector.service"], capture_output=True, text=True).stdout.strip()
         if state in ("active", "activating", "reloading"):
             die("the hourly sync is running right now; try again when it's done (systemctl status gitreflector)")
-    plan, facts = trim_plan(cfg)
+    plan, facts, _ = trim_plan(cfg)
     if not plan:
         print("nothing to trim: no repo is the same as, or a copy of, another (as of the last tree build)")
         return 0

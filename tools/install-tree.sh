@@ -59,8 +59,8 @@ if ! grep -q '^ARCHIVE_ROOT=' "$CONFIG"; then
 fi
 if ! grep -q 'REPO_SOURCES' "$CONFIG"; then
     # Commented out, as in the repo's config.env: nothing changes until it's set
-    { echo; sed -n '/^# Pages or JSON files whose repos are added/,/^#SOURCE_MAX_NEW=/p' config.env; } >> "$CONFIG"
-    echo "    added the REPO_SOURCES settings (commented out: repos from a tracker page or JSON file)"
+    { echo; sed -n '/^# Pages or JSON files whose repos are added/,/^#AUTO_TRIM=/p' config.env; } >> "$CONFIG"
+    echo "    added the REPO_SOURCES and AUTO_TRIM settings (commented out: repos from a tracker, and trimming new copies)"
 fi
 # shellcheck source=/dev/null
 . "$CONFIG"
@@ -250,6 +250,14 @@ if ! grep -q 'gitreflector-add --sources' "$UNIT"; then
         echo "    Repo sources (REPO_SOURCES) are read before each sync"
     else
         echo "!!  could not add the REPO_SOURCES step to $UNIT (no ExecStart=-/usr/local/bin/gitreflector-sync line)"
+    fi
+fi
+if ! grep -q 'gitreflector-admin trim --auto' "$UNIT"; then
+    sed -i 's|^ExecStart=-/usr/local/bin/gitreflector-tree$|&\nExecStart=+-/usr/local/bin/gitreflector-admin trim --auto|' "$UNIT"
+    if grep -q 'gitreflector-admin trim --auto' "$UNIT"; then
+        echo "    Auto-trim (AUTO_TRIM) runs after the tree build"
+    else
+        echo "!!  could not add the AUTO_TRIM step to $UNIT (no ExecStart=-/usr/local/bin/gitreflector-tree line)"
     fi
 fi
 # The service may only write where ReadWritePaths says; add each folder unless it's inside one

@@ -419,6 +419,7 @@ is served for any domain without its own file.
 | `DOMAIN`, `SCHEME` | | public address, used in clone URLs, web seeds, feeds |
 | `REPO_SOURCES` | | pages or JSON files (space-separated) whose repos are added to `repos.txt` before each sync; `URL#key,key` takes only those lists of a JSON file |
 | `SOURCE_MAX_NEW` | `50` | most new repos `REPO_SOURCES` adds in one run |
+| `AUTO_TRIM` | `0` | `1` = after each build, retire repos added with `gitreflector-add` (by hand or from `REPO_SOURCES`) that are copies of repos already here |
 | `KEEP_SNAPSHOTS` | `1` | snapshots to keep |
 | `TORRENT_EVERY_HOURS` | `12` | hours between torrent snapshots, from midnight UTC |
 | `WEBSEED` | `1` | add the HTTP web seed to torrents |
@@ -533,6 +534,15 @@ sudo gitreflector-admin trim --pick                      # ... choosing yourself
   its own branches.
 
   Forks with work of their own are left alone. It won't run while the hourly sync does.
+
+  With `AUTO_TRIM=1` in `config.env`, the hourly service runs `trim --auto` after the
+  tree build. It looks only at repos `gitreflector-add` added since (by hand or from
+  `REPO_SOURCES`, noted in `STATE_DIR/trim-pending`): a new repo that is the same as, or a
+  copy of, a repo that was already here and is still fetched is retired into it, the same
+  way as above. It never retires a repo that was here before. Where a new repo is the
+  bigger copy, or only copies of other new repos or of frozen mirrors hold it, it leaves
+  both and says so in the log: choose with `trim --pick`. A new repo not in a build after
+  a week is no longer watched.
   To undo one, move its folder back from the attic, uncomment its line, delete its line
   in `moved.txt` and run `sudo gitreflector-admin trim --redirects`.
 

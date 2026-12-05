@@ -45,6 +45,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -73,14 +74,27 @@ OWNER_REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}")
 
 
 def config():
-    """REPO_LIST and CATEGORIES from config.env, read the way the shell scripts read it."""
+    """REPO_LIST, CATEGORIES and the list of new repos for trim --auto (in STATE_DIR) from
+    config.env, read the way the shell scripts read it."""
     path = os.environ.get("GITREFLECTOR_CONFIG", "/etc/gitreflector/config.env")
     script = 'set -a; . "$1" >/dev/null; shift; for n; do printf "%s=%s\\0" "$n" "${!n}"; done'
     bash = shutil.which("bash") or "bash"
-    out = subprocess.run([bash, "-c", script, "config", path, "REPO_LIST", "CATEGORIES"], capture_output=True, check=True).stdout
+    out = subprocess.run([bash, "-c", script, "config", path, "REPO_LIST", "CATEGORIES", "STATE_DIR"],
+                         capture_output=True, check=True).stdout
     c = dict(kv.split("=", 1) for kv in out.decode("utf-8", "replace").split("\0") if "=" in kv)
     etc = Path(path).parent
-    return Path(c.get("REPO_LIST") or etc / "repos.txt"), Path(c.get("CATEGORIES") or etc / "categories.txt")
+    return (Path(c.get("REPO_LIST") or etc / "repos.txt"), Path(c.get("CATEGORIES") or etc / "categories.txt"),
+            Path(c.get("STATE_DIR") or "/var/lib/gitreflector") / "trim-pending")
+
+
+def note_new(pending, keys):
+    """Notes repos just added, for gitreflector-admin trim --auto (AUTO_TRIM=1): after the
+    next build it retires the ones that are copies of a repo already here."""
+    if not keys or not pending.parent.is_dir():
+        return
+    now = int(time.time())
+    with open(pending, "a", encoding="utf-8", newline="\n") as f:
+        f.write("".join(f"{k} {now}\n" for k in keys))
 
 
 def trimmed():
@@ -359,7 +373,7 @@ def main(argv):
         print("nothing to add: give addresses, or -f FILE (see --help)", file=sys.stderr)
         return 2
 
-    repo_list, cats = config()
+    repo_list, cats, pending = config()
     if category is not None:
         if not cats.is_file():
             print(f"no {cats}: make it first, or leave out -c", file=sys.stderr)
@@ -451,6 +465,7 @@ def main(argv):
                 for src, urls in groups.items():
                     f.write(f"# added {stamp} " + (f"from {src}" if src else "with gitreflector-add") + "\n"
                             + "".join(u + "\n" for u in urls))
+        note_new(pending, [normalize(u)[1] for u in new])
         placed = add_to_category(cats, category, keys) if category is not None and keys else []
     except PermissionError as e:
         print(f"cannot write {e.filename}: run it with sudo", file=sys.stderr)

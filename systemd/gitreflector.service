@@ -22,6 +22,9 @@ ExecStartPre=+-/usr/local/bin/gitreflector-add --sources
 ExecStart=-/usr/local/bin/gitreflector-sync
 ExecStart=-/usr/local/bin/gitreflector-github
 ExecStart=-/usr/local/bin/gitreflector-tree
+# AUTO_TRIM=1: retire new repos that turned out to be copies of ones already here. As
+# root ("+"), like the step before the sync: it edits repos.txt and reloads nginx.
+ExecStart=+-/usr/local/bin/gitreflector-admin trim --auto
 ExecStart=/usr/local/bin/gitreflector-torrent
 
 NoNewPrivileges=yes
