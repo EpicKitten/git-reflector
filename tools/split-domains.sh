@@ -51,9 +51,9 @@ first(r'SCRIPT_FILENAME\s+(\S*/cgit[^;\s]*);', 'CGIT_CGI')
 first(r'SCRIPT_FILENAME\s+(\S*git-http-backend);', 'GIT_HTTP_BACKEND')
 first(r'fastcgi_pass\s+([^;\s]+);', 'FCGI')
 first(r'GIT_PROJECT_ROOT\s+([^;\s]+);', 'MIRROR_ROOT')
-first(r'location \^~ /cgit-static/ \{\s*alias\s+([^;\s]+?)/?;', 'CGIT_STATIC')
-first(r'location \^~ /torrents/ \{\s*alias\s+([^;\s]+?)/?;', 'TORRENT_ROOT')
-first(r'location \^~ /snapshots/ \{\s*alias\s+([^;\s]+?)/?;', 'SNAPSHOT_ROOT')
+first(r'location \^~ /cgit-static/ \{[^}]*?\balias\s+([^;\s]+?)/?;', 'CGIT_STATIC')
+first(r'location \^~ /torrents/ \{[^}]*?\balias\s+([^;\s]+?)/?;', 'TORRENT_ROOT')
+first(r'location \^~ /snapshots/ \{[^}]*?\balias\s+([^;\s]+?)/?;', 'SNAPSHOT_ROOT')
 PY
 )
 for v in OLD_CERT OLD_KEY CGIT_CGI GIT_HTTP_BACKEND FCGI MIRROR_ROOT CGIT_STATIC TORRENT_ROOT SNAPSHOT_ROOT; do
