@@ -465,6 +465,7 @@ sudo gitreflector-admin banner "Maintenance tonight at 22:00 UTC" --warning --li
 sudo gitreflector-admin banner --clear
 sudo gitreflector-admin trim                             # repos that are copies of another
 sudo gitreflector-admin trim --apply                     # ... fold them into one and retire the rest
+sudo gitreflector-admin trim --pick                      # ... choosing yourself which copy to keep
 ```
 
 - **Categories:** edits `categories.txt` in place, keeping its comments. The tree view and
@@ -491,6 +492,22 @@ sudo gitreflector-admin trim --apply                     # ... fold them into on
      `/etc/nginx/gitreflector-moved.inc`, runs `nginx -t` and reloads nginx. The retired
      repo's cgit pages and clone address then redirect to the kept copy, and tree view
      links to it open the kept copy.
+
+  With `--pick` you choose the copy to keep in each group yourself (or skip the group).
+  Each copy lists what speaks for it and against it, where that sets it apart from the
+  others:
+  - for: it's the original (the others are forks of it on GitHub), it has the newest
+    commit, the oldest first commit, the most commits, branches or stars, it was made or
+    pushed to first or last on its git host, it was mirrored here first, it's in a
+    category, it has a description, it's still fetched;
+  - against: it's a fork, it's archived or gone from its git host, it's no longer in
+    `repos.txt`, it has fewer commits than another copy.
+
+  What the git host says (fork, stars, dates) comes from the repo archive, so it's there
+  only for GitHub repos that `gitreflector-github` has saved. Nothing changes until you
+  answer yes at the end. If you keep a copy with fewer commits than another, those
+  commits are still kept in it under `refs/forks/`, but cgit and the tree view show only
+  its own branches.
 
   Forks with work of their own are left alone. It won't run while the hourly sync does.
   To undo one, move its folder back from the attic, uncomment its line, delete its line

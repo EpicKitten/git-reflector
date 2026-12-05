@@ -16,6 +16,8 @@
                                                         another, and which copy would be kept
   sudo gitreflector-admin trim --apply                  fold each extra copy into the kept one,
                                                         retire it, and redirect its addresses
+  sudo gitreflector-admin trim --pick                   the same, choosing yourself which copy
+                                                        to keep in each group
   sudo gitreflector-admin trim --redirects              write the redirects again from moved.txt
 
 Categories show in the tree view and cgit after the next hourly build (or run
@@ -47,7 +49,7 @@ URL = re.compile(r"(?:https?://|git@)\S+")
 
 def config():
     path = os.environ.get("GITREFLECTOR_CONFIG", "/etc/gitreflector/config.env")
-    names = ["REPO_LIST", "CATEGORIES", "TORRENT_ROOT", "MIRROR_ROOT", "STATE_DIR", "TREE_ROOT"]
+    names = ["REPO_LIST", "CATEGORIES", "TORRENT_ROOT", "MIRROR_ROOT", "STATE_DIR", "TREE_ROOT", "ARCHIVE_ROOT"]
     script = 'set -a; . "$1" >/dev/null; shift; for n; do printf "%s=%s\\0" "$n" "${!n}"; done'
     out = subprocess.run([shutil.which("bash") or "bash", "-c", script, "config", path, *names],
                          capture_output=True, check=True).stdout
@@ -61,6 +63,7 @@ def config():
         "gone": Path(c.get("STATE_DIR") or "/var/lib/gitreflector") / "gone",
         "meta": Path(c.get("TREE_ROOT") or "/srv/www/tree") / "data" / "meta.json",
         "moved": etc / "moved.txt",
+        "archive": Path(c.get("ARCHIVE_ROOT") or "/srv/archive"),
         "nginx": Path(os.environ.get("GITREFLECTOR_NGINX_MOVED", "/etc/nginx/gitreflector-moved.inc")),
     }
 
@@ -468,6 +471,7 @@ def trim_plan(cfg):
     listed = {r.lower() for _, _, r, active in read_repos(cfg["repos"]) if active and r}
     gone = {m.name.replace("@", "/", 1).lower() for m in cfg["gone"].iterdir()} if cfg["gone"].is_dir() else set()
     facts = {}
+    label = {x.get("key"): x.get("label") for x in meta.get("sections") or [] if isinstance(x, dict)}
 
     def score(name):
         """Higher is the better copy to keep: still fetched, most commits, most branches,
@@ -481,8 +485,17 @@ def trim_plan(cfg):
             except (RuntimeError, OSError):
                 commits, branches, born = -1, 0, time.time()
             alive = name.lower() in listed and name.lower() not in gone
-            facts[name] = {"commits": commits, "branches": branches, "alive": alive,
-                           "key": (alive, commits, branches, repos[name].get("latest") or 0, -born, name.lower())}
+            try:   # what the repo archive saved from GitHub's API, if anything
+                host = json.loads((cfg["archive"] / name / "repo.json").read_text("utf-8"))
+            except (OSError, ValueError):
+                host = {}
+            r = repos[name]
+            facts[name] = {"commits": commits, "branches": branches, "alive": alive, "born": born,
+                           "listed": name.lower() in listed, "gone": name.lower() in gone,
+                           "latest": r.get("latest") or 0, "first": ((r.get("about") or {}).get("first") or {}).get("t") or 0,
+                           "section": label.get(r.get("section")) if r.get("section") != "other" else None,
+                           "host": host if isinstance(host, dict) else {},
+                           "key": (alive, commits, branches, r.get("latest") or 0, -born, name.lower())}
         return facts[name]["key"]
 
     keep_of = {}
@@ -503,6 +516,108 @@ def trim_plan(cfg):
         groups.setdefault(keep, []).append((name, repos[name]["dup"]["kind"]))
     plan = sorted(((k, sorted(v, key=lambda x: x[0].lower())) for k, v in groups.items()), key=lambda g: g[0].lower())
     return plan, facts
+
+
+def day(t):
+    return time.strftime("%Y-%m-%d", time.gmtime(t)) if t else "?"
+
+
+def host_day(text):
+    """The date part of a time from GitHub's API (2024-05-01T12:00:00Z), or None."""
+    return text[:10] if isinstance(text, str) and re.match(r"\d{4}-\d\d-\d\d", text) else None
+
+
+def reasons(names, facts):
+    """{name: ([reasons to keep it], [reasons not to])} for the copies in one group. A fact
+    counts as a reason only where it sets that copy apart from the others."""
+    out = {n: ([], []) for n in names}
+
+    def only(value, best, say):
+        """say(n) for the one copy whose value is best (max or min), if just one has it."""
+        vals = {n: value(n) for n in names if value(n) is not None}
+        if len(vals) < 2 or len(set(vals.values())) < 2:
+            return
+        top = best(vals.values())
+        winners = [n for n, v in vals.items() if v == top]
+        if len(winners) == 1:
+            out[winners[0]][0].append(say(winners[0]))
+
+    f = facts
+    # Who copied whom: GitHub says which repo is a fork, and of what (from the repo archive)
+    for n in names:
+        h = f[n]["host"]
+        kids = [m for m in names if m != n and f[m]["host"].get("parent") == n]
+        if kids:
+            out[n][0].append(f"the original: {', '.join(kids)} {'is a fork' if len(kids) == 1 else 'are forks'} of it")
+        elif h.get("fork") is False and any(f[m]["host"].get("fork") for m in names if m != n):
+            out[n][0].append("not a fork on its git host (the others are)")
+        if h.get("fork"):
+            out[n][1].append(f"a fork of {h['parent']}" if h.get("parent") else "a fork on its git host")
+    only(lambda n: f[n]["latest"] or None, max, lambda n: f"newest commit ({day(f[n]['latest'])})")
+    only(lambda n: f[n]["first"] or None, min, lambda n: f"oldest history: first commit {day(f[n]['first'])}")
+    only(lambda n: f[n]["commits"], max, lambda n: f"most commits ({f[n]['commits']})")
+    only(lambda n: f[n]["branches"], max, lambda n: f"most branches ({f[n]['branches']})")
+    only(lambda n: f[n]["host"].get("stargazers_count"), max, lambda n: f"most stars on its git host ({f[n]['host']['stargazers_count']})")
+    only(lambda n: host_day(f[n]["host"].get("created_at")), min, lambda n: f"made first on its git host ({host_day(f[n]['host']['created_at'])})")
+    only(lambda n: host_day(f[n]["host"].get("pushed_at")), max, lambda n: f"pushed to most recently ({host_day(f[n]['host']['pushed_at'])})")
+    only(lambda n: day(f[n]["born"]), min, lambda n: f"mirrored here first ({day(f[n]['born'])})")
+    for n in names:
+        if f[n]["section"] and not all(f[m]["section"] == f[n]["section"] for m in names):
+            out[n][0].append(f"in a category ({f[n]['section']})")
+        if f[n]["host"].get("description") and not all(f[m]["host"].get("description") for m in names):
+            out[n][0].append("has a description")
+        if f[n]["alive"] and not all(f[m]["alive"] for m in names):
+            out[n][0].append("still fetched")
+        if f[n]["gone"]:
+            out[n][1].append("gone from its git host: no new commits will come")
+        elif not f[n]["listed"]:
+            out[n][1].append("not in repos.txt: no longer fetched")
+        if f[n]["host"].get("archived"):
+            out[n][1].append("archived (read-only) on its git host")
+        more = [m for m in names if f[m]["commits"] > f[n]["commits"]]
+        if more:
+            out[n][1].append(f"fewer commits than {', '.join(more)}")
+    return out
+
+
+def pick(plan, facts):
+    """Asks, group by group, which copy to keep. Returns [(keep, [(retire, kind)])]."""
+    chosen = []
+    for g, (keep, rest) in enumerate(plan, 1):
+        names = [keep] + [n for n, _ in rest]
+        kinds = dict(rest)
+        why = reasons(names, facts)
+        print(f"\nGroup {g} of {len(plan)}: {len(names)} copies of the same work")
+        for i, n in enumerate(names, 1):
+            f = facts[n]
+            print(f"  {i}) {n}" + ("   (suggested)" if n == keep else ""))
+            for r in why[n][0]:
+                print(f"       + {r}")
+            for r in why[n][1]:
+                print(f"       - {r}")
+            print(f"         {plural(f['commits'], 'commit', 'commits')}, {plural(f['branches'], 'branch', 'branches')}, "
+                  f"first commit {day(f['first'])}, newest {day(f['latest'])}")
+        while True:
+            try:
+                a = input(f"Keep which? [1-{len(names)}, Enter = 1, s = skip this group, q = stop here] ").strip().lower()
+            except EOFError:
+                a = "q"
+            if a in ("", "1") or (a.isdigit() and 1 <= int(a) <= len(names)) or a in ("s", "q"):
+                break
+            print("  type a number from the list, s or q")
+        if a == "q":
+            break
+        if a == "s":
+            continue
+        k = names[int(a or 1) - 1]
+        # A copy that is the same as, or a copy of, another one: from the kept copy's side
+        chosen.append((k, [(n, kinds.get(n, "copy" if facts[n]["commits"] > facts[k]["commits"] else "same"))
+                           for n in names if n != k]))
+        more = [n for n in names if facts[n]["commits"] > facts[k]["commits"]]
+        if more:
+            print(f"  note: {', '.join(more)} {'has' if len(more) == 1 else 'have'} commits that {k} doesn't. They are kept in it "
+                  "under refs/forks/, but cgit and the tree view show only its own branches.")
+    return chosen
 
 
 def retire(cfg, old, new, stamp):
@@ -557,9 +672,11 @@ def retire(cfg, old, new, stamp):
 def cmd_trim(cfg, args):
     if args == ["--redirects"]:
         return 0 if write_redirects(cfg) else 1
-    if args not in ([], ["--apply"]):
-        die("usage: gitreflector-admin trim [--apply | --redirects]", 2)
-    apply = args == ["--apply"]
+    if args not in ([], ["--apply"], ["--pick"]):
+        die("usage: gitreflector-admin trim [--apply | --pick | --redirects]", 2)
+    apply = args in (["--apply"], ["--pick"])
+    if args == ["--pick"] and not sys.stdin.isatty():
+        die("--pick asks questions: run it in a terminal")
     if apply and shutil.which("systemctl"):
         state = subprocess.run(["systemctl", "is-active", "gitreflector.service"], capture_output=True, text=True).stdout.strip()
         if state in ("active", "activating", "reloading"):
@@ -569,18 +686,32 @@ def cmd_trim(cfg, args):
         print("nothing to trim: no repo is the same as, or a copy of, another (as of the last tree build)")
         return 0
     words = {"same": "the same main line", "copy": "everything on its main line is in the kept copy"}
+    if args == ["--pick"]:
+        plan = pick(plan, facts)
+        n = sum(len(rest) for _, rest in plan)
+        if not n:
+            print("\nnothing chosen; nothing changed")
+            return 0
+        print("\nYou chose:")
     for keep, rest in plan:
         f = facts[keep]
         print(f"keep    {keep}  ({plural(f['commits'], 'commit', 'commits')}, {plural(f['branches'], 'branch', 'branches')}"
               + ("" if f["alive"] else "; not fetched any more") + ")")
         for old, kind in rest:
-            print(f"  retire {old}: {words[kind]}")
+            print(f"  retire {old}" + ("" if args == ["--pick"] else f": {words[kind]}"))
     n = sum(len(rest) for _, rest in plan)
     if not apply:
         print(f"\n{plural(n, 'repo', 'repos')} to retire into {plural(len(plan), 'kept copy', 'kept copies')}. "
-              "Run again with --apply to do it. Their branches and tags are kept in the kept copy, "
-              "under refs/forks/<owner>/<repo>/.")
+              "Run again with --apply to do it, or with --pick to choose which copy to keep in each group. "
+              "Their branches and tags are kept in the kept copy, under refs/forks/<owner>/<repo>/.")
         return 0
+    if args == ["--pick"]:
+        try:
+            if input(f"Retire {plural(n, 'repo', 'repos')} now? [y/N] ").strip().lower() not in ("y", "yes"):
+                print("nothing changed")
+                return 0
+        except EOFError:
+            return 0
     stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     done, failed = 0, 0
     print()
