@@ -62,6 +62,7 @@ tools/install-tree.sh  add the tree view to an existing install
 tools/nginx-well-known.py  gives each server block the fallback /.well-known/ needs
 tools/import-mirrors.sh   import bare mirrors made elsewhere into the mirror tree
 tools/move-server.sh   move the install, with every mirror, to a new computer
+tools/check-os.sh      setup: stops early on a release too old for git-reflector
 tools/selinux-fix.sh   Fedora: show (and optionally allow) SELinux denials
 docker/                the Docker image (Dockerfile), its start script (entrypoint.sh),
                        hourly run (gitreflector-run), systemctl stand-in, nginx.conf,
@@ -77,6 +78,11 @@ nano repos.txt     # your upstream URLs
 sudo ./setup-fedora.sh        # or: sudo ./setup-debian.sh
 sudo systemctl start --no-block gitreflector.service; journalctl -fu gitreflector
 ```
+
+It runs on Debian 12+, Ubuntu 22.04+, Fedora 38+, and RHEL, Alma, Rocky or CentOS Stream
+9+ (with EPEL). Setup checks that first and stops, before installing anything, on an
+older release: those lack packages it needs (fcgiwrap, cgit) or have a git or Python
+too old for it (it needs git 2.32+ and Python 3.9+).
 
 Run the scripts from the repo folder. The repo list on the server is
 `/etc/gitreflector/repos.txt`; re-running setup never overwrites it.

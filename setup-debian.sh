@@ -8,9 +8,12 @@ cd "$(dirname "$0")"
 # shellcheck source=config.env
 . ./config.env
 
+# A release too old for git-reflector stops here, before anything is installed
+tools/check-os.sh
 echo "==> Installing packages"
 apt-get update -q
 apt-get install -y -q --no-install-recommends git nginx fcgiwrap cgit mktorrent ca-certificates python3
+tools/check-os.sh --tools
 if [ "$SEED_WITH_TRANSMISSION" = 1 ]; then
     apt-get install -y -q --no-install-recommends transmission-daemon transmission-cli
 fi

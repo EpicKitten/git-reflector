@@ -10,10 +10,13 @@ cd "$(dirname "$0")"
 # shellcheck source=config.env
 . ./config.env
 
+# A release too old for git-reflector stops here, before anything is installed
+tools/check-os.sh
 echo "==> Installing packages"
 pkgs=(git-core nginx fcgiwrap cgit mktorrent python3 policycoreutils-python-utils)
 [ "$SEED_WITH_TRANSMISSION" = 1 ] && pkgs+=(transmission-daemon transmission-cli)
 dnf install -y --setopt=install_weak_deps=False "${pkgs[@]}"
+tools/check-os.sh --tools
 
 echo "==> Detecting paths"
 CGIT_CGI=""
