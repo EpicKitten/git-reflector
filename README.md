@@ -60,6 +60,7 @@ tools/add-keybase.sh   publish a Keybase proof (keybase.txt) for one of the doma
 tools/install-tree.sh  add the tree view to an existing install
 tools/nginx-well-known.py  gives each server block the fallback /.well-known/ needs
 tools/import-mirrors.sh   import bare mirrors made elsewhere into the mirror tree
+tools/move-server.sh   move the install, with every mirror, to a new computer
 tools/selinux-fix.sh   Fedora: show (and optionally allow) SELinux denials
 ```
 
@@ -114,6 +115,54 @@ repository needs nothing; a private one needs a read-only deploy key (SSH, witho
 passphrase) or a stored token for that user. Anyone who can push to the repository
 can change what runs on the server as root, so keep push access to people you trust,
 or set `AUTO_UPDATE=0` and run `update.sh` yourself.
+
+### Moving to a new computer
+
+`tools/move-server.sh` copies the whole install over SSH, to the same paths:
+`/etc/gitreflector`, the mirrors (the `.attic` too), the snapshots, the repo archive,
+the homepage, torrents and tree view, the state folder, and the certificate files
+nginx uses. The snapshots stay hard-linked to the mirrors, so they take no extra space
+on the new computer either. The old server keeps serving the site until DNS moves.
+
+1. **New computer:** copy the old `/etc/gitreflector/config.env` into a checkout,
+   run setup with it (setup installs the checkout's copy), and turn its timer off:
+
+   ```sh
+   sudo ./setup-debian.sh        # or setup-fedora.sh
+   sudo systemctl disable --now gitreflector.timer
+   ```
+
+2. **Old server**, from its checkout. `copy` takes the long time and can be run again
+   to catch up. `final` turns the hourly runs off here, waits for one that is going,
+   and copies what changed since (files deleted here are deleted there too):
+
+   ```sh
+   sudo tools/move-server.sh copy newhost
+   sudo tools/move-server.sh final newhost
+   ```
+
+3. **New computer:** `finish` installs the checkout's scripts and pages over the copied
+   ones, labels the files for SELinux on Fedora, writes the redirects for retired
+   copies, adds the latest snapshot to transmission (`SEED_WITH_TRANSMISSION=1`),
+   turns the hourly runs on, starts one and runs the doctor:
+
+   ```sh
+   sudo tools/move-server.sh finish
+   ```
+
+4. Point DNS at the new computer. With several domains, `finish` prints the
+   `tools/split-domains.sh` command to run again; their certificates came over. With
+   certbot, run `sudo certbot --nginx -d <domain>` once DNS has moved. Keep the old
+   computer until DNS has caught up everywhere.
+
+SSH runs as the user who ran `sudo`, with their keys. The new computer has to accept
+that login as `root@newhost`, or as a user allowed to run rsync with sudo without a
+password for the move (`youruser ALL=(root) NOPASSWD: /usr/bin/rsync` in
+`/etc/sudoers.d/move`; delete it afterwards). The script refuses to copy to the
+computer it runs on, to one without git-reflector set up, or to one whose hourly runs
+are on. If the new disk is mounted elsewhere, change the paths in `config.env` before
+setup and copy the folders yourself; and if it is a different size, check
+`MIN_FREE_PERCENT` and `DISK_ALERT_PERCENT`.
 
 ### Several domains
 
