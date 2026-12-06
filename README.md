@@ -29,7 +29,8 @@ the short form `gitreflector` (`gitreflector-sync`, `gitreflector.service`,
 ```
 setup-debian.sh        installer for Debian 12+ / Ubuntu 22.04+
 setup-fedora.sh        installer for Fedora (also RHEL/Alma/Rocky 9+ with EPEL)
-config.env             settings, installed to /etc/gitreflector/config.env
+config.env             settings, installed to /etc/gitreflector/config.env (and, as the list of
+                       settings for gitreflector-admin config, to /usr/local/share/gitreflector/)
 repos.txt              example repo list, installed to /etc/gitreflector/repos.txt
 bin/gitreflector-sync     hourly: fetch every repo, record events, write stats + updates feed
 bin/gitreflector-torrent  every 12h: hard-linked snapshot, torrent, magnet link, torrent RSS feed
@@ -37,7 +38,7 @@ bin/gitreflector-tree     hourly: the tree view's pages and data, from the mirro
 bin/gitreflector-github   hourly: the repo archive: release files, issues, forks from the GitHub API (time-limited)
 bin/gitreflector-doctor   checks the install and says what is wrong, with a fix for each problem
 bin/gitreflector-add      adds repos to the list (one, several, or from a file), and can fetch them now
-bin/gitreflector-admin    site admin: categories, a check of the repo list, the site banner, trimming copies
+bin/gitreflector-admin    site admin: categories, a check of the repo list, the site banner, trimming copies, settings
 archive/               the repo archive's page, installed to ARCHIVE_ROOT
 tree/                  tree view pages and scripts, installed to /usr/local/share/gitreflector/tree
 categories.txt         example tree view categories, installed to /etc/gitreflector/
@@ -565,6 +566,22 @@ is served for any domain without its own file.
 
 ## Settings (`/etc/gitreflector/config.env`)
 
+Edit the file, or change one setting from the command line:
+
+```sh
+gitreflector-admin config                        # every setting and its value
+gitreflector-admin config AUTO_TRIM              # what it does, and its value
+sudo gitreflector-admin config AUTO_TRIM on      # on or off (also: off, toggle)
+sudo gitreflector-admin config KEEP_SNAPSHOTS 3  # any other value
+sudo gitreflector-admin config AUTO_TRIM --default   # comment it out again
+```
+
+It only takes names git-reflector has, so a typo is caught, and a setting missing from an
+older `config.env` is added with its comment. Changes apply at the next hourly run.
+`DOMAIN`, `SCHEME`, the folders, `REPO_LIST` and `SEED_WITH_TRANSMISSION` are also written
+into nginx, cgit and the service at setup: change those in your checkout's `config.env`
+and run setup again.
+
 | Setting | Default | Meaning |
 |---|---|---|
 | **Site and paths** | | |
@@ -737,6 +754,7 @@ sudo gitreflector-admin banner --clear
 sudo gitreflector-admin trim                             # repos that are copies of another
 sudo gitreflector-admin trim --apply                     # ... fold them into one and retire the rest
 sudo gitreflector-admin trim --pick                      # ... choosing yourself which copy to keep
+sudo gitreflector-admin config AUTO_TRIM on              # change a setting (see Settings)
 ```
 
 - **Categories:** edits `categories.txt` in place, keeping its comments. `categories` lists

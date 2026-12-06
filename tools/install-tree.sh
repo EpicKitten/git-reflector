@@ -82,6 +82,8 @@ fi
 install -m 755 bin/gitreflector-sync bin/gitreflector-github bin/gitreflector-torrent bin/gitreflector-tree bin/gitreflector-doctor bin/gitreflector-add bin/gitreflector-admin /usr/local/bin/
 install -d /usr/local/share/gitreflector/tree
 install -m 644 tree/* /usr/local/share/gitreflector/tree/
+# The repository's settings, with their comments: gitreflector-admin config reads them
+install -m 644 config.env /usr/local/share/gitreflector/config.env
 for f in categories.txt milestones.txt news.txt; do [ -e "/etc/gitreflector/$f" ] || install -m 644 "$f" /etc/gitreflector/; done
 install -d -o gitreflector -g gitreflector -m 2775 "$TREE_ROOT" "$ARCHIVE_ROOT"
 install -m 644 archive/index.html archive/archive.js "$ARCHIVE_ROOT/"
