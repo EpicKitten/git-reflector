@@ -42,10 +42,24 @@
     overflow: hidden; margin: 0 0 24px;
   }
   .stats[hidden] { display: none; }
-  /* The very end of the page, in the bottom-right corner (not floating) */
+  /* The very end of the page (not floating): donations in the bottom-left corner,
+     the time setting in the bottom-right */
+  .page-end { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px 18px; margin-top: 14px; font-size: 0.85rem; color: var(--muted); }
   .timepick {
-    display: flex; align-items: center; justify-content: flex-end; gap: 6px;
-    margin-top: 14px; font-size: 0.85rem; color: var(--muted);
+    display: flex; align-items: center; justify-content: flex-end; gap: 6px; margin-left: auto;
+  }
+  .donate summary { cursor: pointer; color: var(--accent); width: max-content; }
+  .donate ul { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 6px; }
+  .donate li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+  .donate .coin { min-width: 9em; color: var(--fg); }
+  .donate .coin small { color: var(--muted); }
+  .donate code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.8rem;
+    background: var(--code); padding: 2px 6px; border-radius: 4px; overflow-wrap: anywhere; color: var(--fg);
+  }
+  .donate button {
+    font: inherit; padding: 1px 8px; border-radius: 6px; border: 1px solid var(--line);
+    background: var(--card); color: var(--fg); cursor: pointer;
   }
   .timepick[hidden] { display: none; }
   .timepick button {
@@ -243,11 +257,15 @@
     <a href="/torrents/feed.xml">Torrent RSS</a>
     <a href="https://github.com/EpicKitten/gitreflector">Source code (git-reflector on GitHub)</a>
   </footer>
-  <!-- One setting for the whole site: the tree view, timeline, contributors and archive follow it -->
-  <div class="timepick" id="timepick" role="group" aria-label="Show times in" hidden>
-    Times in
-    <button type="button" data-time="utc" aria-pressed="true">UTC</button>
-    <button type="button" data-time="local" aria-pressed="false">Local time</button>
+  <div class="page-end">
+    <!-- Donation addresses (DONATIONS and DONATE_* in config.env), written in by tools/render-homepage.sh -->
+    <!-- @DONATE@ -->
+    <!-- One setting for the whole site: the tree view, timeline, contributors and archive follow it -->
+    <div class="timepick" id="timepick" role="group" aria-label="Show times in" hidden>
+      Times in
+      <button type="button" data-time="utc" aria-pressed="true">UTC</button>
+      <button type="button" data-time="local" aria-pressed="false">Local time</button>
+    </div>
   </div>
 </main>
 
@@ -593,6 +611,20 @@
     var a = document.getElementById("magnet");
     a.href = t; a.hidden = false;
   }).catch(function () {});
+
+  // A copy button by each donation address
+  document.querySelectorAll(".donate code").forEach(function (code) {
+    var btn = document.createElement("button");
+    btn.type = "button"; btn.textContent = "Copy";
+    btn.setAttribute("aria-label", "Copy the " + code.previousElementSibling.textContent + " address");
+    btn.addEventListener("click", function () {
+      function done(msg) { btn.textContent = msg; setTimeout(function () { btn.textContent = "Copy"; }, 1600); }
+      if (navigator.clipboard) {
+        navigator.clipboard.writeText(code.textContent).then(function () { done("Copied"); }, function () { done("Select and copy it"); });
+      } else { done("Select and copy it"); }
+    });
+    code.after(btn);
+  });
 
   document.querySelectorAll(".copy-feed").forEach(function (btn) {
     btn.addEventListener("click", function () {

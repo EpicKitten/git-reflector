@@ -9,21 +9,79 @@
 #       web/index-multi.html -> <dir>/index-<domain>.html for each domain, plus
 #       <dir>/index.html (the first) for other names. Each page links to every domain.
 #       nginx serves each domain its own: try_files /index-$host.html /index.html
+#   tools/render-homepage.sh again
+#       the same as the install has it (one site or several, from the nginx config),
+#       into /srv/www/home: what gitreflector-admin config runs after a homepage setting
 #
-# Called by the setup scripts, split-domains.sh and install-tree.sh (update.sh).
+# The title, subtitle and donation addresses come from config.env (SITE_TITLE,
+# SITE_SUBTITLE, DONATIONS and DONATE_*). Called by the setup scripts, split-domains.sh,
+# install-tree.sh (update.sh) and gitreflector-admin config.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+CONFIG=${GITREFLECTOR_CONFIG:-/etc/gitreflector/config.env}
+if [ -f "$CONFIG" ]; then
+    set +u
+    # shellcheck source=/dev/null
+    . "$CONFIG" >/dev/null 2>&1 || true
+    set -u
+fi
+usage() { echo "usage: $0 single|multi <scheme> <dir> <domain>...  |  $0 again"; exit 1; }
+
+if [ "${1:-}" = again ]; then
+    [ -n "${DOMAIN:-}" ] || { echo "ERROR: no DOMAIN in $CONFIG"; exit 1; }
+    MULTI_CONF=/etc/nginx/conf.d/gitreflector.conf
+    if [ -f /etc/nginx/gitreflector-common.inc ] && [ -f "$MULTI_CONF" ]; then
+        # Several domains: the ones named in the nginx config (not git.<domain>)
+        mapfile -t sites < <(sed -n 's/^[[:space:]]*server_name[[:space:]]\+\([^;]*\);.*/\1/p' "$MULTI_CONF" |
+                             tr ' ' '\n' | grep -E '^[A-Za-z0-9.-]+$' | grep -v '^git\.' | awk '!seen[$0]++')
+        set -- multi "${SCHEME:-https}" /srv/www/home "${sites[@]}"
+    else
+        set -- single "${SCHEME:-https}" /srv/www/home "$DOMAIN"
+    fi
+fi
 mode=${1:-} scheme=${2:-} dir=${3:-}
-[ -n "$scheme" ] && [ -d "$dir" ] || { echo "usage: $0 single|multi <scheme> <dir> <domain>..."; exit 1; }
+[ -n "$scheme" ] && [ -d "$dir" ] || usage
 shift 3
 [[ "$scheme" =~ ^https?$ ]] || { echo "ERROR: scheme must be http or https, not $scheme"; exit 1; }
+
+# Text from config.env, made safe for the page (esc) and then for sed (sedrep). The
+# replacements are quoted so bash 5.2 doesn't read & in them as the matched text.
+esc() { local s=$1; s=${s//'&'/'&amp;'}; s=${s//'<'/'&lt;'}; s=${s//'>'/'&gt;'}; s=${s//'"'/'&quot;'}; printf '%s' "$s"; }
+sedrep() { local s=$1; s=${s//'\'/'\\'}; s=${s//'&'/'\&'}; s=${s//'|'/'\|'}; printf '%s' "$s"; }
+
+custom=()   # sed expressions for this site's own title and subtitle; before @DOMAIN@ is filled in
+if [ -n "${SITE_TITLE:-}" ]; then
+    t=$(sedrep "$(esc "$SITE_TITLE")")
+    custom+=(-e "s|<title>@DOMAIN@</title>|<title>$t</title>|" -e "s|<h1><span class=\"host\">@DOMAIN@</span></h1>|<h1>$t</h1>|")
+fi
+if [ -n "${SITE_SUBTITLE:-}" ]; then
+    custom+=(-e "s|<p class=\"lede\">.*</p>|<p class=\"lede\">$(sedrep "$(esc "$SITE_SUBTITLE")")</p>|")
+fi
+
+# Donations: the ten biggest coins and Monero. DONATE_<COIN> is "address" or
+# "address note" (the note is shown beside it: a network, a memo or tag to include).
+donate=""
+if [ "${DONATIONS:-0}" = 1 ]; then
+    items=""
+    for c in "BTC|Bitcoin" "ETH|Ethereum" "USDT|Tether" "XRP|XRP" "BNB|BNB" "SOL|Solana" "USDC|USD Coin" \
+             "DOGE|Dogecoin" "TRX|TRON" "ADA|Cardano" "XMR|Monero"; do
+        sym=${c%%|*} name=${c#*|} var=DONATE_${c%%|*}
+        read -r addr note <<<"${!var-}" || true
+        [ -n "${addr:-}" ] || continue
+        items+="<li><span class=\"coin\">$(esc "$name") <small>$sym</small></span><code>$(esc "$addr")</code>"
+        [ -z "${note:-}" ] || items+="<span class=\"note\">$(esc "$note")</span>"
+        items+="</li>"
+    done
+    [ -z "$items" ] || donate="<details class=\"donate\"><summary>Donate</summary><ul>$items</ul></details>"
+fi
+custom+=(-e "s|<!-- @DONATE@ -->|$(sedrep "$donate")|")
 
 links=""   # several domains: a link to each, for the list at the top of the page
 render() {   # render <template> <domain> <out>
     local tmp; tmp="$(dirname "$3")/.$(basename "$3").tmp"
     # Domains are letters, digits, dots and dashes: safe in these sed expressions
     [[ "$2" =~ ^[A-Za-z0-9.-]+$ ]] || { echo "ERROR: not a domain name: $2"; exit 1; }
-    sed -e "s|@SITES@|$links|" -e "s|@DOMAIN@|$2|g" -e "s|@SCHEME@|$scheme|g" \
+    sed "${custom[@]}" -e "s|@SITES@|$links|" -e "s|@DOMAIN@|$2|g" -e "s|@SCHEME@|$scheme|g" \
         -e "s|<a href=\"$scheme://$2/\">|<a href=\"$scheme://$2/\" aria-current=\"page\">|" "$1" > "$tmp"
     chmod 644 "$tmp"
     mv "$tmp" "$3"
@@ -49,5 +107,5 @@ case $mode in
         done
         render web/index-multi.html "${sites[0]}" "$dir/index.html"
         ;;
-    *) echo "usage: $0 single|multi <scheme> <dir> <domain>..."; exit 1 ;;
+    *) usage ;;
 esac

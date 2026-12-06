@@ -34,6 +34,10 @@ install -d /usr/local/share/gitreflector/tree
 install -m 644 tree/* /usr/local/share/gitreflector/tree/
 # The repository's settings, with their comments: gitreflector-admin config reads them
 install -m 644 config.env /usr/local/share/gitreflector/config.env
+# The homepage and its renderer, for gitreflector-admin config to put a new page up
+install -d /usr/local/share/gitreflector/tools /usr/local/share/gitreflector/web
+install -m 755 tools/render-homepage.sh /usr/local/share/gitreflector/tools/
+install -m 644 web/index.html web/index-multi.html /usr/local/share/gitreflector/web/
 for f in categories.txt milestones.txt news.txt; do [ -e "/etc/gitreflector/$f" ] || install -m 644 "$f" /etc/gitreflector/; done
 # Until the first build finishes, every page shows "being built" instead of a 403/404
 for d in "" graph timeline contributors; do

@@ -51,7 +51,7 @@ nginx/                 single-site configs (debian.conf, fedora.conf), the share
 cgit/                  cgitrc template and the header bar snippet
 web/index.html         homepage for a single site
 web/index-multi.html   homepage for several domains (links to every domain are filled in)
-tools/render-homepage.sh  writes the homepage with the site's address in it (one per domain)
+tools/render-homepage.sh  writes the homepage with the site's address, title and donations in it (one per domain)
 tools/split-domains.sh homepage on <domain>, cgit on git.<domain>, for one or more domains
 update.sh              update a running server from this checkout (no rebuild);
                        --auto: what the self-update runs before every sync
@@ -578,9 +578,12 @@ sudo gitreflector-admin config AUTO_TRIM --default   # comment it out again
 
 It only takes names git-reflector has, so a typo is caught, and a setting missing from an
 older `config.env` is added with its comment. Changes apply at the next hourly run.
-`DOMAIN`, `SCHEME`, the folders, `REPO_LIST` and `SEED_WITH_TRANSMISSION` are also written
-into nginx, cgit and the service at setup: change those in your checkout's `config.env`
-and run setup again.
+The homepage settings (`SITE_TITLE`, `SITE_SUBTITLE`, `DONATIONS`, `DONATE_*`) are written
+into the page, so `config` puts a new homepage up at once. After editing them by hand, run
+`sudo /usr/local/share/gitreflector/tools/render-homepage.sh again`. `DOMAIN`, `SCHEME`,
+the folders, `REPO_LIST` and `SEED_WITH_TRANSMISSION` are also written into nginx, cgit
+and the service at setup: change those in your checkout's `config.env` and run setup
+again.
 
 | Setting | Default | Meaning |
 |---|---|---|
@@ -594,6 +597,11 @@ and run setup again.
 | `TREE_ROOT` | `/srv/www/tree` | the tree view |
 | `ARCHIVE_ROOT` | `/srv/archive` | the repo archive |
 | `STATE_DIR` | `/var/lib/gitreflector` | events, gone markers, tree caches, author emails (never published) |
+| **Homepage** | | |
+| `SITE_TITLE` | the domain | the homepage's title and heading |
+| `SITE_SUBTITLE` | a line saying what the site is | the line under the heading |
+| `DONATIONS` | `0` | `1` = list donation addresses in the homepage's bottom-left corner |
+| `DONATE_BTC`, `DONATE_ETH`, `DONATE_USDT`, `DONATE_XRP`, `DONATE_BNB`, `DONATE_SOL`, `DONATE_USDC`, `DONATE_DOGE`, `DONATE_TRX`, `DONATE_ADA`, `DONATE_XMR` | | an address for each coin to list (empty = not listed); `"address note"` shows a note beside it, such as the network or a memo or tag |
 | **Repos** | | |
 | `REPO_SOURCES` | | pages or JSON files (space-separated) whose repos are added to `repos.txt` before each sync; `URL#key,key` takes only those lists of a JSON file |
 | `SOURCE_MAX_NEW` | `50` | most new repos `REPO_SOURCES` adds in one run |

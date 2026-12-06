@@ -70,6 +70,11 @@ if ! grep -q 'REPO_SOURCES' "$CONFIG"; then
     { echo; sed -n '/^# Pages or JSON files whose repos are added/,/^#AUTO_TRIM=/p' config.env; } >> "$CONFIG"
     echo "    added the REPO_SOURCES and AUTO_TRIM settings (commented out: repos from a tracker, and trimming new copies)"
 fi
+if ! grep -q '^#\{0,1\}DONATIONS=' "$CONFIG"; then
+    # Empty and off, as in the repo's config.env: the homepage stays as it was until they're set
+    { echo; sed -n '/^# The homepage.s title and the line under it/,/^DONATE_XMR=/p' config.env; } >> "$CONFIG"
+    echo "    added SITE_TITLE, SITE_SUBTITLE, DONATIONS and DONATE_* (empty and off: the homepage's title and donations)"
+fi
 # shellcheck source=/dev/null
 . "$CONFIG"
 
@@ -84,6 +89,10 @@ install -d /usr/local/share/gitreflector/tree
 install -m 644 tree/* /usr/local/share/gitreflector/tree/
 # The repository's settings, with their comments: gitreflector-admin config reads them
 install -m 644 config.env /usr/local/share/gitreflector/config.env
+# The homepage and its renderer, for gitreflector-admin config to put a new page up
+install -d /usr/local/share/gitreflector/tools /usr/local/share/gitreflector/web
+install -m 755 tools/render-homepage.sh /usr/local/share/gitreflector/tools/
+install -m 644 web/index.html web/index-multi.html /usr/local/share/gitreflector/web/
 for f in categories.txt milestones.txt news.txt; do [ -e "/etc/gitreflector/$f" ] || install -m 644 "$f" /etc/gitreflector/; done
 install -d -o gitreflector -g gitreflector -m 2775 "$TREE_ROOT" "$ARCHIVE_ROOT"
 install -m 644 archive/index.html archive/archive.js "$ARCHIVE_ROOT/"
