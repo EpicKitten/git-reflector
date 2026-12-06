@@ -1,0 +1,59 @@
+# git-reflector in Docker: an example. From the repo's top folder:
+#   docker compose -f docker/docker-compose.yml up -d --build
+#   docker compose -f docker/docker-compose.yml logs -f
+# See README.md (Docker) for upgrades and backups.
+# The volumes are gitreflector_config, gitreflector_data and gitreflector_state.
+name: gitreflector
+services:
+  gitreflector:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    image: gitreflector:latest
+    container_name: gitreflector
+    restart: unless-stopped
+    environment:
+      # Any setting from config.env can be given here; these win over the file
+      # (/etc/gitreflector/config.env in the config volume, made on the first start).
+      DOMAIN: git.example.com
+      # https when a TLS proxy (Caddy, Traefik, nginx) in front of this forwards to port 80
+      SCHEME: https
+      # SEED_WITH_TRANSMISSION: "1"     # also open 51413 below
+      # REPO_SOURCES: "https://example.com/data/tracker.json"
+      # The GitHub token as a Docker secret (below); without this line it is read from
+      # github-token in the config volume, if there is one
+      # GITHUB_TOKEN_FILE: /run/secrets/github_token
+    ports:
+      - "80:80"
+      # - "51413:51413"
+      # - "51413:51413/udp"
+    volumes:
+      - config:/etc/gitreflector       # config.env, repos.txt, categories.txt, ...
+      - data:/srv                      # mirrors, snapshots, the site's pages, the archive
+      - state:/var/lib/gitreflector    # what the jobs remember between runs, cgit's cache
+    # secrets:
+    #   - github_token
+
+    # Hardening: nothing on the image's filesystem can change, no capabilities, no way
+    # to gain privileges. Port 80 works without root inside the container's own network.
+    read_only: true
+    tmpfs:
+      - /run:mode=1777,size=16m,noexec,nosuid,nodev
+      - /tmp:mode=1777,size=512m,noexec,nosuid,nodev
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    sysctls:
+      net.ipv4.ip_unprivileged_port_start: "0"
+    # A sync that is going gets time to stop cleanly
+    stop_grace_period: 30s
+
+volumes:
+  config:
+  data:
+  state:
+
+# secrets:
+#   github_token:
+#     file: ./github-token    # only the token; readable by uid 10001 (chmod 644, or chown 10001)

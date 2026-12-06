@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# One hourly run in the Docker container: the steps of systemd/gitreflector.service, in
+# its order. The container's timer runs it every hour; by hand:
+#   docker exec gitreflector gitreflector-run          run now, here, and show the log
+#   docker exec gitreflector gitreflector-run --now    ask the timer to run now (log in docker logs)
+# Only one run at a time; a second one stops at once.
+set -uo pipefail
+RUN=/run/gitreflector
+log() { printf '%s gitreflector-run: %s\n' "$(date -u +%FT%TZ)" "$*"; }
+
+case "${1:-}" in
+    --now)
+        touch "$RUN/run-now"
+        echo "A run starts within 10 seconds (unless one is going). Follow it with: docker logs -f <container>"
+        exit 0 ;;
+    --steps) ;;
+    "")
+        exec 9>"$RUN/run.lock"
+        if ! flock -n 9; then log "a run is going already"; exit 0; fi
+        date -u '+%a %Y-%m-%d %H:%M:%S UTC' > "$RUN/run.started"
+        rm -f "$RUN/run.result"
+        log "start"
+        # Like the service: out of the way of the web side, and at most 3 hours
+        prio=(nice -n 10)
+        ionice -c 3 true 2>/dev/null && prio+=(ionice -c 3)
+        "${prio[@]}" timeout -k 30s 3h "$0" --steps
+        rc=$?
+        if [ "$rc" = 0 ]; then echo success > "$RUN/run.result"
+        elif [ "$rc" = 124 ]; then echo timeout > "$RUN/run.result"
+        else echo exit-code > "$RUN/run.result"; fi
+        rm -f "$RUN/run.started"
+        log "done ($(cat "$RUN/run.result"))"
+        exit "$rc" ;;
+    *) echo "usage: $0 [--now]"; exit 2 ;;
+esac
+
+# --steps: what the service runs. As there, a failing step marked "-" in the unit
+# doesn't stop the run; the torrent step decides how the run ends.
+/usr/local/bin/gitreflector-add --sources || log "gitreflector-add --sources failed (going on)"
+/usr/local/bin/gitreflector-sync || log "gitreflector-sync failed for some repos (going on)"
+/usr/local/bin/gitreflector-github || log "gitreflector-github failed (going on)"
+/usr/local/bin/gitreflector-tree || log "gitreflector-tree failed (going on)"
+/usr/local/bin/gitreflector-admin trim --auto || log "gitreflector-admin trim --auto failed (going on)"
+exec /usr/local/bin/gitreflector-torrent

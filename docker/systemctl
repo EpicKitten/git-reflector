@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# systemctl stand-in for the git-reflector Docker image, which has no systemd. It answers
+# what gitreflector-add, gitreflector-admin and gitreflector-doctor ask systemctl about
+# gitreflector.service, gitreflector.timer and nginx, from the container's own state.
+set -uo pipefail
+RUN=/run/gitreflector
+
+alive() { [ -f "$1" ] && kill -0 "$(cat "$1")" 2>/dev/null; }
+run_going() { [ -e "$RUN/run.lock" ] && ! flock -n "$RUN/run.lock" true; }
+unit_of() { case "$1" in *.*) echo "$1" ;; *) echo "$1.service" ;; esac; }
+
+active() {   # active <unit>: exit 0 if it is running
+    case "$(unit_of "$1")" in
+        gitreflector.timer) alive "$RUN/timer.pid" ;;
+        gitreflector.service) run_going ;;
+        nginx.service) alive "$RUN/nginx.pid" ;;
+        transmission-daemon.service) alive "$RUN/transmission.pid" ;;
+        *) return 3 ;;
+    esac
+}
+
+prop() {   # prop <unit> <name>
+    local u; u=$(unit_of "$1")
+    case "$u:$2" in
+        gitreflector.service:LoadState|gitreflector.timer:LoadState|nginx.service:LoadState) echo loaded ;;
+        gitreflector.service:ActiveState) if run_going; then echo activating; else echo inactive; fi ;;
+        gitreflector.service:User) echo gitreflector ;;
+        gitreflector.service:Result) cat "$RUN/run.result" 2>/dev/null || echo success ;;
+        gitreflector.service:InactiveExitTimestamp) cat "$RUN/run.started" 2>/dev/null || echo ;;
+        gitreflector.timer:NextElapseUSecRealtime) cat "$RUN/next-run" 2>/dev/null || echo ;;
+        *:ActiveState) if active "$u"; then echo active; else echo inactive; fi ;;
+        *:LoadState) echo not-found ;;
+        *) echo ;;
+    esac
+}
+
+cmd=${1:-}; shift || true
+quiet=0 value=0 props=() units=()
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -q|--quiet) quiet=1 ;;
+        --value) value=1 ;;
+        --no-block|--no-pager|--now) ;;
+        -p|--property) shift; IFS=, read -ra p <<< "${1:-}"; props+=("${p[@]}") ;;
+        -p*) IFS=, read -ra p <<< "${1#-p}"; props+=("${p[@]}") ;;
+        --property=*) IFS=, read -ra p <<< "${1#--property=}"; props+=("${p[@]}") ;;
+        -*) ;;
+        *) units+=("$1") ;;
+    esac
+    shift
+done
+u=${units[0]:-}
+
+case "$cmd" in
+    show)
+        for p in "${props[@]}"; do
+            if [ "$value" = 1 ]; then prop "$u" "$p"; else echo "$p=$(prop "$u" "$p")"; fi
+        done ;;
+    is-active)
+        if active "$u"; then [ "$quiet" = 1 ] || echo active; exit 0; fi
+        [ "$quiet" = 1 ] || echo inactive; exit 3 ;;
+    is-enabled)
+        case "$(unit_of "$u")" in
+            gitreflector.timer|nginx.service) [ "$quiet" = 1 ] || echo enabled; exit 0 ;;
+            *) [ "$quiet" = 1 ] || echo disabled; exit 1 ;;
+        esac ;;
+    start|restart)
+        case "$(unit_of "$u")" in
+            gitreflector.service) touch "$RUN/run-now" ;;
+            nginx.service) nginx -s reload ;;
+            *) echo "systemctl: $u is not part of the git-reflector container" >&2; exit 5 ;;
+        esac ;;
+    reload|reload-or-restart|try-reload-or-restart)
+        case "$(unit_of "$u")" in
+            nginx.service) nginx -s reload ;;
+            *) echo "systemctl: $u cannot be reloaded here" >&2; exit 5 ;;
+        esac ;;
+    status)
+        for x in gitreflector.timer gitreflector.service nginx.service; do
+            printf '%-22s %s\n' "$x" "$(prop "$x" ActiveState)"
+        done
+        echo "next run: $(prop gitreflector.timer NextElapseUSecRealtime)"
+        echo "last run: $(prop gitreflector.service Result)" ;;
+    daemon-reload|enable|disable) ;;
+    *) echo "systemctl: '$cmd' is not available in the git-reflector container (see docker logs)" >&2; exit 1 ;;
+esac
