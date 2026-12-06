@@ -1,0 +1,10 @@
+# What docker/Dockerfile copies into the image: the repo, without its history or secrets
+.git
+**/__pycache__
+**/*.pyc
+*.pem
+*.key
+*.bak-*
+*.tmp
+github-token
+docker/docker-compose.yml

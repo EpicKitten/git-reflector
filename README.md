@@ -62,6 +62,10 @@ tools/nginx-well-known.py  gives each server block the fallback /.well-known/ ne
 tools/import-mirrors.sh   import bare mirrors made elsewhere into the mirror tree
 tools/move-server.sh   move the install, with every mirror, to a new computer
 tools/selinux-fix.sh   Fedora: show (and optionally allow) SELinux denials
+docker/                the Docker image (Dockerfile), its start script (entrypoint.sh),
+                       hourly run (gitreflector-run), systemctl stand-in, nginx.conf,
+                       health check and an example docker-compose.yml
+.dockerignore          what the image build leaves out (history, secrets)
 ```
 
 ## Install
@@ -239,6 +243,89 @@ large histories. If the other tool already counted them in the same format (a
 `linestats.json` cache and an exported site's `data/d/*.json`), copy those to
 `/var/lib/gitreflector/tree/linestats.json` and `$TREE_ROOT/data/d/` first (owned by
 `gitreflector`); the build reuses them and only reads what they lack.
+
+### Docker
+
+`docker/` builds one image that runs everything a server has: nginx, cgit and clones
+through fcgiwrap, the hourly runs (the same steps as `gitreflector.service`) and,
+with `SEED_WITH_TRANSMISSION=1`, transmission. There is no systemd inside: a small
+timer in the start script runs `gitreflector-run` a few minutes past every hour, and
+once when the container starts.
+
+```sh
+nano docker/docker-compose.yml          # DOMAIN, SCHEME, ports
+docker compose -f docker/docker-compose.yml up -d --build
+docker compose -f docker/docker-compose.yml logs -f      # the hourly runs log here
+```
+
+Or without compose (the same hardening as the example):
+
+```sh
+docker build -f docker/Dockerfile -t gitreflector .
+docker run -d --name gitreflector --restart unless-stopped -p 80:80 \
+  -e DOMAIN=git.example.com -e SCHEME=https \
+  -v gitreflector_config:/etc/gitreflector -v gitreflector_data:/srv \
+  -v gitreflector_state:/var/lib/gitreflector \
+  --read-only --tmpfs /run:mode=1777,size=16m --tmpfs /tmp:mode=1777,size=512m \
+  --cap-drop ALL --security-opt no-new-privileges:true \
+  --sysctl net.ipv4.ip_unprivileged_port_start=0 gitreflector
+```
+
+- **Settings:** the first start writes `config.env` into the config volume, with
+  `AUTO_UPDATE=0`. Any setting from it can also be given as an environment variable
+  (`-e`, or `environment:` in compose); those win over the file. The example lists
+  (`repos.txt`, `categories.txt`, ...) are copied in from the image only when missing,
+  so a list you edited is never replaced. A locally built image carries the checkout's
+  lists, the same as setup does. Changes to `DOMAIN` or `SCHEME` take effect on restart.
+- **Volumes:** `/etc/gitreflector` (settings and lists), `/srv` (mirrors, snapshots,
+  homepage, torrents, tree view, archive) and `/var/lib/gitreflector` (state, cgit's
+  cache). Keep the paths in `config.env` inside them: the container refuses to start
+  otherwise. Everything else is read-only.
+- **Commands:** `docker exec gitreflector gitreflector-add <url>` (or `-admin`,
+  `-doctor`, as on a server, without `sudo`). `docker exec gitreflector gitreflector-run`
+  runs the hourly steps now; `--now` asks the timer to (it logs to `docker logs`).
+- **GitHub token:** put it in `github-token` in the config volume, or pass it as a
+  Docker secret and set `GITHUB_TOKEN_FILE=/run/secrets/github_token` (see the compose
+  file). Nothing secret is in the image.
+- **TLS:** the container serves plain HTTP on port 80. Put a TLS proxy (Caddy, Traefik,
+  nginx) in front and set `SCHEME=https`. The doctor's web checks look at port 443 then,
+  which the container doesn't serve.
+- **Seeding:** `SEED_WITH_TRANSMISSION=1`, and publish port 51413 TCP and UDP.
+- **Hardening:** everything runs as the `gitreflector` user (uid 10001; change it with
+  `--build-arg GITREFLECTOR_UID=`), with no capabilities, `no-new-privileges` and a
+  read-only root filesystem. The base image is a pinned Debian 13 slim. A health check
+  asks nginx for the homepage and cgit for `/repos/`.
+- **Not in the image:** self-update (`update.sh`), several domains
+  (`tools/split-domains.sh`) and certbot. `systemctl` inside is a stand-in that only
+  answers git-reflector's own commands.
+
+**Upgrading:** pull this repository and build again; the volumes are kept, and the
+tree view gets the new pages at start. `config.env` is never rewritten: new settings
+work with their defaults, or can be set as environment variables.
+
+```sh
+git pull && docker compose -f docker/docker-compose.yml up -d --build
+```
+
+**Backups:** stop the container (or wait for a run to end), then copy each volume with
+a throwaway container. One tar of `/srv` keeps the snapshots hard-linked to the mirrors.
+
+```sh
+docker compose -f docker/docker-compose.yml stop
+for v in config data state; do
+  docker run --rm -v gitreflector_$v:/v:ro -v "$PWD":/backup debian:trixie-slim \
+    tar -C /v -czf /backup/gitreflector-$v.tar.gz .
+done
+docker compose -f docker/docker-compose.yml start
+```
+
+To restore, or to move a server's install into Docker, unpack into new volumes and give
+the files to uid 10001 (the paths in `config.env` must be the defaults):
+
+```sh
+docker run --rm -v gitreflector_data:/v -v "$PWD":/backup debian:trixie-slim \
+  sh -c 'tar -C /v -xzf /backup/gitreflector-data.tar.gz && chown -R 10001:10001 /v'
+```
 
 ## What you get
 
