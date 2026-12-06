@@ -116,54 +116,6 @@ passphrase) or a stored token for that user. Anyone who can push to the reposito
 can change what runs on the server as root, so keep push access to people you trust,
 or set `AUTO_UPDATE=0` and run `update.sh` yourself.
 
-### Moving to a new computer
-
-`tools/move-server.sh` copies the whole install over SSH, to the same paths:
-`/etc/gitreflector`, the mirrors (the `.attic` too), the snapshots, the repo archive,
-the homepage, torrents and tree view, the state folder, and the certificate files
-nginx uses. The snapshots stay hard-linked to the mirrors, so they take no extra space
-on the new computer either. The old server keeps serving the site until DNS moves.
-
-1. **New computer:** copy the old `/etc/gitreflector/config.env` into a checkout,
-   run setup with it (setup installs the checkout's copy), and turn its timer off:
-
-   ```sh
-   sudo ./setup-debian.sh        # or setup-fedora.sh
-   sudo systemctl disable --now gitreflector.timer
-   ```
-
-2. **Old server**, from its checkout. `copy` takes the long time and can be run again
-   to catch up. `final` turns the hourly runs off here, waits for one that is going,
-   and copies what changed since (files deleted here are deleted there too):
-
-   ```sh
-   sudo tools/move-server.sh copy newhost
-   sudo tools/move-server.sh final newhost
-   ```
-
-3. **New computer:** `finish` installs the checkout's scripts and pages over the copied
-   ones, labels the files for SELinux on Fedora, writes the redirects for retired
-   copies, adds the latest snapshot to transmission (`SEED_WITH_TRANSMISSION=1`),
-   turns the hourly runs on, starts one and runs the doctor:
-
-   ```sh
-   sudo tools/move-server.sh finish
-   ```
-
-4. Point DNS at the new computer. With several domains, `finish` prints the
-   `tools/split-domains.sh` command to run again; their certificates came over. With
-   certbot, run `sudo certbot --nginx -d <domain>` once DNS has moved. Keep the old
-   computer until DNS has caught up everywhere.
-
-SSH runs as the user who ran `sudo`, with their keys. The new computer has to accept
-that login as `root@newhost`, or as a user allowed to run rsync with sudo without a
-password for the move (`youruser ALL=(root) NOPASSWD: /usr/bin/rsync` in
-`/etc/sudoers.d/move`; delete it afterwards). The script refuses to copy to the
-computer it runs on, to one without git-reflector set up, or to one whose hourly runs
-are on. If the new disk is mounted elsewhere, change the paths in `config.env` before
-setup and copy the folders yourself; and if it is a different size, check
-`MIN_FREE_PERCENT` and `DISK_ALERT_PERCENT`.
-
 ### Several domains
 
 One server can show the same mirrors on several domains. Each domain gets its own
@@ -218,11 +170,81 @@ rejects the new config. At the end it prints the commands to undo it.
   and `/etc/gitreflector/cgit-header-<domain>.html`. Running the script again rewrites
   those, so make lasting changes to the header in the script.
 
+### Moving to a new computer
+
+`tools/move-server.sh` copies the whole install over SSH, to the same paths:
+`/etc/gitreflector`, the mirrors (the `.attic` too), the snapshots, the repo archive,
+the homepage, torrents and tree view, the state folder, and the certificate files
+nginx uses. The snapshots stay hard-linked to the mirrors, so they take no extra space
+on the new computer either. The old server keeps serving the site until DNS moves.
+
+1. **New computer:** copy the old `/etc/gitreflector/config.env` into a checkout,
+   run setup with it (setup installs the checkout's copy), and turn its timer off:
+
+   ```sh
+   sudo ./setup-debian.sh        # or setup-fedora.sh
+   sudo systemctl disable --now gitreflector.timer
+   ```
+
+2. **Old server**, from its checkout. `copy` takes the long time and can be run again
+   to catch up. `final` turns the hourly runs off here, waits for one that is going,
+   and copies what changed since (files deleted here are deleted there too):
+
+   ```sh
+   sudo tools/move-server.sh copy newhost
+   sudo tools/move-server.sh final newhost
+   ```
+
+3. **New computer:** `finish` installs the checkout's scripts and pages over the copied
+   ones, labels the files for SELinux on Fedora, writes the redirects for retired
+   copies, adds the latest snapshot to transmission (`SEED_WITH_TRANSMISSION=1`),
+   turns the hourly runs on, starts one and runs the doctor:
+
+   ```sh
+   sudo tools/move-server.sh finish
+   ```
+
+4. Point DNS at the new computer. With several domains, `finish` prints the
+   `tools/split-domains.sh` command to run again; their certificates came over. With
+   certbot, run `sudo certbot --nginx -d <domain>` once DNS has moved. Keep the old
+   computer until DNS has caught up everywhere.
+
+- **SSH** runs as the user who ran `sudo`, with their keys. The new computer has to
+  accept that login as `root@newhost`, or as a user allowed to run rsync with sudo
+  without a password for the move (`youruser ALL=(root) NOPASSWD: /usr/bin/rsync` in
+  `/etc/sudoers.d/move`; delete it afterwards).
+- **Checks:** the script refuses to copy to the computer it runs on, to one without
+  git-reflector set up, or to one whose hourly runs are on.
+- **A different disk:** if it is mounted elsewhere, change the paths in `config.env`
+  before setup and copy the folders yourself. If it is a different size, check
+  `MIN_FREE_PERCENT` and `DISK_ALERT_PERCENT`.
+
+### Bringing in mirrors made elsewhere
+
+Bare mirrors from another backup tool, rewritten work in `refs/archive/` included,
+can join the mirror tree:
+
+```sh
+rsync -a backups/mirrors/ server:/srv/git/incoming/
+sudo tools/import-mirrors.sh /srv/git/incoming
+```
+
+Repos are moved into `/srv/git/mirrors`, never pruned, and added to `repos.txt` so
+the hourly sync keeps them current. An optional `manifest.tsv` in the folder
+(`<owner>/<repo>.git`, `live` or `gone`, upstream URL, tab-separated) keeps repos
+that are gone upstream frozen instead of fetched, and marks them gone.
+
+The first tree view build reads every commit's diff once, which takes a while for
+large histories. If the other tool already counted them in the same format (a
+`linestats.json` cache and an exported site's `data/d/*.json`), copy those to
+`/var/lib/gitreflector/tree/linestats.json` and `$TREE_ROOT/data/d/` first (owned by
+`gitreflector`); the build reuses them and only reads what they lack.
+
 ## What you get
 
 | URL | What |
 |---|---|
-| `/` | homepage: links, live stats, a sync status panel (syncing now with its progress, all synced, synced with problems and which repos failed, stopped early, interrupted or overdue), clone commands, feeds; a "Times in UTC / Local time" toggle that the tree view, timeline, contributors and archive follow too (UTC by default, kept in the visitor's browser) (the site's address is written into the page at install, so copies on archive.org still name this site) |
+| `/` | homepage: live stats, sync status, links to everything, clone commands, feeds |
 | `/tree/` | tree view: list, and `graph/` for the full tree |
 | `/timeline/` | timeline (built with the tree view) |
 | `/contributors/` | contributors (built with the tree view) |
@@ -238,6 +260,13 @@ rejects the new config. At the end it prints the commands to undo it.
 | `/torrents/status.json` | the sync status panel's data: rewritten before every repo while a sync runs, then its result and up to 50 failed repos with a short reason (the details stay in the journal) |
 | `/torrents/schedule.json` | when the last snapshot was built and when the next is due |
 | `/snapshots/latest/<owner>/<repo>.git` | clone the latest snapshot over plain HTTP |
+
+The homepage's **sync status** panel says whether a sync is running (with its
+progress), finished cleanly or with problems (listing the repos that failed), stopped
+early for disk space, was interrupted, or is overdue. Its **Times in UTC / Local time**
+toggle sets the time zone for every page of the site, kept in the visitor's browser
+(UTC by default). The site's address is written into the page at install, so copies
+on archive.org still name this site.
 
 ## Git hosts
 
@@ -270,16 +299,20 @@ as `GONE` once, kept if you have a copy, and rechecked every 24 hours.
 When upstream force-pushes over a branch, deletes it or moves a tag, the old tip is
 kept as `refs/archive/<UTC time>/heads/<branch>` (or `tags/...`) before anything is
 repacked, so that work stays in the mirror, the snapshots and the tree view.
+
 Every pull request's commits are fetched as `refs/pull/<n>/head` (`FETCH_PULLS`),
-including pull requests from forks that were later deleted, on hosts that publish
-them (GitHub, Gitea, Forgejo); GitHub's ever-changing `refs/pull/<n>/merge` are not. A repo's wiki, if it has one, is mirrored next to it
-as `<repo>.wiki.git` (`SAVE_WIKIS`): it shows in cgit and goes in the torrent.
+including pull requests from forks that were later deleted, on hosts that publish them
+(GitHub, Gitea, Forgejo); GitHub's ever-changing `refs/pull/<n>/merge` are not. A
+repo's wiki, if it has one, is mirrored next to it as `<repo>.wiki.git` (`SAVE_WIKIS`):
+it shows in cgit and goes in the torrent. Each repo's cgit description names its
+address and size: `Mirror of https://<host>/<owner>/<repo> · 312 MB`, or `Archived copy
+of ... (upstream gone)` once its host has lost it.
 
 **Snapshots** (`bin/gitreflector-torrent`) run after the sync but are built once every
 `TORRENT_EVERY_HOURS` (12: after 00:00 and 12:00 UTC), and only if something changed;
-`sudo -u gitreflector FORCE_TORRENT=1 gitreflector-torrent` builds one now.
-They are folders of bare repos whose object files
-are **hard links** to the mirrors, so a snapshot costs a few MB, not a second copy.
+`sudo -u gitreflector FORCE_TORRENT=1 gitreflector-torrent` builds one now. They are
+folders of bare repos whose object files are **hard links** to the mirrors, so a
+snapshot costs a few MB, not a second copy.
 Mirrors and snapshots must be on the same filesystem and mount; the service grants
 write access to `/srv` as a whole for that reason.
 
@@ -365,18 +398,20 @@ Three optional files next to `config.env` are read at every build:
   is shown in the category of the repos it's tied to: the repo it's a fork of on GitHub
   (from the repo archive), else the repos it's the same as, a copy of, or shares most of
   its history with, when they're all or mostly in one category. The file isn't changed:
-  `gitreflector-admin categories auto` writes them in. cgit groups repos the same way: the build writes
-  a `cgitrc` file in each mirror, setting its section to the category's icon and label
-  (Other for the rest) and its name to `owner/repo`. Headings come in the same order as in
-  the file: cgit sorts them by their text, so each one starts with its place in the order,
-  written in characters that browsers don't draw. Without `categories.txt`, cgit lists
-  repos under their owner. A mirror's `cgitrc` that you wrote yourself is left alone
+  `gitreflector-admin categories auto` writes them in.
 - `milestones.txt`: `<time> | <name> | <note>` per line, drawn across every view and
   offered as "Since ..." on the contributors page; `by <time>` for an upper bound
 - `news.txt`: `<time> | good, bad or neutral | <title> | <link or note>` per line,
   drawn across every view as a dashed line in green (good), red (bad) or teal
   (neutral), and listed in the timeline's News panel; the link and note are optional.
   A News switch on the list, full-page tree and timeline hides it on all three.
+
+**cgit groups repos the same way.** The build writes a `cgitrc` file in each mirror,
+setting its section to the category's icon and label (Other for the rest) and its name
+to `owner/repo`. Headings come in the same order as in `categories.txt`: cgit sorts them
+by their text, so each one starts with its place in the order, written in characters
+that browsers don't draw. Without `categories.txt`, cgit lists repos under their owner.
+A mirror's `cgitrc` that you wrote yourself is left alone.
 
 The build reads the mirrors only: it gathers their refs in a ref-only repo
 (`/var/lib/gitreflector/tree/hub.git`) that borrows their objects, caches line counts
@@ -385,27 +420,6 @@ does nothing; otherwise only new commits are read.
 
 **Existing install:** `sudo tools/install-tree.sh` adds all of this (scripts, nginx
 locations, service step, homepage) without re-running setup, then builds once.
-
-### Bringing in mirrors made elsewhere
-
-Bare mirrors from another backup tool, rewritten work in `refs/archive/` included,
-can join the mirror tree:
-
-```sh
-rsync -a backups/mirrors/ server:/srv/git/incoming/
-sudo tools/import-mirrors.sh /srv/git/incoming
-```
-
-Repos are moved into `/srv/git/mirrors`, never pruned, and added to `repos.txt` so
-the hourly sync keeps them current. An optional `manifest.tsv` in the folder
-(`<owner>/<repo>.git`, `live` or `gone`, upstream URL, tab-separated) keeps repos
-that are gone upstream frozen instead of fetched, and marks them gone.
-
-The first tree view build reads every commit's diff once, which takes a while for
-large histories. If the other tool already counted them in the same format (a
-`linestats.json` cache and an exported site's `data/d/*.json`), copy those to
-`/var/lib/gitreflector/tree/linestats.json` and `$TREE_ROOT/data/d/` first (owned by
-`gitreflector`); the build reuses them and only reads what they lack.
 
 ## Warrant canary
 
@@ -466,34 +480,48 @@ is served for any domain without its own file.
 
 | Setting | Default | Meaning |
 |---|---|---|
+| **Site and paths** | | |
 | `DOMAIN`, `SCHEME` | | public address, used in clone URLs, web seeds, feeds |
+| `CGIT_URL` | | cgit base URL for links in the updates feed and tree view |
+| `REPO_LIST` | `/etc/gitreflector/repos.txt` | the repo list |
+| `MIRROR_ROOT` | `/srv/git/mirrors` | the mirrors, one `<owner>/<repo>.git` each |
+| `SNAPSHOT_ROOT` | `/srv/snapshots` | the snapshots (same filesystem as the mirrors) |
+| `TORRENT_ROOT` | `/srv/www/torrents` | torrents, feeds, `stats.json` and `status.json` |
+| `TREE_ROOT` | `/srv/www/tree` | the tree view |
+| `ARCHIVE_ROOT` | `/srv/archive` | the repo archive |
+| `STATE_DIR` | `/var/lib/gitreflector` | events, gone markers, tree caches, author emails (never published) |
+| **Repos** | | |
 | `REPO_SOURCES` | | pages or JSON files (space-separated) whose repos are added to `repos.txt` before each sync; `URL#key,key` takes only those lists of a JSON file |
 | `SOURCE_MAX_NEW` | `50` | most new repos `REPO_SOURCES` adds in one run |
 | `AUTO_TRIM` | `0` | `1` = `REPO_SOURCES` doesn't clone copies of repos already here, and after each build, repos added with `gitreflector-add` that turn out to be copies are retired |
-| `KEEP_SNAPSHOTS` | `1` | snapshots to keep |
-| `TORRENT_EVERY_HOURS` | `12` | hours between torrent snapshots, from midnight UTC |
-| `WEBSEED` | `1` | add the HTTP web seed to torrents |
-| `SEED_WITH_TRANSMISSION` | `0` | also seed with transmission-daemon (port 51413) |
-| `TORRENT_NAME` | `git-mirrors` | folder name inside every torrent |
-| `CGIT_URL` | | cgit base URL for links in the updates feed and tree view |
-| `TREE_ROOT` | `/srv/www/tree` | where the tree view is written |
+| **Sync** | | |
+| `FETCH_PULLS` | `1` | also fetch every pull request's commits (`refs/pull/<n>/head`) |
+| `SAVE_WIKIS` | `1` | mirror each repo's wiki as `<repo>.wiki.git` |
 | `KEEP_REWRITTEN` | `1` | keep force-pushed and deleted work under `refs/archive/` |
+| `FETCH_TIMEOUT` | `1800` | seconds before a single fetch is abandoned |
+| `GONE_RECHECK_HOURS` | `24` | how often to recheck repos gone upstream |
+| `PROGRESS_EVERY` | `5` | log a progress line every N repos |
+| **Disk** | | |
 | `MIN_FREE_PERCENT` | `5` | stop fetching (checked before every repo) and saving release files when less than this percentage of the disk is free; `0` = off |
 | `DISK_ALERT_PERCENT` | `10` | warn (in the sync's log each run, and in `gitreflector-doctor`) when less than this percentage of the disk is free; `0` = off |
 | `MIN_FREE_MB` | `2048` | skip new repos and release files when free space is below this |
-| `GONE_RECHECK_HOURS` | `24` | how often to recheck repos gone upstream |
-| `PROGRESS_EVERY` | `5` | log a progress line every N repos |
-| `FETCH_TIMEOUT` | `1800` | seconds before a single fetch is abandoned |
-| `FETCH_PULLS` | `1` | also fetch every pull request's commits (`refs/pull/<n>/head`) |
-| `SAVE_WIKIS` | `1` | mirror each repo's wiki as `<repo>.wiki.git` |
-| `ARCHIVE_ROOT` | `/srv/archive` | where the repo archive is written |
+| **Torrents** | | |
+| `TORRENT_EVERY_HOURS` | `12` | hours between torrent snapshots, from midnight UTC |
+| `KEEP_SNAPSHOTS` | `1` | snapshots to keep |
+| `TORRENT_NAME` | `git-mirrors` | folder name inside every torrent |
+| `TORRENT_ARCHIVE` | `1` | put the repo archive in the torrent |
+| `WEBSEED` | `1` | add the HTTP web seed to torrents |
+| `TRACKERS` | three public trackers | trackers named in each torrent (space-separated); DHT and the web seed work without them |
+| `SEED_WITH_TRANSMISSION` | `0` | also seed with transmission-daemon (port 51413) |
+| `TRANSMISSION_RPC` | `localhost:9091` | where transmission-daemon listens |
+| **Repo archive** | | |
 | `SAVE_RELEASES`, `SAVE_ISSUES`, `SAVE_FORKS` | `1` | what the repo archive saves |
 | `RELEASE_MAX_MB` | `2048` | release files bigger than this are listed, not saved |
 | `GITHUB_TOKEN_FILE` | `/etc/gitreflector/github-token` | file holding a GitHub token (recommended) |
 | `GITHUB_EVERY_HOURS` | `24` | how often each repo's GitHub data is checked |
 | `GITHUB_MAX_MINUTES` | `30` | longest a repo archive run may take |
 | `FORK_RESCUE` | `5` | forks fetched when a repo disappears (`0` = off) |
-| `TORRENT_ARCHIVE` | `1` | put the repo archive in the torrent |
+| **Updates** | | |
 | `AUTO_UPDATE` | `1` | update git-reflector from its repository before every sync |
 | `DOCTOR_BEFORE_UPDATE` | `1` | run `gitreflector-doctor` before each update and show what it finds (never stops the update) |
 
@@ -504,13 +532,102 @@ systemctl enable --now gitreflector.timer          # the timer, not the service
 systemctl list-timers gitreflector.timer           # next run
 journalctl -u gitreflector                         # logs (progress, NEW, GONE, FAIL)
 ls /var/lib/gitreflector/gone                      # repos gone upstream
-sudo du -sh /srv/git/mirrors /srv/snapshots     # real disk use (one du counts hard links once)
+sudo du -sh /srv/git/mirrors /srv/snapshots        # real disk use (one du counts hard links once)
 sudo gitreflector-doctor                           # health check: what is wrong, and how to fix it
 sudo gitreflector-add --all                        # sync every repo now, in the background
 sudo gitreflector-add -n --from https://example.com/data/tracker.json   # the repos a page names
 sudo gitreflector-add --trim --from https://example.com/data/tracker.json   # ... without cloning copies
 sudo gitreflector-admin check                      # problems in repos.txt and categories.txt
 ```
+
+**Disk:** about 1x the size of the mirrors, plus the release files
+(`sudo du -sh /srv/archive`). Pull request refs make some mirrors bigger.
+
+**A dead repo you have a copy of:** remove it from `repos.txt` to freeze it; it stays
+in cgit and in the torrent.
+
+### Running a sync now
+
+The same run the hourly timer starts:
+
+```sh
+sudo systemctl start --no-block gitreflector.service; journalctl -fu gitreflector
+```
+
+In order: the self-update (only does anything when the repository has new commits),
+the sync of every repo, the repo archive (only the repos that are due, each once a
+day by default), the tree view, and the torrent (only when a new 12-hour window has
+begun and something changed). `--no-block` hands the run to systemd and gives your
+shell back at once; without it, `systemctl start` waits until the whole run is done
+(an hour or more with hundreds of repos). Ctrl+C stops following the log, not the
+run; `systemctl status gitreflector` says `activating` while it is still going. If a
+run is already going, no second one starts. The homepage's "last sync" and
+"next sync" change when the sync step finishes.
+
+To make the parts that usually skip run anyway:
+
+```sh
+sudo -u gitreflector FORCE_TORRENT=1 gitreflector-torrent       # a torrent snapshot now
+sudo -u gitreflector gitreflector-github owner/repo other/repo   # archive these repos now, no time limit
+sudo -u gitreflector gitreflector-tree --force                  # rebuild the whole tree view
+```
+
+Only the self-update (to reinstall when there are no new commits, run `sudo ./update.sh`
+from the checkout):
+
+```sh
+sudo systemctl start gitreflector-update.service && journalctl -u gitreflector-update -n 30
+```
+
+### Adding repos
+
+`gitreflector-add` puts repos in `/etc/gitreflector/repos.txt` for you (editing the
+file by hand works too):
+
+```sh
+sudo gitreflector-add https://github.com/owner/repo        # one
+sudo gitreflector-add URL URL URL                          # several
+sudo gitreflector-add -f new-repos.txt                     # from a file, one per line
+sudo gitreflector-add -c tools URL                         # and put it in category [tools]
+sudo gitreflector-add --now URL                            # and fetch it right away
+```
+
+It takes links copied from the browser (`.../tree/main`), addresses without `https://`
+and SSH addresses, and skips repos already in the list, including ones commented out
+because they went away upstream, and repos that `gitreflector-admin trim` retired into
+another copy (it says which, and how to mirror one on its own again).
+
+- `--check` asks the host first and skips addresses it doesn't know.
+- `-n` shows what would happen, without changing anything.
+- `--now` fetches only the repos given; the tree view and the homepage's numbers catch
+  up at the next hourly run.
+- `--all` starts a sync of every repo.
+
+**Repos from a tracker:** `gitreflector-add --from URL` fetches a web page or JSON file
+and adds the repos it names: in JSON, `owner/repo` in a `repo`, `repository` or
+`full_name` field (a GitHub repo), and anywhere, links to a repo's front page on
+GitHub, GitLab, Codeberg or Bitbucket (not to a file, release or user page). Lists the
+page keeps of repos it rejects or warns about (`ignored`, `flagged`, `blocked`, `spam`,
+`malware` and the like) are never taken, and `URL#efforts,tools` takes repos only from
+those top-level lists. Each one is checked with the host first, so deleted repos are
+skipped. Put the address in `REPO_SOURCES` to do this before every hourly sync: that
+step runs as root (`ExecStartPre=+` in the service, since `repos.txt` is root's), adds
+at most `SOURCE_MAX_NEW` a run, logs only what's new, and notes the source above the
+lines it adds. A repo you comment out in `repos.txt` stays out; one you delete comes
+back while the page names it. The page decides what you mirror, so only list sources
+you trust, and try `gitreflector-add -n --from URL` first.
+
+**Trim as you go (`--trim`), when space is short:** before cloning a new repo,
+`gitreflector-add` asks its host for its branches. If its default branch's newest
+commit is already in a mirror here that is still fetched (looked up in the tree
+build's hub, which sees every mirror), the repo is a copy: its branches and tags are
+fetched into that mirror under `refs/forks/<owner>/<repo>/`, which downloads only the
+commits it doesn't have, and no folder is made for it. It's put on record as if
+`trim` had retired it: commented out in `repos.txt` and in `moved.txt`, and its
+addresses here lead to the copy kept. Repos with work of their own are added and
+cloned as usual. Copies whose commits were rebased (other hashes) can't be told apart
+before cloning; `AUTO_TRIM=1` retires those after the next build. With `AUTO_TRIM=1`,
+`REPO_SOURCES` trims as it goes too.
 
 ### Admin
 
@@ -596,6 +713,7 @@ sudo gitreflector-admin trim --pick                      # ... choosing yourself
   bigger copy, or only copies of other new repos or of frozen mirrors hold it, it leaves
   both and says so in the log: choose with `trim --pick`. A new repo not in a build after
   a week is no longer watched.
+
   To undo one, move its folder back from the attic, uncomment its line, delete its line
   in `moved.txt` and run `sudo gitreflector-admin trim --redirects`.
 
@@ -610,8 +728,8 @@ It looks at:
 - **Programs:** git (2.32+), curl, python3, nginx, mktorrent, cgit and git-reflector's own commands
 - **User and folders:** the `gitreflector` user can write every folder, and mirrors and
   snapshots share a filesystem
-- **Disk:** free space against `DISK_ALERT_PERCENT`, `MIN_FREE_PERCENT` and `MIN_FREE_MB`, half-built or set-aside repos, stray copies
-  such as `mirrors.partial`
+- **Disk:** free space against `DISK_ALERT_PERCENT`, `MIN_FREE_PERCENT` and
+  `MIN_FREE_MB`, half-built or set-aside repos, stray copies such as `mirrors.partial`
 - **Service:** the timer is on, how the last run and the last self-update went, a run
   stuck for hours, error lines in the last day's log
 - **Last sync:** how long ago it finished and how many repos failed, the tree view and
@@ -620,84 +738,3 @@ It looks at:
 - **Web:** nginx is running and its config is valid, cgit reads the mirrors, the main
   pages answer (asked of this machine, so DNS doesn't matter), the TLS certificate's expiry
 - **SELinux** (Fedora, RHEL): today's denials for nginx, cgit and git
-
-### Running a sync now
-
-The same run the hourly timer starts:
-
-```sh
-sudo systemctl start --no-block gitreflector.service; journalctl -fu gitreflector
-```
-
-In order: the self-update (only does anything when the repository has new commits),
-the sync of every repo, the repo archive (only the repos that are due, each once a
-day by default), the tree view, and the torrent (only when a new 12-hour window has
-begun and something changed). `--no-block` hands the run to systemd and gives your
-shell back at once; without it, `systemctl start` waits until the whole run is done
-(an hour or more with hundreds of repos). Ctrl+C stops following the log, not the
-run; `systemctl status gitreflector` says `activating` while it is still going. If a
-run is already going, no second one starts. The homepage's "last sync" and
-"next sync" change when the sync step finishes.
-
-To make the parts that usually skip run anyway:
-
-```sh
-sudo -u gitreflector FORCE_TORRENT=1 gitreflector-torrent       # a torrent snapshot now
-sudo -u gitreflector gitreflector-github owner/repo other/repo   # archive these repos now, no time limit
-sudo -u gitreflector gitreflector-tree --force                  # rebuild the whole tree view
-```
-
-Only the self-update:
-
-```sh
-sudo systemctl start gitreflector-update.service && journalctl -u gitreflector-update -n 30
-```
-
-To reinstall when there are no new commits, run `sudo ./update.sh` from the checkout.
-
-- **Add repos:** `gitreflector-add` puts them in `/etc/gitreflector/repos.txt` for you
-  (editing the file by hand works too):
-
-  ```sh
-  sudo gitreflector-add https://github.com/owner/repo        # one
-  sudo gitreflector-add URL URL URL                          # several
-  sudo gitreflector-add -f new-repos.txt                     # from a file, one per line
-  sudo gitreflector-add -c tools URL                         # and put it in category [tools]
-  sudo gitreflector-add --now URL                            # and fetch it right away
-  ```
-
-  It takes links copied from the browser (`.../tree/main`), addresses without `https://`
-  and SSH addresses, and skips repos already in the list, including ones commented out
-  because they went away upstream, and repos that `gitreflector-admin trim` retired into
-  another copy (it says which, and how to mirror one on its own again). `--check` asks the host first and skips addresses it
-  doesn't know, `-n` shows what would happen, and `--all` starts a sync of every repo.
-  `--now` fetches only the repos given; the tree view and the homepage's numbers catch up
-  at the next hourly run.
-- **Repos from a tracker:** `gitreflector-add --from URL` fetches a web page or JSON file
-  and adds the repos it names: in JSON, `owner/repo` in a `repo`, `repository` or
-  `full_name` field (a GitHub repo), and anywhere, links to a repo's front page on
-  GitHub, GitLab, Codeberg or Bitbucket (not to a file, release or user page). Lists the
-  page keeps of repos it rejects or warns about (`ignored`, `flagged`, `blocked`, `spam`,
-  `malware` and the like) are never taken, and `URL#efforts,tools` takes repos only from
-  those top-level lists. Each one is checked with the host first, so deleted repos are
-  skipped. Put the address in `REPO_SOURCES` to do this before every hourly sync: that
-  step runs as root (`ExecStartPre=+` in the service, since `repos.txt` is root's), adds
-  at most `SOURCE_MAX_NEW` a run, logs only what's new, and notes the source above the
-  lines it adds. A repo you comment out in `repos.txt` stays out; one you delete comes
-  back while the page names it. The page decides what you mirror, so only list sources
-  you trust, and try `gitreflector-add -n --from URL` first.
-- **Trim as you go (`--trim`), when space is short:** before cloning a new repo,
-  `gitreflector-add` asks its host for its branches. If its default branch's newest
-  commit is already in a mirror here that is still fetched (looked up in the tree
-  build's hub, which sees every mirror), the repo is a copy: its branches and tags are
-  fetched into that mirror under `refs/forks/<owner>/<repo>/`, which downloads only the
-  commits it doesn't have, and no folder is made for it. It's put on record as if
-  `trim` had retired it: commented out in `repos.txt` and in `moved.txt`, and its
-  addresses here lead to the copy kept. Repos with work of their own are added and
-  cloned as usual. Copies whose commits were rebased (other hashes) can't be told apart
-  before cloning; `AUTO_TRIM=1` retires those after the next build. With `AUTO_TRIM=1`,
-  `REPO_SOURCES` trims as it goes too.
-- **Dead repo you have a copy of:** remove it from `repos.txt` to freeze it; it stays
-  in cgit and in the torrent.
-- **Disk:** about 1x the size of the mirrors, plus the release files
-  (`sudo du -sh /srv/archive`). Pull request refs make some mirrors bigger.
