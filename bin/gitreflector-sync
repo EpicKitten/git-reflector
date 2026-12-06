@@ -61,10 +61,25 @@ sync_wiki() {
             event new "$owner/$repo" "Backed up the wiki of $owner/$repo" "Wiki: $wurl"
         fi
         git --git-dir="$wdir" update-server-info
-        printf 'Wiki of %s\n' "${wurl#https://}" > "$wdir/description"
+        printf 'Wiki of %s\n' "${wurl%.git}" > "$wdir/description"
     else
         [ "$work" != "$wdir" ] && rm -rf "$work"
         log "WARN $owner/$repo: could not fetch the wiki"
+    fi
+}
+
+# describe <dir> <url> <gone 1|0>: cgit's Description column, one form for every repo:
+# "Mirror of https://<host>/<owner>/<repo> · 312 MB", or for one its git host has lost,
+# "Archived copy of https://<host>/<owner>/<repo> · 312 MB (upstream gone)". Leaves the
+# size in $size, for the updates feed.
+describe() {
+    local u=${2%/}
+    u=${u%.git}
+    size=$(du -sb "$1" | awk '{print $1}' | numfmt --to=iec --suffix=B --format='%.1f' | sed -E 's/([0-9])([KMGT]?B)$/\1 \2/')
+    if [ "$3" = 1 ]; then
+        printf 'Archived copy of %s · %s (upstream gone)\n' "$u" "$size" > "$1/description"
+    else
+        printf 'Mirror of %s · %s\n' "$u" "$size" > "$1/description"
     fi
 }
 
@@ -241,9 +256,7 @@ while IFS= read -r line || [ -n "$line" ]; do
             git -C "$dir" repack -d -q --geometric=2 && git -C "$dir" prune-packed
         fi
         git -C "$dir" update-server-info
-        # Show repo size in cgit's Description column (e.g. "Mirror of ... · 312 MB")
-        size=$(du -sb "$dir" | awk '{print $1}' | numfmt --to=iec --suffix=B --format='%.1f' | sed -E 's/([0-9])([KMGT]?B)$/\1 \2/')
-        printf 'Mirror of %s · %s\n' "${url#https://}" "$size" > "$dir/description"
+        describe "$dir" "$url" 0
         new_refs=$(refs_of "$dir")
         # New pull requests (not on the first fetch of them, which finds them all)
         pulls=""
@@ -299,6 +312,7 @@ while IFS= read -r line || [ -n "$line" ]; do
                 log "GONE $owner/$repo ($why)$( [ -d "$dir" ] && echo '; keeping your existing copy' || echo '; no copy was ever made')"
                 event gone "$owner/$repo" "$owner/$repo is no longer accessible on its git host" \
                     "Reason: $why. $( [ -d "$dir" ] && echo 'The last backup is preserved here.' || echo 'No backup was made before it disappeared.')"
+                [ -d "$dir" ] && describe "$dir" "$url" 1
             fi
             touch "$marker"; gone=$((gone+1))
         else
@@ -307,6 +321,31 @@ while IFS= read -r line || [ -n "$line" ]; do
         fi
     fi
 done < "$REPO_LIST"
+
+# Descriptions in an older form ("Mirror of github.com/...", or without the size, as an
+# import wrote them) are rewritten once in the form above. This covers every mirror,
+# also ones not listed any more, which the loop above doesn't visit. Retired copies in
+# the hidden .attic are left as they are.
+shopt -s nullglob
+for d in "$MIRROR_ROOT"/*/*.git; do
+    [ -f "$d/HEAD" ] || continue
+    desc=$(head -n 1 "$d/description" 2>/dev/null)
+    case "$d" in
+        *.wiki.git)
+            case "$desc" in "Wiki of http"*) continue ;; esac
+            u=$(git --git-dir="$d" config --get remote.origin.url) && printf 'Wiki of %s\n' "${u%.git}" > "$d/description"
+            continue ;;
+    esac
+    case "$desc" in "Mirror of http"*" · "*|"Archived copy of http"*" · "*" (upstream gone)") continue ;; esac
+    # Its address: the fetch remote, or for an import whose upstream was already gone
+    # (it has none), the one its description names
+    u=$(git --git-dir="$d" config --get remote.origin.url) || u=$(printf '%s' "$desc" | sed -nE 's/^(Mirror|Archived copy) of ([^ ]+).*/\2/p')
+    [ -n "$u" ] || continue
+    case "$u" in *://*|/*) ;; *) u="https://$u" ;; esac
+    o=${d%/*}; o=${o##*/}; r=${d##*/}; r=${r%.git}
+    if [ -e "$GONE_DIR/$o@$r" ] || [[ $desc == *"upstream gone"* ]]; then describe "$d" "$u" 1; else describe "$d" "$u" 0; fi
+done
+shopt -u nullglob
 
 log "sync done in $(dur $((SECONDS - started))): $ok ok, $gone gone upstream, $failed failed" \
     "$([ "$low_space" = 1 ] && echo "(stopped early: under MIN_FREE_PERCENT=$MIN_PCT free)")"

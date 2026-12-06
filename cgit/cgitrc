@@ -28,7 +28,7 @@ enable-log-filecount=0
 enable-log-linecount=0
 # Repos per index page
 max-repo-count=100
-# Room for "Mirror of <host>/<owner>/<repo> · <size>" before cgit shortens it
+# Room for "Mirror of https://<host>/<owner>/<repo> · <size>" before cgit shortens it
 max-repodesc-length=200
 # On-demand tarballs cost CPU; enable if you want them:
 #snapshots=tar.gz
