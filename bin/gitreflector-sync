@@ -37,9 +37,6 @@ pull_refspec() {
         git --git-dir="$1" config --unset-all remote.origin.fetch '^\+refs/pull/' 2>/dev/null || true
     fi
 }
-# Wikis are cloned from /git/ and go in the torrent, but cgit doesn't list or show them:
-# its per-repo cgitrc file tells it to ignore the repo
-wiki_off_cgit() { grep -qx 'ignore=1' "$1/cgitrc" 2>/dev/null || printf 'ignore=1\n' >> "$1/cgitrc"; }
 # sync_wiki <owner> <repo> <url without .git>: mirror the repo's wiki if it has one.
 # Most repos have none; that is checked once every GONE_RECHECK_HOURS, not hourly.
 WIKI_DIR="${STATE_DIR:-/var/lib/gitreflector}/no-wiki"
@@ -65,7 +62,6 @@ sync_wiki() {
         fi
         git --git-dir="$wdir" update-server-info
         printf 'Wiki of %s\n' "${wurl#https://}" > "$wdir/description"
-        wiki_off_cgit "$wdir"
     else
         [ "$work" != "$wdir" ] && rm -rf "$work"
         log "WARN $owner/$repo: could not fetch the wiki"
@@ -334,8 +330,7 @@ shopt -s nullglob
 for d in "$MIRROR_ROOT"/*/*.git; do
     [ -f "$d/HEAD" ] || continue
     desc=$(head -n 1 "$d/description" 2>/dev/null)
-    # Wikis keep their own description, and stay out of cgit (also ones mirrored before that)
-    case "$d" in *.wiki.git) wiki_off_cgit "$d"; continue ;; esac
+    case "$d" in *.wiki.git) continue ;; esac   # wikis keep their own description
     case "$desc" in "Mirror of http"*" · "*|"Archived copy of http"*" · "*" (upstream gone)") continue ;; esac
     # Its address: the fetch remote, or for an import whose upstream was already gone
     # (it has none), the one its description names
