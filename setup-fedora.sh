@@ -52,6 +52,8 @@ install -m 644 archive/index.html archive/archive.js "$ARCHIVE_ROOT/"
 # Tree view pages; gitreflector-tree copies them into $TREE_ROOT with the data
 install -d /usr/local/share/gitreflector/tree
 install -m 644 tree/* /usr/local/share/gitreflector/tree/
+# The repository's settings, with their comments: gitreflector-admin config reads them
+install -m 644 config.env /usr/local/share/gitreflector/config.env
 for f in categories.txt milestones.txt news.txt; do [ -e "/etc/gitreflector/$f" ] || install -m 644 "$f" /etc/gitreflector/; done
 # Until the first build finishes, every page shows "being built" instead of a 403/404
 for d in "" graph timeline contributors; do

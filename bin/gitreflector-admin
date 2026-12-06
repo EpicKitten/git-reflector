@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Site admin: categories, a check of the repo list, and a banner on the site.
+"""Site admin: categories, a check of the repo list, a banner on the site, and settings.
 
   sudo gitreflector-admin categories                    each category and how many repos it has
   sudo gitreflector-admin categories add KEY "Label" [ICON]
@@ -29,6 +29,11 @@
   gitreflector-admin trim --auto                        with AUTO_TRIM=1, run by the hourly service
                                                         after the build: retire new repos that are
                                                         copies of repos already here
+  gitreflector-admin config                             every setting in config.env
+  gitreflector-admin config KEY                         one setting: what it does and its value
+  sudo gitreflector-admin config KEY on|off|toggle      turn a setting on or off (1 or 0)
+  sudo gitreflector-admin config KEY VALUE              set a setting
+  sudo gitreflector-admin config KEY --default          comment it out: the scripts' default
 
 Categories show in the tree view and cgit after the next hourly build (or run
 sudo -u gitreflector gitreflector-tree). The banner shows at once, on the homepage, the
@@ -39,6 +44,12 @@ mirror under refs/forks/<owner>/<repo>/, and its folder is moved to <MIRROR_ROOT
 (delete that folder yourself to free the space). /etc/gitreflector/moved.txt records
 what was retired into what; cgit pages, clone addresses and tree view links of a retired
 copy go to the kept one.
+
+config only knows the settings in the repository's config.env (installed as
+/usr/local/share/gitreflector/config.env), so a misspelt name is caught; a setting your
+config.env lacks is added with its comment. Settings that setup also writes into nginx,
+cgit and the service (DOMAIN, SCHEME, the folders, REPO_LIST, SEED_WITH_TRANSMISSION)
+are changed by running setup again, not here.
 """
 import json
 import os
@@ -502,6 +513,187 @@ def cmd_banner(cfg, args):
     print(f"banner up ({tone}): {text}")
     return 0
 
+
+# --- config: settings in config.env --------------------------------------------------
+
+SETTING = re.compile(r"(#?)([A-Z][A-Z0-9_]*)=(.*)")
+# Written into nginx, cgit, systemd and the folders at setup: changing only config.env
+# would leave those pointing at the old value
+AT_SETUP = {"DOMAIN", "SCHEME", "MIRROR_ROOT", "SNAPSHOT_ROOT", "TORRENT_ROOT", "TREE_ROOT", "ARCHIVE_ROOT",
+            "STATE_DIR", "REPO_LIST", "SEED_WITH_TRANSMISSION"}
+ON = {"1", "on", "yes", "true", "enable", "enabled"}
+OFF = {"0", "off", "no", "false", "disable", "disabled"}
+DOCKER_TAIL = "# Docker: settings given to the container"
+
+
+def example_config():
+    """The repository's config.env, installed next to the tree view pages: every setting
+    there is, with its comment. {} when it isn't there."""
+    for p in (os.environ.get("GITREFLECTOR_CONFIG_EXAMPLE"), "/usr/local/share/gitreflector/config.env",
+              "/opt/gitreflector/config.env"):
+        if p and Path(p).is_file():
+            return settings_in(Path(p).read_text("utf-8").splitlines())
+    return {}
+
+
+def settings_in(lines):
+    """{KEY: {"line": index of the line that counts, "on": set (not commented out),
+    "value": as written, "help": [comment lines above it]}}. A set line wins over a
+    commented-out one; the last of each kind wins, as when bash reads the file."""
+    out = {}
+    for i, line in enumerate(lines):
+        m = SETTING.fullmatch(line.rstrip())
+        if not m:
+            continue
+        on, key, value = not m.group(1), m.group(2), m.group(3)
+        if key in out and out[key]["on"] and not on:
+            continue
+        # Its comment: the lines above it, or above a run of settings it is part of
+        # (SAVE_RELEASES, SAVE_ISSUES, SAVE_FORKS share one)
+        top = i
+        while top > 0 and SETTING.fullmatch(lines[top - 1].rstrip()) and not lines[top - 1].startswith("# "):
+            top -= 1
+        j = top
+        while j > 0 and lines[j - 1].startswith("#") and not SETTING.fullmatch(lines[j - 1].rstrip()):
+            j -= 1
+        out[key] = {"line": i, "on": on, "value": value, "help": lines[j:top]}
+    return out
+
+
+def unquote(v):
+    try:
+        parts = shlex.split(v, comments=True)
+    except ValueError:
+        return v
+    return parts[0] if len(parts) == 1 else " ".join(parts)
+
+
+def shell_value(v):
+    """v as bash reads it back: bare when it can be, else in double quotes ($NAME still
+    works there, as in CGIT_URL)."""
+    if re.fullmatch(r"[A-Za-z0-9._/:@,+%=~-]*", v):
+        return v
+    if re.search(r'["\\`\n]', v):
+        die('a value can\'t hold " \\ ` or a line break; edit config.env by hand for that')
+    return f'"{v}"'
+
+
+def effective(path, key):
+    """What the scripts see for key, reading config.env as they do, or None if it fails."""
+    script = 'set -a; . "$1" >/dev/null 2>&1 || exit 3; printf "%s" "${!2-}"'
+    r = subprocess.run([shutil.which("bash") or "bash", "-c", script, "config", str(path), key], capture_output=True)
+    return r.stdout.decode("utf-8", "replace") if r.returncode == 0 else None
+
+
+def cmd_config(cfg, args):
+    path = cfg["config"]
+    if not path.is_file():
+        die(f"no {path}: is git-reflector installed here?")
+    text = path.read_text("utf-8")
+    lines = text.splitlines()
+    have, known = settings_in(lines), example_config()
+    force = "--force" in args
+    args = [a for a in args if a != "--force"]
+
+    if not args:   # every setting
+        width = max(map(len, set(have) | set(known)), default=10)
+        for key in sorted(have, key=lambda k: have[k]["line"]):
+            s = have[key]
+            print(f"{key:<{width}}  {unquote(s['value']) if s['on'] else '(default)'}")
+        missing = sorted(set(known) - set(have))
+        if missing:
+            print(f"\nNot in {path} (each script's own default): {', '.join(missing)}")
+        print(f"\nOne setting and what it does: gitreflector-admin config KEY")
+        return 0
+
+    key = args[0]
+    if not SETTING.fullmatch(f"{key}=") or key.startswith("#"):
+        die(f"{key} isn't a setting name (names are like AUTO_TRIM)", 2)
+    s, k = have.get(key), known.get(key)
+    if not s and not k and not force:
+        import difflib
+        near = difflib.get_close_matches(key, sorted(set(have) | set(known)), 3, 0.6)
+        die(f"git-reflector has no setting {key}" + (f"; did you mean {' or '.join(near)}?" if near else "")
+            + (" (add --force to write it anyway)" if known else
+               f" that it knows of (no copy of the repository's config.env was found; add --force to write it anyway)"))
+
+    if len(args) == 1:   # one setting
+        for h in (s or k or {}).get("help") or (k or {}).get("help") or []:
+            print(h)
+        if s and s["on"]:
+            print(f"{key}={s['value']}")
+        else:
+            print(f"{key} isn't set here: each script uses its own default"
+                  + (f" ({unquote(k['value'])} in the example)" if k and k["value"] else ""))
+        now = effective(path, key)
+        if now is not None and s and s["on"] and now != unquote(s["value"]):
+            print(f"(but the scripts see {now!r}: a later line, or the container's environment, sets it)")
+        return 0
+    if len(args) > 2:
+        die(f"put a value with spaces in quotes: gitreflector-admin config {key} \"a b\"", 2)
+
+    word = args[1]
+    current = unquote(s["value"]) if s else (unquote(k["value"]) if k else "")
+    # On or off: its comment says what 1 does, and it is 0 or 1 now (KEEP_SNAPSHOTS=1 is a number)
+    boolean = current in ("0", "1") and any(re.search(r"\b1 = ", h) for h in (s or k)["help"] + ((k or {}).get("help") or []))
+    if word == "--default":
+        new = None
+    elif word.lower() == "toggle":
+        if current not in ("0", "1"):
+            die(f"{key} is {current!r}, not 0 or 1: give the value instead", 2)
+        new = "0" if current == "1" else "1"
+    elif boolean and word.lower() in ON:
+        new = "1"
+    elif boolean and word.lower() in OFF:
+        new = "0"
+    elif boolean and not force:
+        die(f"{key} is on or off: give on, off or toggle (or 1 or 0)", 2)
+    else:
+        new = word
+    if key in AT_SETUP and not force:
+        die(f"{key} is also written into nginx, cgit and the service at setup, so changing it here alone "
+            "would leave them out of step. Change it in your checkout's config.env and run setup again "
+            "(sudo ./setup-debian.sh or ./setup-fedora.sh). Add --force to change only config.env.")
+
+    if new is None:   # back to the default: comment it out
+        if not s or not s["on"]:
+            print(f"{key} isn't set; it already uses the default")
+            return 0
+        lines[s["line"]] = "#" + lines[s["line"]]
+        said = f"{key} commented out: the scripts use their own default"
+    else:
+        line = f"{key}={shell_value(new)}"
+        if s and s["on"] and unquote(s["value"]) == new:
+            print(f"{key} is already {new}")
+            return 0
+        if s:   # set it where it is, uncommenting it if it was commented out
+            lines[s["line"]] = line
+        else:   # add it with its comment from the example, before the Docker lines if any
+            at = next((i for i, l in enumerate(lines) if l.startswith(DOCKER_TAIL)), len(lines))
+            block = ([""] if at and lines[at - 1].strip() else []) + ((k or {}).get("help") or []) + [line]
+            lines[at:at] = block + ([""] if at < len(lines) else [])
+        said = f"{key}={new}" + (f" (was {current})" if s and s["on"] else "")
+
+    tmp = path.with_name(".config.env.tmp")
+    tmp.write_text("\n".join(lines) + "\n", "utf-8", newline="\n")
+    st = path.stat()
+    os.chmod(tmp, st.st_mode & 0o7777)
+    if hasattr(os, "chown"):
+        try:
+            os.chown(tmp, st.st_uid, st.st_gid)
+        except PermissionError:
+            pass
+    os.replace(tmp, path)
+    now = effective(path, key)
+    if now is None:   # bash can't read it any more: put it back
+        path.write_text(text, "utf-8", newline="\n")
+        die(f"{path} didn't read back cleanly after the change; it's as it was")
+    print(said)
+    if new is not None and now != new:
+        print(f"note: the scripts still see {now!r}: a later line in {path}, or the container's environment, sets it")
+    print("It takes effect at the next hourly run.")
+    return 0
+
 # --- trim: one mirror for repos that are copies of each other ----------------------
 
 # First parts of the site's own addresses: a retired repo whose owner has one of these
@@ -948,7 +1140,7 @@ def cmd_trim(cfg, args):
 
 
 COMMANDS = {"categories": cmd_categories, "move": cmd_move, "unsorted": cmd_unsorted, "check": cmd_check, "banner": cmd_banner,
-            "trim": cmd_trim}
+            "trim": cmd_trim, "config": cmd_config}
 
 
 def main(argv):
@@ -961,6 +1153,8 @@ def main(argv):
     if not cmd:
         die(f"unknown command {argv[0]}; there are: {', '.join(COMMANDS)} (see --help)", 2)
     try:
+        if cmd is cmd_config:   # without reading config.env first: it may be what needs fixing
+            return cmd({"config": Path(os.environ.get("GITREFLECTOR_CONFIG", "/etc/gitreflector/config.env"))}, argv[1:])
         return cmd(config(), argv[1:])
     except PermissionError as e:
         die(f"cannot write {e.filename}: run it with sudo")
