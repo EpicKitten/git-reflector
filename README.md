@@ -224,7 +224,8 @@ repacked, so that work stays in the mirror, the snapshots and the tree view.
 Every pull request's commits are fetched as `refs/pull/<n>/head` (`FETCH_PULLS`),
 including pull requests from forks that were later deleted, on hosts that publish
 them (GitHub, Gitea, Forgejo); GitHub's ever-changing `refs/pull/<n>/merge` are not. A repo's wiki, if it has one, is mirrored next to it
-as `<repo>.wiki.git` (`SAVE_WIKIS`): it shows in cgit and goes in the torrent.
+as `<repo>.wiki.git` (`SAVE_WIKIS`): it can be cloned from `/git/` and goes in the torrent, but cgit
+doesn't list or show it (an `ignore=1` line in the wiki's own `cgitrc` file, which the sync adds).
 
 **Snapshots** (`bin/gitreflector-torrent`) run after the sync but are built once every
 `TORRENT_EVERY_HOURS` (12: after 00:00 and 12:00 UTC), and only if something changed;
