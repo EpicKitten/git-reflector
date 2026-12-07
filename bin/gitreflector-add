@@ -18,7 +18,9 @@ Options:
   --from URL  fetch URL and take the repos in it; can be given twice. In JSON, owner/repo
               in a "repo" (or "repository", "full_name") field is a GitHub repo, and a link
               to a repo's front page anywhere counts (GitHub, GitLab, Codeberg, Bitbucket).
-              In a web page or text, those links. Lists named like ignored, flagged,
+              In a web page or text, those links. On a Gitea or Forgejo site, the front
+              page or /explore/repos takes every public repo on the site, and /<owner>
+              that user's or organization's, read from its API. Lists named like ignored, flagged,
               blocked, spam or malware are never taken. URL#key,key takes repos only from
               those top-level keys of a JSON file. Implies --check.
   --sources   --from each address in REPO_SOURCES (config.env), adding at most
@@ -299,17 +301,69 @@ def repos_in(text, only=None):
     return out
 
 
-def fetch_source(url):
-    """The text at url (up to 32 MB), or raises OSError."""
+def fetch(url, accept="application/json, text/html;q=0.9, */*;q=0.5"):
+    """(text, headers) at url (up to 32 MB), or raises OSError."""
     if not re.match(r"https?://", url):
         raise OSError("give the whole address, starting with https://")
-    req = urllib.request.Request(url, headers={"User-Agent": "git-reflector (repo list import)",
-                                               "Accept": "application/json, text/html;q=0.9, */*;q=0.5"})
+    req = urllib.request.Request(url, headers={"User-Agent": "git-reflector (repo list import)", "Accept": accept})
     with urllib.request.urlopen(req, timeout=60) as r:
         body = r.read(32 * 1024 * 1024 + 1)
         if len(body) > 32 * 1024 * 1024:
             raise OSError("bigger than 32 MB")
-        return body.decode(r.headers.get_content_charset() or "utf-8", "replace")
+        return body.decode(r.headers.get_content_charset() or "utf-8", "replace"), r.headers
+
+
+def fetch_source(url):
+    """The text at url (up to 32 MB), or raises OSError."""
+    return fetch(url)[0]
+
+
+def forge_repos(address):
+    """The public repos a Gitea or Forgejo page lists, read from the site's API so every page
+    of the list counts: the whole site for its front page or /explore/repos (with its ?q=
+    search, if any), or one user's or organization's repos for /<owner>. None when the
+    address isn't one of those pages on a Gitea or Forgejo site."""
+    u = urlsplit(address)
+    if u.scheme not in ("http", "https") or not HOST.fullmatch(u.netloc or ""):
+        return None
+    host = u.netloc.lower()
+    if REPO_LINK.match(f"https://{host}/a/b ") and host != "codeberg.org":
+        return None   # GitHub, GitLab or Bitbucket: not Gitea, and their pages are read as before
+    base = f"{u.scheme}://{u.netloc}"
+    parts = [p for p in u.path.split("/") if p]
+    query = dict(kv.partition("=")[::2] for kv in u.query.split("&") if kv)
+    if parts in ([], ["explore"], ["explore", "repos"]):
+        if not parts and host == "codeberg.org":
+            return None   # the whole of a big public host is not a list anyone means
+        api = f"{base}/api/v1/repos/search?q={query.get('q', '')}"
+        if query.get("topic") in ("1", "true") and query.get("q"):
+            api += "&topic=true"
+    elif len(parts) == 1 and PART.fullmatch(parts[0]) and parts[0] not in NOT_OWNERS | {"user", "api", "assets", "-"}:
+        api = f"{base}/api/v1/users/{parts[0]}/repos?"
+    else:
+        return None
+    try:   # Gitea and Forgejo answer this with {"version": "..."}; other sites don't
+        version = json.loads(fetch(f"{base}/api/v1/version", "application/json")[0])
+        if not isinstance(version, dict) or "version" not in version:
+            return None
+    except (OSError, ValueError):
+        return None
+    found, cap = [], 5000
+    for page in range(1, 1000):
+        text, headers = fetch(f"{api}&limit=50&page={page}", "application/json")
+        data = json.loads(text)
+        batch = data.get("data") if isinstance(data, dict) else data
+        if not isinstance(batch, list) or not batch:
+            break
+        for r in batch:
+            if isinstance(r, dict) and not r.get("private") and isinstance(r.get("html_url"), str):
+                found.append(r["html_url"])
+        total = headers.get("X-Total-Count", "")
+        if (total.isdigit() and len(found) >= int(total)) or len(found) >= cap:
+            break
+    if len(found) >= cap:
+        print(f"{address}: stopped at {cap} repos; give a user's or organization's page, or a search", file=sys.stderr)
+    return list(dict.fromkeys(found[:cap]))
 
 
 def listed(path):
@@ -451,7 +505,9 @@ def main(argv):
     for src in sources:
         address, _, keys_wanted = src.partition("#")
         try:
-            got = repos_in(fetch_source(address), [k for k in keys_wanted.split(",") if k] or None)
+            got = forge_repos(address)
+            if got is None:
+                got = repos_in(fetch_source(address), [k for k in keys_wanted.split(",") if k] or None)
         except (OSError, ValueError) as e:
             print(f"cannot read {src}: {getattr(e, 'reason', None) or e}", file=sys.stderr)
             failed_sources += 1

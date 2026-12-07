@@ -727,7 +727,10 @@ and adds the repos it names: in JSON, `owner/repo` in a `repo`, `repository` or
 GitHub, GitLab, Codeberg or Bitbucket (not to a file, release or user page). Lists the
 page keeps of repos it rejects or warns about (`ignored`, `flagged`, `blocked`, `spam`,
 `malware` and the like) are never taken, and `URL#efforts,tools` takes repos only from
-those top-level lists. Each one is checked with the host first, so deleted repos are
+those top-level lists. On a self-hosted Gitea or Forgejo site, give its front page or
+`/explore/repos` (a `?q=` search there counts) to take every public repo on the site, or
+`/<owner>` for one user's or organization's: these are read from the site's API, so
+every page of the list counts. Each one is checked with the host first, so deleted repos are
 skipped. Put the address in `REPO_SOURCES` to do this before every hourly sync: that
 step runs as root (`ExecStartPre=+` in the service, since `repos.txt` is root's), adds
 at most `SOURCE_MAX_NEW` a run, logs only what's new, and notes the source above the
