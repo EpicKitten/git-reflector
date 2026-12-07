@@ -450,7 +450,7 @@ docker run --rm -v gitreflector_data:/v -v "$PWD":/backup debian:trixie-slim \
 | `/torrents/feed.xml` | RSS of snapshot torrents (for torrent clients) |
 | `/torrents/updates.xml` | RSS of repository updates (new backups, commits, removals) |
 | `/torrents/stats.json` | stats shown on the homepage, with the last and next sync |
-| `/torrents/status.json` | the sync status panel's data: rewritten before every repo while a sync runs, then its result and up to 50 failed repos with a short reason (the details stay in the journal) |
+| `/torrents/status.json` | the sync status panel's data: rewritten before every repo while a sync runs, then its result as counts (which repos failed, and why, stays in the journal) |
 | `/torrents/schedule.json` | when the last snapshot was built and when the next is due |
 | `/snapshots/latest/<owner>/<repo>.git` | clone the latest snapshot over plain HTTP |
 
