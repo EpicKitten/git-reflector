@@ -548,7 +548,10 @@ setting its section to the category's icon and label (Other for the rest) and it
 to `owner/repo`. Headings come in the same order as in `categories.txt`: cgit sorts them
 by their text, so each one starts with its place in the order, written in characters
 that browsers don't draw. Without `categories.txt`, cgit lists repos under their owner.
-A mirror's `cgitrc` that you wrote yourself is left alone.
+A mirror's `cgitrc` that you wrote yourself is left alone. Each repo's wiki
+(`owner/repo.wiki` in cgit) goes in its repo's category, or in another one if
+`categories.txt` lists it as `owner/repo.wiki` (a `[wikis]` category, say). The tree view
+leaves wikis out, as before.
 
 The build reads the mirrors only: it gathers their refs in a ref-only repo
 (`/var/lib/gitreflector/tree/hub.git`) that borrows their objects, caches line counts

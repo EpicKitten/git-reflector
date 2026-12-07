@@ -500,7 +500,7 @@ def categories_import(cfg, old, args):
                 notes.append(f"line {i + 1}: {r} is also in [{first[r.lower()]}], which wins")
             else:
                 first[r.lower()] = k
-                if in_list and r.lower() not in in_list:
+                if in_list and r.lower().removesuffix(".wiki") not in in_list:   # a wiki: its repo
                     missing.append(r)
     if missing:
         notes.append(f"{plural(len(missing), 'repo is', 'repos are')} not in {cfg['repos'].name} (kept, in case you add them): "
@@ -661,7 +661,7 @@ def cmd_check(cfg, args):
                 notes.append(f"categories.txt line {i + 1}: {r} is also in [{first[r.lower()]}], which wins")
                 continue
             first[r.lower()] = key
-            if r.lower() not in in_list:
+            if r.lower().removesuffix(".wiki") not in in_list:   # owner/repo.wiki: its repo's wiki
                 notes.append(f"categories.txt line {i + 1}: {r} is in [{key}] but not in repos.txt")
     for i, line in enumerate(cats.lines):
         text = line.split("#", 1)[0].strip()

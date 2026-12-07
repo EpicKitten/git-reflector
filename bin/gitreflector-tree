@@ -26,7 +26,9 @@ info/web/last-modified gets the date of its newest commit, for cgit's Idle colum
 Optional files next to config.env:
   categories.txt   "[key] Label | icon" lines start a category, owner/repo lines
                    under it belong to it (the order is the order on the page);
-                   a cgitrc file in each mirror groups it the same way in cgit
+                   a cgitrc file in each mirror groups it the same way in cgit;
+                   a repo's wiki follows its repo there, unless an owner/repo.wiki
+                   line puts it in a category of its own
   milestones.txt   "<time> | <name> | <note>" lines, drawn across every view;
                    put "by" before the time when it is only an upper bound
   news.txt         "<time> | good, bad or neutral | <title> | <link or note>" lines,
@@ -308,9 +310,11 @@ def categories(path, names):
             log(f"WARN {path.name}:{n}: ignoring {line!r}")
     if not any(s["key"] == "other" for s in sections):
         sections.append(OTHER)
-    # Repos listed under [other] aren't sorted yet, so they can still be placed automatically
-    return (sections, {r: assigned.get(r.lower(), "other") for r in names},
-            {r for r in names if assigned.get(r.lower(), "other") != "other"})
+    # Repos listed under [other] aren't sorted yet, so they can still be placed automatically.
+    # Wikis listed as owner/repo.wiki ride along, keyed in lower case, for cgit_sections.
+    every = {r: assigned.get(r.lower(), "other") for r in names}
+    every.update({r: k for r, k in assigned.items() if r.endswith(".wiki") and r not in every})
+    return sections, every, {r for r in names if assigned.get(r.lower(), "other") != "other"}
 
 
 def auto_sections(sections, listed, dups, parents):
@@ -365,9 +369,17 @@ def cgit_sections(mirrors, sections, section_of):
     # which browsers don't draw), so cgit sorts them in the same order as the tree view.
     rank = lambda i: "".join(chr(0xE0030 + int(d)) for d in f"{i:03d}")
     label = {s["key"]: rank(i) + " ".join(filter(None, (s.get("icon"), s["label"]))) for i, s in enumerate(sections or [])}
-    changed = 0
+    # A repo's wiki (<repo>.wiki.git next to it) goes in its own line's category when
+    # categories.txt lists owner/repo.wiki, otherwise in its repo's category
+    targets = dict(mirrors)
     for name, path in mirrors.items():
-        want = label.get(section_of.get(name, "other"))
+        wiki = path.parent / f"{path.name[:-4]}.wiki.git"
+        if (wiki / "HEAD").is_file():
+            targets[f"{name}.wiki"] = wiki
+    changed = 0
+    for name, path in targets.items():
+        key = (section_of.get(name) or section_of.get(name.lower())) if name.endswith(".wiki") else None
+        want = label.get(key or section_of.get(name.removesuffix(".wiki"), "other"))
         text = f"{CGITRC_MARK}section={want}\nname={name}\n" if want else None
         f = path / "cgitrc"
         try:
