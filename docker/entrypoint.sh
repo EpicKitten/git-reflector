@@ -119,6 +119,13 @@ subst "$SHARE/cgit/cgitrc" | sed "s|^cache-root=.*|cache-root=$STATE_DIR/cgit-ca
 subst "$SHARE/nginx/tree.inc" |
     sed "s|include /etc/nginx/gitreflector-moved\*\.inc;|include $MOVED_DIR/gitreflector-moved*.inc;|" \
     > "$RUN/nginx/gitreflector-tree.inc"
+# HSTS (SCHEME=https and HSTS_MAX_AGE), for the proxy in front to pass on
+hsts=${HSTS_MAX_AGE:-0}
+if [ "$SCHEME" = https ] && [[ "$hsts" =~ ^[0-9]+$ ]] && [ "$hsts" -gt 0 ]; then
+    echo "add_header Strict-Transport-Security \"max-age=$hsts\" always;" > "$RUN/nginx/gitreflector-hsts.inc"
+else
+    echo "# no HSTS (SCHEME=$SCHEME, HSTS_MAX_AGE=$hsts)" > "$RUN/nginx/gitreflector-hsts.inc"
+fi
 # The image is Debian: its paths for cgit and git-http-backend. Port 80 without root
 # (Docker allows it in the container's own network); no IPv6 listener, which fails where
 # the container has no IPv6; fcgiwrap's socket in /run/gitreflector

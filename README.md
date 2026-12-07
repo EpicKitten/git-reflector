@@ -47,10 +47,14 @@ milestones.txt         example tree view milestones, installed to /etc/gitreflec
 news.txt               example tree view news, installed to /etc/gitreflector/
                        (/etc/gitreflector/blocklist.txt, repos never to mirror, is made by
                        gitreflector-admin block; there is no example of it here)
-systemd/               gitreflector.service + .timer, gitreflector-update.service (templates)
+systemd/               gitreflector.service + .timer, gitreflector-update.service (templates),
+                       the sandbox drop-ins for gitreflector.service and fcgiwrap, and the
+                       Cloudflare firewall's units (gitreflector-firewall.service,
+                       gitreflector-cloudflare.service + .timer)
 nginx/                 the single-site config (gitreflector.conf), the shared
-                       include used by the multi-domain setup (gitreflector-common.inc)
-                       and the tree view's locations (tree.inc)
+                       include used by the multi-domain setup (gitreflector-common.inc),
+                       the tree view's locations (tree.inc) and the security headers
+                       every server block includes (security.inc)
 cgit/                  cgitrc template and the header bar snippet
 web/index.html         homepage for a single site
 web/index-multi.html   homepage for several domains (links to every domain are filled in)
@@ -66,6 +70,10 @@ tools/install-tree.sh  add the tree view to an existing install
 tools/nginx-well-known.py  gives each server block the fallback /.well-known/ needs
 tools/install-default-server.sh  makes nginx ignore requests for names it doesn't serve,
                        such as the bare IP address (setup, update.sh and split-domains.sh run it)
+tools/install-security.sh  security headers, HSTS and systemd sandboxing (setup and update.sh run it)
+tools/nginx-security.py    gives each server block the security headers include
+tools/cloudflare.sh    behind Cloudflare: visitors' own addresses in nginx, and a firewall
+                       that lets only Cloudflare reach ports 80 and 443
 tools/import-mirrors.sh   import bare mirrors made elsewhere into the mirror tree
 tools/move-server.sh   move the install, with every mirror, to a new computer
 tools/check-os.sh      setup: stops early on a release too old for git-reflector
@@ -89,7 +97,8 @@ sudo systemctl start --no-block gitreflector.service; journalctl -fu gitreflecto
 Or let `sudo ./onboard.sh` walk you through it: it asks for the domain, title and main
 settings, writes them into `config.env`, runs setup, adds the repos
 you give it and a GitHub token, gets a Let's Encrypt certificate with certbot if you
-want one, makes nginx ignore requests for other names, runs the doctor and starts the
+want one (and sends plain HTTP on to HTTPS), makes nginx ignore requests for other names,
+behind Cloudflare offers to let only Cloudflare in, runs the doctor and starts the
 first sync.
 
 `setup.sh` is the one installer for every Linux system. It installs the packages with
@@ -126,9 +135,56 @@ adds port 443. A port that already has a `default_server` elsewhere is left alon
 - A name that isn't in a `server_name`, such as `www.<domain>`, stops working: add it
   to the site's `server_name` first.
 - Someone who already suspects the address can still ask it for the domain by name.
-  Only a firewall that lets in nothing but your proxy (such as Cloudflare's address
-  ranges) closes that.
+  Only a firewall that lets in nothing but your proxy closes that: behind Cloudflare,
+  `sudo tools/cloudflare.sh firewall on` (see [Security](#security)).
 - The Docker image serves every name on port 80 on purpose, and doesn't use this.
+
+### Security
+
+Setup and every update run `tools/install-security.sh`, which adds this to a server
+without touching anything you set yourself (and puts back whatever nginx rejects):
+
+- **Headers on every page** (`/etc/nginx/gitreflector-security.inc`, included in every
+  git-reflector server block): nginx doesn't say its version, files are only shown as the
+  type nginx gives them (`nosniff`), other sites can't put the pages in a frame
+  (`X-Frame-Options`), and links out carry only the site's name (`Referrer-Policy`). The
+  tree view, archive and downloads keep their own, stricter headers.
+- **HSTS** (off unless you turn it on): with `SCHEME=https` and `HSTS_MAX_AGE` set to a
+  number of seconds (`31536000` is a year), browsers are told to come back over HTTPS only
+  for that long. Turn it on only once HTTPS is there to stay.
+- **HTTP to HTTPS:** `certbot --nginx --redirect` (which `onboard.sh` uses) makes port 80
+  send visitors on; the doctor warns when it doesn't. Behind Cloudflare, turn on Always
+  Use HTTPS there instead.
+- **The homepage's Content-Security-Policy:** only its own script and style run (by
+  their SHA-256, worked out when the page is written) and it fetches only from this site.
+- **Sandboxing:** fcgiwrap, which runs cgit and git-http-backend (the programs that read
+  what visitors send), gets a systemd drop-in that makes the whole system read-only to it
+  except cgit's cache, with no network and no way to gain privileges. If cgit or a clone
+  stops answering with it, it is taken out again on the spot. The hourly job gets more
+  sandboxing too (`gitreflector.service.d/sandbox.conf`).
+- **TLS 1.0 and 1.1:** the OpenSSL that Debian, Ubuntu, Fedora and RHEL ship refuses them
+  already, whatever nginx's config says. The doctor checks it.
+
+**Behind Cloudflare,** set `BEHIND_CLOUDFLARE=1` (or answer yes in `onboard.sh`), then:
+
+```sh
+sudo tools/cloudflare.sh firewall on    # only Cloudflare reaches ports 80 and 443
+sudo tools/cloudflare.sh status
+sudo tools/cloudflare.sh firewall off   # everyone again
+```
+
+- nginx logs and rate-limits visitors by their own address (`CF-Connecting-IP`) instead of
+  Cloudflare's, for requests that come from Cloudflare's addresses
+  (`/etc/nginx/conf.d/gitreflector-cloudflare.conf`). Without it, cgit's rate limit
+  counts everyone behind one Cloudflare address as one visitor.
+- The firewall is an nftables table of its own (`inet gitreflector`) that drops anything
+  on ports 80 and 443 not from Cloudflare (or this machine). It touches no other port, so
+  SSH and ufw or firewalld stay as they were. `gitreflector-firewall.service` loads it at
+  boot, and `gitreflector-cloudflare.timer` fetches Cloudflare's address list daily. It
+  won't turn on while the domain's DNS points anywhere but Cloudflare (`--force` to
+  override), since the site would then be unreachable. If something clears nftables
+  (`nft flush ruleset`, a restart of `nftables.service`), run
+  `systemctl restart gitreflector-firewall`; the doctor notices.
 
 ### Updating a server
 
@@ -260,7 +316,7 @@ on the new computer either. The old server keeps serving the site until DNS move
 
 4. Point DNS at the new computer. With several domains, `finish` prints the
    `tools/split-domains.sh` command to run again; their certificates came over. With
-   certbot, run `sudo certbot --nginx -d <domain>` once DNS has moved. Keep the old
+   certbot, run `sudo certbot --nginx --redirect -d <domain>` once DNS has moved. Keep the old
    computer until DNS has caught up everywhere.
 
 - **SSH** runs as the user who ran `sudo`, with their keys. The new computer has to
@@ -632,7 +688,9 @@ It only takes names git-reflector has, so a typo is caught, and a setting missin
 older `config.env` is added with its comment. Changes apply at the next hourly run.
 The homepage settings (`SITE_TITLE`, `SITE_SUBTITLE`, `DONATIONS`, `DONATE_*`) are written
 into the page, so `config` puts a new homepage up at once. After editing them by hand, run
-`sudo /usr/local/share/gitreflector/tools/render-homepage.sh again`. `DOMAIN`, `SCHEME`,
+`sudo /usr/local/share/gitreflector/tools/render-homepage.sh again`. `HSTS_MAX_AGE` and
+`BEHIND_CLOUDFLARE` take effect when `sudo tools/install-security.sh` runs (in your
+checkout; every update runs it). `DOMAIN`, `SCHEME`,
 the folders, `REPO_LIST` and `SEED_WITH_TRANSMISSION` are also written into nginx, cgit
 and the service at setup: change those in your checkout's `config.env` and run setup
 again.
@@ -649,6 +707,9 @@ again.
 | `TREE_ROOT` | `/srv/www/tree` | the tree view |
 | `ARCHIVE_ROOT` | `/srv/archive` | the repo archive |
 | `STATE_DIR` | `/var/lib/gitreflector` | events, gone markers, tree caches, author emails (never published) |
+| **Security** | | |
+| `HSTS_MAX_AGE` | `0` | with `SCHEME=https`, seconds browsers come back over HTTPS only (`0` = no HSTS; `31536000` is a year) |
+| `BEHIND_CLOUDFLARE` | `0` | `1` = nginx takes visitors' own addresses from Cloudflare; see [Security](#security) for the firewall |
 | **Homepage** | | |
 | `SITE_TITLE` | the domain | the homepage's title and heading |
 | `SITE_SUBTITLE` | a line saying what the site is | the line under the heading |
@@ -958,6 +1019,10 @@ It looks at:
   doesn't matter; port 80 in the Docker image), the TLS certificate's expiry, and that a
   request for an unknown name or the bare IP address gets no answer and no certificate
   naming the site (the catch-all from `tools/install-default-server.sh`)
+- **Security:** nginx's version hidden, the security headers and HSTS, the homepage's
+  Content-Security-Policy, plain HTTP sending visitors on to HTTPS, TLS 1.0 and 1.1
+  refused; behind Cloudflare, visitors' own addresses, the firewall loaded and how old
+  Cloudflare's address list is; the sandboxes for the hourly job and fcgiwrap
 - **Warrant canary:** signed, due within a week or overdue, its key beside it, copies
   left in its old place
 - **SELinux** (Fedora, RHEL): today's denials for nginx, cgit and git

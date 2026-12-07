@@ -5,4 +5,5 @@
 types { }
 default_type application/octet-stream;
 add_header X-Content-Type-Options nosniff always;
+include /etc/nginx/gitreflector-hsts.inc;
 add_header Content-Security-Policy "sandbox; default-src 'none'" always;

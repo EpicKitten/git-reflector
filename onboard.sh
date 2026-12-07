@@ -93,12 +93,22 @@ done
 TITLE=$(ask "Homepage title (Enter: the domain)" "$(current SITE_TITLE)")
 
 echo
-echo "    TLS: certbot can get a free Let's Encrypt certificate now. It needs the domain's"
-echo "    DNS to point at this server, and port 80 open. Behind Cloudflare, answer n and add"
-echo "    a Cloudflare origin certificate to the nginx config yourself later."
-TLS=n; confirm "Get a certificate with certbot after setup?" y && TLS=y
+echo "    Behind Cloudflare's proxy (orange cloud), nginx is told to log and rate-limit"
+echo "    visitors by their own address, and only Cloudflare can be let in to ports 80 and"
+echo "    443 at the end, so the server can't be found by its address."
+CF=0; confirm "Is the site behind Cloudflare's proxy?" "$([ "$(current BEHIND_CLOUDFLARE)" = 1 ] && echo y || echo n)" && CF=1
+
+TLS=n
+if [ "$CF" = 0 ]; then
+    echo
+    echo "    TLS: certbot can get a free Let's Encrypt certificate now. It needs the domain's"
+    echo "    DNS to point at this server, and port 80 open."
+    confirm "Get a certificate with certbot after setup?" y && TLS=y
+else
+    echo "    TLS: add a Cloudflare origin certificate to the nginx config yourself later (README)."
+fi
 SCHEME=http; [ "$TLS" = y ] && SCHEME=https
-[ "$TLS" = y ] || SCHEME=$(ask "Address scheme the public will use (https if a proxy in front does TLS)" "$(current SCHEME)")
+[ "$TLS" = y ] || SCHEME=$(ask "Address scheme the public will use (https if a proxy in front does TLS)" "$( [ "$CF" = 1 ] && echo https || current SCHEME)")
 [[ "$SCHEME" == http || "$SCHEME" == https ]] || SCHEME=https
 
 AUTO=0; confirm "Update git-reflector automatically from its repository before every sync?" "$([ "$(current AUTO_UPDATE)" = 0 ] && echo n || echo y)" && AUTO=1
@@ -114,6 +124,7 @@ set_conf SCHEME "$SCHEME"
 set_conf SITE_TITLE "$TITLE"
 set_conf AUTO_UPDATE "$AUTO"
 set_conf SEED_WITH_TRANSMISSION "$SEED"
+set_conf BEHIND_CLOUDFLARE "$CF"
 echo "    saved in $(pwd)/config.env (other settings: see the comments in that file)"
 
 echo
@@ -158,17 +169,27 @@ if [ "$TLS" = y ]; then
     if ! command -v certbot >/dev/null; then
         pkg_install certbot || true
     fi
-    if certbot --nginx -d "$DOMAIN"; then
+    # --redirect: plain HTTP sends visitors on to HTTPS
+    if certbot --nginx --redirect -d "$DOMAIN"; then
         echo "    $SCHEME://$DOMAIN/ now has a certificate (certbot renews it on its own)"
     else
         echo "!!  certbot failed (above). The site is up over plain HTTP; fix DNS or the firewall,"
-        echo "    then run: sudo certbot --nginx -d $DOMAIN && sudo tools/install-default-server.sh"
+        echo "    then run: sudo certbot --nginx --redirect -d $DOMAIN && sudo tools/install-default-server.sh"
     fi
 fi
 
 echo
 echo "==> Hiding the server from scans of its address"
 tools/install-default-server.sh || echo "!!  could not add the default server (above); the site still works"
+
+if [ "$CF" = 1 ]; then
+    echo
+    echo "==> Only Cloudflare in to ports 80 and 443 (tools/cloudflare.sh firewall on)"
+    echo "    Needs the DNS record to be proxied through Cloudflare already; SSH isn't touched."
+    if confirm "Turn the firewall on now?" y; then
+        tools/cloudflare.sh firewall on || echo "!!  not turned on (above); run it later: sudo tools/cloudflare.sh firewall on"
+    fi
+fi
 
 echo
 echo "==> Checking the install (gitreflector-doctor)"
@@ -189,6 +210,6 @@ Done.
   Change settings:     sudo gitreflector-admin config
   Check the server:    gitreflector-doctor
 $( [ "$SEED" = 1 ] && echo "  Seeding: open port 51413 TCP and UDP." )
-  Behind Cloudflare or another proxy: let only the proxy's addresses reach ports 80 and
-  443 (firewall), so the server can't be found by asking it for $DOMAIN directly.
+  Behind Cloudflare: sudo tools/cloudflare.sh firewall on  lets only Cloudflare reach
+  ports 80 and 443, so the server can't be found by asking it for $DOMAIN directly.
 EOF

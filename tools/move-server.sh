@@ -161,7 +161,7 @@ finish)
     elif [ -d /etc/letsencrypt/live/"$DOMAIN" ]; then
         echo
         echo "Your certificate came over. Once DNS points here, put it back in nginx with:"
-        echo "    sudo certbot --nginx -d $DOMAIN"
+        echo "    sudo certbot --nginx --redirect -d $DOMAIN"
     fi
 
     if [ "${SEED_WITH_TRANSMISSION:-0}" = 1 ] && [ -L "${TORRENT_ROOT:-/srv/www/torrents}/latest.torrent" ] &&
