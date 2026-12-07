@@ -358,9 +358,9 @@ docker run --rm -v gitreflector_data:/v -v "$PWD":/backup debian:trixie-slim \
 | `/snapshots/latest/<owner>/<repo>.git` | clone the latest snapshot over plain HTTP |
 
 The homepage's **sync status** panel says whether a sync is running (with its
-progress), finished cleanly or with problems (listing the repos that failed), stopped
-early for disk space, was interrupted, or is overdue. Its **Times in UTC / Local time**
-toggle sets the time zone for every page of the site, kept in the visitor's browser
+progress), finished (listing any repos that failed, which is normal for hosts that are
+often down), failed outright (no repo could be updated), stopped early for disk space,
+was interrupted, or is overdue. Its **Times in UTC / Local time** toggle sets the time zone for every page of the site, kept in the visitor's browser
 (UTC by default). The site's address is written into the page at install, so copies
 on archive.org still name this site.
 

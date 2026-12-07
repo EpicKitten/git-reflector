@@ -386,7 +386,10 @@
       when = "finished " + ago(fin);
       tip = "Started " + stamp(started) + ", finished " + stamp(fin) + ", took " + took(Math.round((fin - started) / 1000));
       if (s.state === "ok") { tone = "good"; title = "All synced"; }
-      else if (s.state === "problems") { tone = "caution"; title = "Synced, with problems"; }
+      // Some repos failing is normal: many of the sites mirrored here are often down.
+      // Only a run where none could be updated counts as a failed sync.
+      else if (s.state === "problems" && s.ok > 0) { tone = "good"; title = "Synced"; }
+      else if (s.state === "problems") { tone = "bad"; title = "The last sync failed: no repository could be updated"; }
       else if (s.state === "stopped") { tone = "bad"; title = "Stopped early: the server's disk is nearly full"; }
       else { tone = "caution"; title = "The last sync was interrupted"; }
       // Runs start every hour: none finished for 3 hours means they have stopped
