@@ -938,7 +938,9 @@ It looks at:
 - **Repo archive:** the GitHub token
 - **Web:** nginx is running and its config is valid, cgit reads the mirrors, the main
   pages answer, `/archive/` and the canary among them (asked of this machine, so DNS
-  doesn't matter; port 80 in the Docker image), the TLS certificate's expiry
+  doesn't matter; port 80 in the Docker image), the TLS certificate's expiry, and that a
+  request for an unknown name or the bare IP address gets no answer and no certificate
+  naming the site (the catch-all from `tools/install-default-server.sh`)
 - **Warrant canary:** signed, due within a week or overdue, its key beside it, copies
   left in its old place
 - **SELinux** (Fedora, RHEL): today's denials for nginx, cgit and git

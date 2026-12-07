@@ -513,6 +513,35 @@ if have curl && have nginx && [ -n "${DOMAIN:-}" ]; then
             warn "could not read the TLS certificate" "certbot --nginx -d $DOMAIN"
         fi
     fi
+    # IP hiding: a request for a name this server doesn't serve (a scan of the bare IP
+    # address) must get no answer, and on TLS no certificate, or a scanner can tie this
+    # address to the domain even behind Cloudflare. tools/install-default-server.sh sets
+    # that up; the Docker image leaves it to the proxy in front of it.
+    if [ "$in_docker" = 1 ]; then
+        info "Docker: hiding the server's IP address from scans is up to the proxy in front"
+    else
+        dflt_conf=/etc/nginx/conf.d/gitreflector-default.conf
+        leaks=""
+        code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 -H 'Host: doctor-check.invalid' http://127.0.0.1/ 2>/dev/null)
+        case "$code" in 000|"") ;; *) leaks="port 80 answers unknown names ($code)" ;; esac
+        if [ "$web" = https ] && have openssl; then
+            for sni in "-servername doctor-check.invalid|for an unknown name" "-noservername|with no name (the bare IP)"; do
+                # shellcheck disable=SC2086
+                subj=$(echo | timeout 10 openssl s_client -connect 127.0.0.1:443 ${sni%%|*} 2>/dev/null | openssl x509 -noout -subject -ext subjectAltName 2>/dev/null | tr '\n' ' ')
+                if [ -n "$subj" ] && grep -qiF "$DOMAIN" <<<"$subj"; then
+                    leaks="${leaks:+$leaks; }port 443 sends the site's certificate, which names $DOMAIN, ${sni#*|}"
+                    break
+                fi
+            done
+        fi
+        if [ -n "$leaks" ]; then
+            bad "a scan of this server's IP address finds the site: $leaks" "sudo tools/install-default-server.sh in the git-reflector checkout (update.sh runs it too)"
+        elif [ ! -f "$dflt_conf" ]; then
+            warn "no $dflt_conf: requests for unknown names are answered by whatever nginx's default server is" "sudo tools/install-default-server.sh (update.sh runs it too)"
+        else
+            ok "unknown names and the bare IP address get no answer (the IP stays hidden)"
+        fi
+    fi
 fi
 
 # The warrant canary: signed on the operator's own computer (tools/sign-canary.sh) and
