@@ -15,11 +15,14 @@
 #   cgit) and moves the warrant canary there
 # - builds the tree view once (NO_BUILD=1: leave it to the next sync); if it is
 #   already built, only refreshes its pages
+# - answers requests for names it doesn't serve (such as the bare IP address) with
+#   nothing, and keeps that up to date with the ports nginx listens on
+#   (tools/install-default-server.sh)
 # Backups are made first; if nginx rejects the new config, it is restored.
 set -euo pipefail
 cd "$(dirname "$0")/.."   # repo root
 [ "$(id -u)" -eq 0 ] || { echo "run as root"; exit 1; }
-for f in systemd/gitreflector-update.service bin/gitreflector-tree bin/gitreflector-github nginx/tree.inc nginx/download.inc tools/nginx-well-known.py archive/index.html web/index.html tools/render-homepage.sh; do
+for f in systemd/gitreflector-update.service bin/gitreflector-tree bin/gitreflector-github nginx/tree.inc nginx/download.inc tools/nginx-well-known.py tools/install-default-server.sh archive/index.html web/index.html tools/render-homepage.sh; do
     [ -f "$f" ] || { echo "ERROR: $f missing (run from the repo)"; exit 1; }
 done
 CONFIG=/etc/gitreflector/config.env
@@ -167,6 +170,8 @@ for f in canary.txt canary-key.asc; do
     fi
 done
 systemctl reload nginx
+# Unknown names and the bare IP address get no answer, so scans can't find the site here
+tools/install-default-server.sh || echo "!!  could not add the default server (above); the site still works"
 
 echo "==> Homepage"
 # The site's address is written into the page (archive.org copies keep naming this site)

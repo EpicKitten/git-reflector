@@ -116,6 +116,8 @@ fi
 nginx -t
 systemctl enable nginx
 systemctl reload nginx 2>/dev/null || systemctl restart nginx
+# Unknown names and the bare IP address get no answer, so scans can't find the site here
+tools/install-default-server.sh || echo "!!  could not add the default server (above); the site still works"
 
 if [ "$SEED_WITH_TRANSMISSION" = 1 ]; then
     echo "==> transmission-daemon (RPC on localhost only)"
@@ -170,6 +172,7 @@ Done. Next steps:
      Follow it with:                      journalctl -fu gitreflector
      Check the install any time with:     gitreflector-doctor
   3. TLS:  dnf install certbot python3-certbot-nginx && certbot --nginx -d $DOMAIN
+        then: sudo tools/install-default-server.sh   (so port 443 also ignores unknown names)
   4. After the first sync, check SELinux is happy:  sudo tools/selinux-fix.sh --check
 
   Browse:   $SCHEME://$DOMAIN/

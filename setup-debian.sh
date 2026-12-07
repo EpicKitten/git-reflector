@@ -81,6 +81,8 @@ rm -f /etc/nginx/sites-enabled/default
 systemctl enable --now fcgiwrap.socket
 nginx -t
 systemctl reload nginx || systemctl restart nginx
+# Unknown names and the bare IP address get no answer, so scans can't find the site here
+tools/install-default-server.sh || echo "!!  could not add the default server (above); the site still works"
 
 if [ "$SEED_WITH_TRANSMISSION" = 1 ]; then
     echo "==> transmission-daemon (RPC on localhost only, no auth)"
@@ -117,6 +119,7 @@ Done. Next steps:
      Follow it with:                      journalctl -fu gitreflector
      Check the install any time with:     gitreflector-doctor
   3. TLS:  apt install certbot python3-certbot-nginx && certbot --nginx -d $DOMAIN
+        then: sudo tools/install-default-server.sh   (so port 443 also ignores unknown names)
   4. If seeding, open port 51413 TCP+UDP.
 
   Browse:   $SCHEME://$DOMAIN/
