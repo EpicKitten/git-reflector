@@ -110,7 +110,8 @@ new=$(
     while read -r a kind; do
         printf '    listen %s%s default_server;\n' "$a" "$([ "$kind" = ssl ] && echo ' ssl')"
     done <<<"$addrs"
-    echo "    server_name _;"
+    # A name no request uses: "_" would clash with the distro's own catch-all block
+    echo "    server_name gitreflector-default.invalid;"
     [ -z "$tls" ] || echo "$tls"
     echo "    access_log off;"
     echo "    return 444;"
