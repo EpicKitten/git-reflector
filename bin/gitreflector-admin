@@ -34,6 +34,8 @@
                                                         https://host/owner/repo, https://host/owner
                                                         or https://host; ones already listed are
                                                         frozen (commented out in repos.txt)
+  sudo gitreflector-admin block --remove [-n] ENTRY ... block them, and delete them from disk for
+                                                        good (asks first; --yes doesn't)
   sudo gitreflector-admin unblock ENTRY ...             allow them again
   gitreflector-admin config                             every setting in config.env
   gitreflector-admin config KEY                         one setting: what it does and its value
@@ -54,6 +56,12 @@ copy go to the kept one.
 block writes /etc/gitreflector/blocklist.txt, which gitreflector-add reads: a blocked repo
 is never added, whether typed, from a file, --from or REPO_SOURCES. A frozen mirror is
 kept, like any repo taken off the list; nothing is deleted.
+
+block --remove also deletes each repo the entries cover, for good: its mirror and wiki,
+copies in the attic, its repo archive, its branches that trim kept in another mirror
+(and their objects), its moved.txt redirects, categories lines and log lines, and cgit's
+page cache. The tree view drops it at its next build; the torrent snapshot keeps it until
+the next one. It shows what it will delete and asks you to type yes.
 
 config only knows the settings in the repository's config.env (installed as
 /usr/local/share/gitreflector/config.env), so a misspelt name is caught; a setting your
@@ -99,6 +107,8 @@ def config():
         "meta": Path(c.get("TREE_ROOT") or "/srv/www/tree") / "data" / "meta.json",
         "moved": etc / "moved.txt",
         "blocklist": etc / "blocklist.txt",
+        "state": Path(c.get("STATE_DIR") or "/var/lib/gitreflector"),
+        "cgitrc": Path(os.environ.get("GITREFLECTOR_CGITRC", "/etc/cgitrc")),
         "archive": Path(c.get("ARCHIVE_ROOT") or "/srv/archive"),
         "nginx": Path(os.environ.get("GITREFLECTOR_NGINX_MOVED", "/etc/nginx/gitreflector-moved.inc")),
     }
@@ -1248,9 +1258,192 @@ def cmd_trim(cfg, args):
     return 0 if ok and not failed else 1
 
 
+def size_of(path):
+    """Bytes in the files under path (hard-linked files counted each time)."""
+    total = 0
+    for root, _, files in os.walk(path):
+        for f in files:
+            try:
+                total += os.lstat(os.path.join(root, f)).st_size
+            except OSError:
+                pass
+    return total
+
+
+def human(n):
+    for unit in ("bytes", "KB", "MB", "GB"):
+        if n < 1024 or unit == "GB":
+            return f"{n:.0f} {unit}" if unit == "bytes" else f"{n:.1f} {unit}"
+        n /= 1024
+
+
+def rewrite_lines(path, keep):
+    """Rewrites a text file in place with only the lines keep(line) is true for (the same
+    file, so its owner and mode stay). Returns how many lines went."""
+    if not path.is_file():
+        return 0
+    lines = path.read_text("utf-8", "replace").splitlines()
+    left = [l for l in lines if keep(l)]
+    if len(left) != len(lines):
+        with open(path, "w", encoding="utf-8", newline="\n") as f:
+            f.write("".join(l + "\n" for l in left))
+    return len(lines) - len(left)
+
+
+def drop_json_key(path, key):
+    """Takes key (and keys equal to it ignoring case) out of a JSON object file, in place."""
+    try:
+        data = json.loads(path.read_text("utf-8"))
+    except (OSError, ValueError):
+        return
+    if isinstance(data, dict):
+        gone = [k for k in data if k.lower() == key.lower()]
+        if gone:
+            for k in gone:
+                del data[k]
+            with open(path, "w", encoding="utf-8", newline="\n") as f:
+                json.dump(data, f, separators=(",", ":"))
+
+
+def removal_plan(cfg, rules):
+    """What block --remove deletes for the rules given: (repos, holders), where repos is
+    {owner/repo: [folders]} for every mirror, attic copy or retired copy the rules cover,
+    and holders is {kept mirror: [owner/repo whose branches it keeps under refs/forks/]}.
+    A repo's host comes from its lines in repos.txt; one with none there is covered only
+    by rules that name no host."""
+    hosts = {}
+    for _, url, key, _ in read_repos(cfg["repos"]):
+        if key:
+            hosts.setdefault(key.lower(), set()).add(urlsplit(re.sub(r"^git@([^:/]+):", r"https://\1/", url)).netloc.lower())
+
+    def hit(key):
+        owner, repo = key.lower().split("/")
+        for h, o, r in rules:
+            if fnmatch.fnmatchcase(owner, o) and fnmatch.fnmatchcase(repo, r) and \
+                    (h is None or any(fnmatch.fnmatchcase(x, h) for x in hosts.get(key.lower(), ()))):
+                return True
+        return False
+
+    root, repos = cfg["mirrors"], {}
+    if root.is_dir():
+        for o in root.iterdir():
+            if not o.is_dir() or o.name.startswith("."):
+                continue
+            for p in o.iterdir():   # the mirror, its wiki, and what a failed fetch left
+                m = re.fullmatch(r"\.?(.+?)(\.wiki)?\.git(\.partial|\.broken-.*)?", p.name)
+                if m and p.is_dir() and REPO.fullmatch(f"{o.name}/{m[1]}") and hit(f"{o.name}/{m[1]}"):
+                    repos.setdefault(f"{o.name}/{m[1]}", []).append(p)
+        attic = root / ".attic"
+        for p in attic.glob("*/*.git*") if attic.is_dir() else []:
+            m = re.fullmatch(r"(.+?)\.git(\..*)?", p.name)
+            if m and p.is_dir() and hit(f"{p.parent.name}/{m[1]}"):
+                repos.setdefault(f"{p.parent.name}/{m[1]}", []).append(p)
+    holders = {}
+    for old, new in read_moved(cfg["moved"]).items():
+        if hit(old):
+            repos.setdefault(old, [])
+            if not hit(new):   # a kept mirror being deleted too needs no cleaning
+                holders.setdefault(new, []).append(old)
+    return repos, holders
+
+
+def rm_tree(path):
+    """Deletes a folder and everything in it, read-only files too (git makes its packs so)."""
+    def again(func, p, _):
+        os.chmod(p, 0o700)
+        func(p)
+    kw = {"onexc": again} if sys.version_info >= (3, 12) else {"onerror": again}
+    try:
+        shutil.rmtree(path, **kw)
+    except OSError:
+        pass
+
+
+def remove_repos(cfg, repos, holders, stamp):
+    """Deletes what removal_plan found, for good. Returns how many steps failed."""
+    failed = 0
+    names = set(repos)
+    for key, folders in sorted(repos.items(), key=lambda kv: kv[0].lower()):
+        owner, name = key.split("/")
+        for p in folders:
+            rm_tree(p)
+            if p.exists():
+                print(f"PROBLEM  could not delete {p} completely")
+                failed += 1
+        for parent in {p.parent for p in folders}:
+            try:
+                parent.rmdir()   # the owner's folder, if nothing else is in it
+            except OSError:
+                pass
+        if (cfg["archive"] / key).is_dir():
+            rm_tree(cfg["archive"] / key)
+            try:
+                (cfg["archive"] / owner).rmdir()
+            except OSError:
+                pass
+        for d in ("gone", "no-wiki"):
+            (cfg["state"] / d / f"{owner}@{name}").unlink(missing_ok=True)
+        drop_json_key(cfg["state"] / "github" / "state.json", key)
+        drop_json_key(cfg["state"] / "tree" / "styles.json", key)
+        print(f"deleted  {key}")
+    low = {k.lower() for k in names}
+    # Branches trim folded into a mirror that stays: their refs, then their objects
+    for keep, olds in holders.items():
+        folder = cfg["mirrors"] / f"{keep}.git"
+        if not folder.is_dir():
+            continue
+        parts = ["/forks/" + "/".join(ref_part(x) for x in o.split("/")) + "/" for o in olds]
+        try:
+            refs = [l for l in git_out(folder, "for-each-ref", "--format=%(refname)", "refs/forks/").splitlines()
+                    if any(p in "/" + l for p in parts)]
+            if refs:
+                p = subprocess.run([*as_owner(folder), "git", "--git-dir", str(folder), "update-ref", "--stdin"],
+                                   input="".join(f"delete {r}\n" for r in refs).encode(), capture_output=True)
+                if p.returncode:
+                    raise RuntimeError(p.stderr.decode("utf-8", "replace").strip()[-400:])
+                git_out(folder, "reflog", "expire", "--expire=now", "--all")
+                git_out(folder, "gc", "--quiet", "--prune=now")
+            print(f"cleaned  {keep}: {plural(len(refs), 'branch or tag', 'branches and tags')} of {', '.join(olds)} deleted, "
+                  "and objects nothing else uses pruned")
+        except RuntimeError as e:
+            print(f"PROBLEM  {keep}: could not delete the branches of {', '.join(olds)} kept in it: {e}")
+            failed += 1
+    # Off the lists and out of the logs
+    rewrite_lines(cfg["categories"], lambda l: l.split("#", 1)[0].strip().lower() not in low)
+
+    def moved_keep(line):
+        f = line.split("#", 1)[0].split()
+        return not (len(f) == 2 and (f[0].lower() in low or f[1].lower() in low))
+    moved = rewrite_lines(cfg["moved"], moved_keep)
+    rewrite_lines(cfg["state"] / "trim-pending", lambda l: (l.split() or [""])[0].lower() not in low)
+    rewrite_lines(cfg["state"] / "events.tsv", lambda l: (l.split("\t") + ["", "", ""])[2].lower() not in low)
+    if moved and not write_redirects(cfg):
+        failed += 1
+    # What is shown: cgit's cached pages now, the tree view at its next build
+    if cfg["cgitrc"].is_file():
+        cache = next((l.split("=", 1)[1].strip() for l in reversed(cfg["cgitrc"].read_text("utf-8", "replace").splitlines())
+                      if l.startswith("cache-root=")), "")
+        cache = Path(cache.removesuffix("/$HTTP_HOST")) if cache else None
+        if cache and cache.is_dir():
+            for root, _, files in os.walk(cache):
+                for f in files:
+                    Path(root, f).unlink(missing_ok=True)
+    tree = cfg["state"] / "tree"
+    if tree.is_dir():
+        (tree / "force").touch()
+    return failed
+
+
 def cmd_block(cfg, args):
     path, dry = cfg["blocklist"], "-n" in args
-    want = [a for a in args if a != "-n"]
+    remove, yes = "--remove" in args, "--yes" in args
+    want = [a for a in args if a not in ("-n", "--remove", "--yes")]
+    if (remove or yes) and not want:
+        die("usage: gitreflector-admin block --remove [-n] [--yes] ENTRY ...", 2)
+    if remove and not dry and shutil.which("systemctl"):
+        state = subprocess.run(["systemctl", "is-active", "gitreflector.service"], capture_output=True, text=True).stdout.strip()
+        if state in ("active", "activating", "reloading"):
+            die("the hourly sync is running right now; try again when it's done (systemctl status gitreflector)")
     entries = read_blocklist(path)
     repos = read_repos(cfg["repos"])
     if not want:
@@ -1284,12 +1477,43 @@ def cmd_block(cfg, args):
         print(f"block   {text}")
     for n, url, _ in freeze:
         print(f"freeze  repos.txt line {n}: {url}: commented out; its mirror is kept as it is, no longer fetched")
-    if not adding and not freeze:
+    repos, holders = removal_plan(cfg, [r for _, r in every]) if remove else ({}, {})
+    if remove:
+        total = 0
+        for key, folders in sorted(repos.items(), key=lambda kv: kv[0].lower()):
+            size = sum(size_of(p) for p in folders) + (size_of(cfg["archive"] / key) if (cfg["archive"] / key).is_dir() else 0)
+            total += size
+            what = ", ".join(str(p.relative_to(cfg["mirrors"])) for p in folders) or "no folder of its own"
+            if (cfg["archive"] / key).is_dir():
+                what += ", its repo archive"
+            print(f"delete  {key}: {what} ({human(size)})")
+        for keep, olds in holders.items():
+            print(f"delete  the branches of {', '.join(olds)} kept in {keep} (by trim), and their objects")
+        kept_for = [old for old, new in read_moved(cfg["moved"]).items() if new in repos and old not in repos]
+        if kept_for:
+            print(f"note    {', '.join(sorted(kept_for))}: retired into a repo being deleted, so "
+                  f"{'its branches go' if len(kept_for) == 1 else 'their branches go'} too, and the redirects to it")
+        if not repos and not holders:
+            print("nothing on disk to delete for these entries")
+    if not adding and not freeze and not repos and not holders:
         return 0
     if dry:
         print(f"\n{plural(len(adding), 'entry', 'entries')} would be added to {path}, "
-              f"{plural(len(freeze), 'repo', 'repos')} frozen (nothing written)")
+              f"{plural(len(freeze), 'repo', 'repos')} frozen"
+              + (f", {plural(len(repos), 'repo', 'repos')} deleted from disk ({human(total)})" if remove else "")
+              + " (nothing written)")
         return 0
+    if remove and (repos or holders) and not yes:
+        if not sys.stdin.isatty():
+            die("--remove deletes for good and asks first: run it in a terminal, or add --yes")
+        print(f"\nThis deletes {plural(len(repos), 'repo', 'repos')} ({human(total)}) for good: it can't be undone.")
+        try:
+            answer = input("Type yes to delete them: ")
+        except (EOFError, KeyboardInterrupt):
+            answer = ""
+        if answer.strip().lower() != "yes":
+            print("nothing changed")
+            return 1
     stamp = time.strftime("%Y-%m-%d", time.gmtime())
     if adding:
         text = path.read_text("utf-8") if path.is_file() else BLOCK_HELP
@@ -1301,9 +1525,19 @@ def cmd_block(cfg, args):
             lines[n - 1] = f"# {lines[n - 1].strip()}   # blocked {stamp}"
         with open(cfg["repos"], "w", encoding="utf-8", newline="\n") as f:
             f.write("\n".join(lines) + "\n")
-    print(f"\n{plural(len(adding), 'entry', 'entries')} added to {path}, {plural(len(freeze), 'repo', 'repos')} frozen. "
-          "Frozen mirrors stay in cgit, the tree view and the torrent; nothing is deleted.")
-    return 0
+    if not remove:
+        print(f"\n{plural(len(adding), 'entry', 'entries')} added to {path}, {plural(len(freeze), 'repo', 'repos')} frozen. "
+              "Frozen mirrors stay in cgit, the tree view and the torrent; nothing is deleted "
+              "(block --remove deletes them).")
+        return 0
+    failed = remove_repos(cfg, repos, holders, stamp) if repos or holders else 0
+    print(f"\n{plural(len(adding), 'entry', 'entries')} added to {path}, {plural(len(repos), 'repo', 'repos')} deleted"
+          + (f", {plural(failed, 'step', 'steps')} failed (above)" if failed else "") + ".\n"
+          "cgit's page cache was emptied; the tree view drops them at its next hourly build. The torrent "
+          "snapshot still holds them (its files are hard links, so their space comes back with it) until a new "
+          "one replaces it: sudo -u gitreflector FORCE_TORRENT=1 gitreflector-torrent makes one now. "
+          "Torrents already published can't be changed.")
+    return 1 if failed else 0
 
 
 def cmd_unblock(cfg, args):

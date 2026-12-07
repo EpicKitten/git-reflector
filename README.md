@@ -776,6 +776,8 @@ sudo gitreflector-admin trim --apply                     # ... fold them into on
 sudo gitreflector-admin trim --pick                      # ... choosing yourself which copy to keep
 sudo gitreflector-admin block                            # what is blocked
 sudo gitreflector-admin block owner/repo https://example.com/someone   # never mirror these
+sudo gitreflector-admin block --remove -n owner/repo    # ... and delete it from disk: what would go
+sudo gitreflector-admin block --remove owner/repo       # ... delete it for good (asks first)
 sudo gitreflector-admin unblock owner/repo               # ... allow it again
 sudo gitreflector-admin config AUTO_TRIM on              # change a setting (see Settings)
 ```
@@ -806,6 +808,21 @@ sudo gitreflector-admin config AUTO_TRIM on              # change a setting (see
   being fetched; their mirrors stay as they are, nothing is deleted. `-n` shows what it
   would do. `unblock` takes the entry out again; a repo it froze stays commented out
   until you remove the `#`. `check` reports blocked repos that are still listed.
+- **Block and delete (`block --remove`):** for what must not stay on the server at all.
+  Besides blocking, it deletes each repo the entries cover, for good:
+  - its mirror and wiki, folders a failed fetch left, and copies in `.attic/`;
+  - its repo archive (releases, issues, forks);
+  - branches of it that `trim` kept in another mirror (`refs/forks/<owner>/<repo>/`), and
+    then the objects only they used, so the data is really gone from that mirror too;
+  - its lines in `categories.txt` and `moved.txt` (redirects are written again), its log
+    lines and state, and cgit's page cache.
+
+  It lists every folder with its size first and asks you to type `yes` (`--yes` skips the
+  question, `-n` only shows the list), and won't run during the hourly sync. A repo that
+  was retired into one being deleted goes with it. The tree view drops it at its next
+  hourly build. The torrent snapshot keeps it until a new one is made
+  (`sudo -u gitreflector FORCE_TORRENT=1 gitreflector-torrent`), since its files are hard
+  links to the mirror's; torrents already published can't be changed.
 - **Banner:** a note across the top of the homepage, tree view, timeline, contributors
   and archive, shown at once (`/torrents/banner.json`). `--warning` shows it in red. A
   visitor can hide it; a new banner shows again. It isn't shown in cgit.
