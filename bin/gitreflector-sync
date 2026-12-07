@@ -101,25 +101,19 @@ total=$(grep -cvE '^[[:space:]]*(#|$)' "$REPO_LIST" || true)
 log "sync start: $total repos"
 
 # Live status for the homepage's sync panel (served at /torrents/status.json): rewritten
-# before every repo, so visitors see a sync in progress, and at the end with what failed.
-# Failures show only the repo and a short reason; the details stay in the journal.
+# before every repo, so visitors see a sync in progress, and at the end with the counts.
+# Which repos failed, and why, stays in the journal.
 STATUS_FILE=${STATUS_FILE:-${TORRENT_ROOT:+$TORRENT_ROOT/status.json}}
 [ -n "$STATUS_FILE" ] && [ -d "$(dirname "$STATUS_FILE")" ] || STATUS_FILE=""
-state=running st_started=$(date -u +%FT%TZ) st_finished="" st_done=0 st_skipped=0 current="" fails=()
+state=running st_started=$(date -u +%FT%TZ) st_finished="" st_done=0 st_skipped=0 current=""
 json_str() { local s=${1//\\/\\\\}; s=${s//\"/\\\"}; printf '"%s"' "$s"; }
-# fail_note <owner/repo> <short reason>
-fail_note() { fails+=("$1"$'\t'"$2"); }
 write_status() {
     [ -n "$STATUS_FILE" ] || return 0
-    local f list="" n=0 fin=null
-    for f in "${fails[@]}"; do
-        n=$((n+1)); [ "$n" -gt 50 ] && break   # the first 50 are enough to show
-        list+="${list:+, }{\"repo\": $(json_str "${f%%$'\t'*}"), \"why\": $(json_str "${f#*$'\t'}")}"
-    done
+    local fin=null
     [ -n "$st_finished" ] && fin="\"$st_finished\""
-    printf '{"state": "%s", "started": "%s", "updated": "%s", "finished": %s, "total": %d, "done": %d, "ok": %d, "gone": %d, "failed": %d, "skipped": %d, "current": %s, "failures": [%s]}\n' \
+    printf '{"state": "%s", "started": "%s", "updated": "%s", "finished": %s, "total": %d, "done": %d, "ok": %d, "gone": %d, "failed": %d, "skipped": %d, "current": %s}\n' \
         "$state" "$st_started" "$(date -u +%FT%TZ)" "$fin" "$total" "$st_done" "$ok" "$gone" "$failed" "$st_skipped" \
-        "$(json_str "$current")" "$list" > "$STATUS_FILE.tmp" 2>/dev/null \
+        "$(json_str "$current")" > "$STATUS_FILE.tmp" 2>/dev/null \
         && chmod 644 "$STATUS_FILE.tmp" && mv "$STATUS_FILE.tmp" "$STATUS_FILE"
 }
 # Stopped part way (the service was stopped, or the server shut down): say so, rather
@@ -151,7 +145,7 @@ while IFS= read -r line || [ -n "$line" ]; do
     u=${url%/}; u=${u%.git}
     repo=${u##*/}; rest=${u%/*}; owner=${rest##*/}
     if [ -z "$owner" ] || [ -z "$repo" ] || [ "$owner" = "$rest" ]; then
-        log "SKIP unparseable URL: $url"; failed=$((failed+1)); fail_note "$url" "address not understood"; continue
+        log "SKIP unparseable URL: $url"; failed=$((failed+1)); continue
     fi
     current="$owner/$repo" st_done=$((i - 1))
     write_status
@@ -198,7 +192,7 @@ while IFS= read -r line || [ -n "$line" ]; do
         free_mb=$(df -Pm "$MIRROR_ROOT" | awk 'NR==2 {print $4}')
         if [ "$free_mb" -lt "${MIN_FREE_MB:-2048}" ]; then
             log "SKIP $owner/$repo: only ${free_mb} MB free (MIN_FREE_MB=${MIN_FREE_MB:-2048})"
-            failed=$((failed+1)); fail_note "$owner/$repo" "not enough disk space to add it"; continue
+            failed=$((failed+1)); continue
         fi
         log "NEW  $owner/$repo"
         new=1 work="$parent/.$repo.git.partial"
@@ -206,7 +200,7 @@ while IFS= read -r line || [ -n "$line" ]; do
         rm -rf "$work"
         if ! { init_mirror "$work" "$url" 1 && git --git-dir="$work" config remote.origin.prune true; }; then
             log "FAIL $owner/$repo: could not create repo (disk full?)"
-            rm -rf "$work"; failed=$((failed+1)); fail_note "$owner/$repo" "could not create its folder"; continue
+            rm -rf "$work"; failed=$((failed+1)); continue
         fi
     fi
 
@@ -317,7 +311,6 @@ while IFS= read -r line || [ -n "$line" ]; do
             touch "$marker"; gone=$((gone+1))
         else
             log "FAIL $owner/$repo ($url): $(printf '%s' "$err" | tail -n 2 | tr '\n' ' ')"; failed=$((failed+1))
-            fail_note "$owner/$repo" "$( [ -d "$dir" ] && echo "fetch failed; the last copy is still here" || echo "first fetch failed")"
         fi
     fi
 done < "$REPO_LIST"
