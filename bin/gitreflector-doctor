@@ -549,7 +549,7 @@ fi
 # What tools/install-security.sh and tools/cloudflare.sh set up (setup and update.sh run
 # the first), asked of this machine as a visitor would see it
 head_ "Security"
-HSTS_MAX_AGE=${HSTS_MAX_AGE:-31536000} BEHIND_CLOUDFLARE=${BEHIND_CLOUDFLARE:-0}
+HSTS_MAX_AGE=${HSTS_MAX_AGE:-0} BEHIND_CLOUDFLARE=${BEHIND_CLOUDFLARE:-0}
 if have curl && [ -n "${DOMAIN:-}" ]; then
     port=443 web=${SCHEME:-https}
     [ "$web" = http ] || [ "$in_docker" = 1 ] && port=80 web=http
@@ -573,7 +573,9 @@ if have curl && [ -n "${DOMAIN:-}" ]; then
         fi
         if [ "${SCHEME:-https}" = https ] && [[ "$HSTS_MAX_AGE" =~ ^[0-9]+$ ]] && [ "$HSTS_MAX_AGE" -gt 0 ]; then
             if grep -qi '^strict-transport-security:' <<<"$hdrs"; then ok "HSTS: browsers come back over HTTPS only"
-            else warn "no Strict-Transport-Security header, though SCHEME=https" "run update.sh (or sudo tools/install-security.sh in the checkout)"; fi
+            else warn "no Strict-Transport-Security header, though HSTS_MAX_AGE=$HSTS_MAX_AGE" "run update.sh (or sudo tools/install-security.sh in the checkout)"; fi
+        else
+            info "HSTS off (HSTS_MAX_AGE=0, the default)"
         fi
     fi
     if [ -f "$HOME_ROOT/index.html" ]; then

@@ -120,7 +120,7 @@ subst "$SHARE/nginx/tree.inc" |
     sed "s|include /etc/nginx/gitreflector-moved\*\.inc;|include $MOVED_DIR/gitreflector-moved*.inc;|" \
     > "$RUN/nginx/gitreflector-tree.inc"
 # HSTS (SCHEME=https and HSTS_MAX_AGE), for the proxy in front to pass on
-hsts=${HSTS_MAX_AGE:-31536000}
+hsts=${HSTS_MAX_AGE:-0}
 if [ "$SCHEME" = https ] && [[ "$hsts" =~ ^[0-9]+$ ]] && [ "$hsts" -gt 0 ]; then
     echo "add_header Strict-Transport-Security \"max-age=$hsts\" always;" > "$RUN/nginx/gitreflector-hsts.inc"
 else

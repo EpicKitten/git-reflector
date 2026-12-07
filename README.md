@@ -149,8 +149,9 @@ without touching anything you set yourself (and puts back whatever nginx rejects
   type nginx gives them (`nosniff`), other sites can't put the pages in a frame
   (`X-Frame-Options`), and links out carry only the site's name (`Referrer-Policy`). The
   tree view, archive and downloads keep their own, stricter headers.
-- **HSTS:** with `SCHEME=https`, browsers are told to come back over HTTPS only, for
-  `HSTS_MAX_AGE` seconds (a year; `0` turns it off). Keep HTTPS working once it's on.
+- **HSTS** (off unless you turn it on): with `SCHEME=https` and `HSTS_MAX_AGE` set to a
+  number of seconds (`31536000` is a year), browsers are told to come back over HTTPS only
+  for that long. Turn it on only once HTTPS is there to stay.
 - **HTTP to HTTPS:** `certbot --nginx --redirect` (which `onboard.sh` uses) makes port 80
   send visitors on; the doctor warns when it doesn't. Behind Cloudflare, turn on Always
   Use HTTPS there instead.
@@ -704,7 +705,7 @@ again.
 | `ARCHIVE_ROOT` | `/srv/archive` | the repo archive |
 | `STATE_DIR` | `/var/lib/gitreflector` | events, gone markers, tree caches, author emails (never published) |
 | **Security** | | |
-| `HSTS_MAX_AGE` | `31536000` | with `SCHEME=https`, seconds browsers come back over HTTPS only (`0` = no HSTS) |
+| `HSTS_MAX_AGE` | `0` | with `SCHEME=https`, seconds browsers come back over HTTPS only (`0` = no HSTS; `31536000` is a year) |
 | `BEHIND_CLOUDFLARE` | `0` | `1` = nginx takes visitors' own addresses from Cloudflare; see [Security](#security) for the firewall |
 | **Homepage** | | |
 | `SITE_TITLE` | the domain | the homepage's title and heading |

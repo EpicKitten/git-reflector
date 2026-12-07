@@ -79,7 +79,7 @@ if ! grep -q 'REPO_SOURCES' "$CONFIG"; then
 fi
 if ! grep -q '^HSTS_MAX_AGE=' "$CONFIG"; then
     { echo; sed -n '/^# With SCHEME=https: how long browsers/,/^BEHIND_CLOUDFLARE=/p' config.env; } >> "$CONFIG"
-    echo "    added HSTS_MAX_AGE=31536000 and BEHIND_CLOUDFLARE=0 (HTTPS only, for a year after a visit; and Cloudflare)"
+    echo "    added HSTS_MAX_AGE=0 and BEHIND_CLOUDFLARE=0 (no HSTS until it is set; and Cloudflare)"
 fi
 if ! grep -q '^#\{0,1\}DONATIONS=' "$CONFIG"; then
     # Empty and off, as in the repo's config.env: the homepage stays as it was until they're set

@@ -7,7 +7,7 @@
 #  - /etc/nginx/gitreflector-security.inc in every git-reflector server block: nginx's
 #    version hidden, and nosniff, X-Frame-Options and Referrer-Policy on every page
 #  - /etc/nginx/gitreflector-hsts.inc: Strict-Transport-Security when SCHEME=https and
-#    HSTS_MAX_AGE isn't 0
+#    HSTS_MAX_AGE is set (it is 0, off, by default)
 #  - BEHIND_CLOUDFLARE=1: nginx sees visitors' own addresses (tools/cloudflare.sh refresh),
 #    and the firewall's list of Cloudflare's addresses is kept up to date if it is on
 #  - more systemd sandboxing for gitreflector.service, and a sandbox for fcgiwrap (which
@@ -28,7 +28,7 @@ set +u
 # shellcheck source=/dev/null
 [ -f "$CONFIG" ] && . "$CONFIG"
 set -u
-SCHEME=${SCHEME:-https} HSTS_MAX_AGE=${HSTS_MAX_AGE:-31536000} BEHIND_CLOUDFLARE=${BEHIND_CLOUDFLARE:-0}
+SCHEME=${SCHEME:-https} HSTS_MAX_AGE=${HSTS_MAX_AGE:-0} BEHIND_CLOUDFLARE=${BEHIND_CLOUDFLARE:-0}
 stamp=$(date +%Y%m%d-%H%M%S)
 selinux=0
 if command -v selinuxenabled >/dev/null && selinuxenabled; then selinux=1; fi
