@@ -276,6 +276,8 @@ if ! nginx -t; then
     restore; exit 1
 fi
 systemctl reload nginx
+# Unknown names and the bare IP address get no answer, so scans can't find the site here
+tools/install-default-server.sh || echo "!!  could not add the default server (above); the site still works"
 find "$CACHE" -type f -delete 2>/dev/null || true   # cached pages had the old links
 
 echo

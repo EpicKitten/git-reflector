@@ -55,6 +55,7 @@ web/index.html         homepage for a single site
 web/index-multi.html   homepage for several domains (links to every domain are filled in)
 tools/render-homepage.sh  writes the homepage with the site's address, title and donations in it (one per domain)
 tools/split-domains.sh homepage on <domain>, cgit on git.<domain>, for one or more domains
+onboard.sh             guided first install: asks the questions, then runs setup, certbot and the rest
 update.sh              update a running server from this checkout (no rebuild);
                        --auto: what the self-update runs before every sync
 canary-statement.txt   the warrant canary's wording, signed by tools/sign-canary.sh
@@ -62,6 +63,8 @@ tools/sign-canary.sh   sign the warrant canary (on your own computer, not the se
 tools/add-keybase.sh   publish a Keybase proof (keybase.txt) for one of the domains
 tools/install-tree.sh  add the tree view to an existing install
 tools/nginx-well-known.py  gives each server block the fallback /.well-known/ needs
+tools/install-default-server.sh  makes nginx ignore requests for names it doesn't serve,
+                       such as the bare IP address (setup, update.sh and split-domains.sh run it)
 tools/import-mirrors.sh   import bare mirrors made elsewhere into the mirror tree
 tools/move-server.sh   move the install, with every mirror, to a new computer
 tools/check-os.sh      setup: stops early on a release too old for git-reflector
@@ -81,6 +84,12 @@ sudo ./setup-fedora.sh        # or: sudo ./setup-debian.sh
 sudo systemctl start --no-block gitreflector.service; journalctl -fu gitreflector
 ```
 
+Or let `sudo ./onboard.sh` walk you through it: it asks for the domain, title and main
+settings, writes them into `config.env`, runs the right setup script, adds the repos
+you give it and a GitHub token, gets a Let's Encrypt certificate with certbot if you
+want one, makes nginx ignore requests for other names, runs the doctor and starts the
+first sync.
+
 It runs on Debian 12+, Ubuntu 22.04+, Fedora 38+, and RHEL, Alma, Rocky or CentOS Stream
 9+ (with EPEL). Setup checks that first and stops, before installing anything, on an
 older release: those lack packages it needs (fcgiwrap, cgit) or have a git or Python
@@ -88,6 +97,24 @@ too old for it (it needs git 2.32+ and Python 3.9+).
 
 Run the scripts from the repo folder. The repo list on the server is
 `/etc/gitreflector/repos.txt`; re-running setup never overwrites it.
+
+### Requests for other names
+
+nginx answers a request for a name it doesn't serve with the first site on that port.
+Scanners that try every IP address would then get git-reflector's pages and
+certificate, and could tie the server's address to the domain even behind Cloudflare.
+So `tools/install-default-server.sh` adds `/etc/nginx/conf.d/gitreflector-default.conf`:
+on every port nginx listens on, a request for any other name (or none, as with the bare
+IP address) gets no answer, and a TLS handshake for one fails before any certificate is
+sent. Setup, `update.sh` and `split-domains.sh` run it; run it yourself after certbot
+adds port 443. A port that already has a `default_server` elsewhere is left alone.
+
+- A name that isn't in a `server_name`, such as `www.<domain>`, stops working: add it
+  to the site's `server_name` first.
+- Someone who already suspects the address can still ask it for the domain by name.
+  Only a firewall that lets in nothing but your proxy (such as Cloudflare's address
+  ranges) closes that.
+- The Docker image serves every name on port 80 on purpose, and doesn't use this.
 
 ### Updating a server
 
