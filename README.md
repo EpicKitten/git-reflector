@@ -38,12 +38,14 @@ bin/gitreflector-tree     hourly: the tree view's pages and data, from the mirro
 bin/gitreflector-github   hourly: the repo archive: release files, issues, forks from the GitHub API (time-limited)
 bin/gitreflector-doctor   checks the install and says what is wrong, with a fix for each problem
 bin/gitreflector-add      adds repos to the list (one, several, or from a file), and can fetch them now
-bin/gitreflector-admin    site admin: categories, a check of the repo list, the site banner, trimming copies, settings
+bin/gitreflector-admin    site admin: categories, a check of the repo list, the site banner, trimming copies, the blocklist, settings
 archive/               the repo archive's page, installed to ARCHIVE_ROOT
 tree/                  tree view pages and scripts, installed to /usr/local/share/gitreflector/tree
 categories.txt         example tree view categories, installed to /etc/gitreflector/
 milestones.txt         example tree view milestones, installed to /etc/gitreflector/
 news.txt               example tree view news, installed to /etc/gitreflector/
+                       (/etc/gitreflector/blocklist.txt, repos never to mirror, is made by
+                       gitreflector-admin block; there is no example of it here)
 systemd/               gitreflector.service + .timer, gitreflector-update.service (templates)
 nginx/                 single-site configs (debian.conf, fedora.conf), the shared
                        include used by the multi-domain setup (gitreflector-common.inc)
@@ -735,7 +737,8 @@ skipped. Put the address in `REPO_SOURCES` to do this before every hourly sync: 
 step runs as root (`ExecStartPre=+` in the service, since `repos.txt` is root's), adds
 at most `SOURCE_MAX_NEW` a run, logs only what's new, and notes the source above the
 lines it adds. A repo you comment out in `repos.txt` stays out; one you delete comes
-back while the page names it. The page decides what you mirror, so only list sources
+back while the page names it. To keep a repo, an owner or a whole site out for good,
+block it (`gitreflector-admin block`, see Admin). The page decides what you mirror, so only list sources
 you trust, and try `gitreflector-add -n --from URL` first.
 
 **Trim as you go (`--trim`), when space is short:** before cloning a new repo,
@@ -771,6 +774,9 @@ sudo gitreflector-admin banner --clear
 sudo gitreflector-admin trim                             # repos that are copies of another
 sudo gitreflector-admin trim --apply                     # ... fold them into one and retire the rest
 sudo gitreflector-admin trim --pick                      # ... choosing yourself which copy to keep
+sudo gitreflector-admin block                            # what is blocked
+sudo gitreflector-admin block owner/repo https://example.com/someone   # never mirror these
+sudo gitreflector-admin unblock owner/repo               # ... allow it again
 sudo gitreflector-admin config AUTO_TRIM on              # change a setting (see Settings)
 ```
 
@@ -791,6 +797,15 @@ sudo gitreflector-admin config AUTO_TRIM on              # change a setting (see
   category lines it ignores, repos in two categories, and repos in a category but not in
   the list. It also notes repos gone upstream and mirrors no longer in the list. It exits
   1 when it finds a problem, so it can run from a monitoring job.
+- **Block:** keeps repos out for good, in `/etc/gitreflector/blocklist.txt`.
+  `gitreflector-add` refuses a blocked repo however it comes: typed, from a file, `--from`
+  or `REPO_SOURCES`. An entry is `owner/repo` (that repo on any git host), `owner/*`, or
+  an address: `https://host/owner/repo`, `https://host/owner` (all of that owner's repos
+  there) or `https://host` (everything on that host); `*` matches anything. Repos already
+  in `repos.txt` that an entry covers are commented out (`# blocked <date>`), so they stop
+  being fetched; their mirrors stay as they are, nothing is deleted. `-n` shows what it
+  would do. `unblock` takes the entry out again; a repo it froze stays commented out
+  until you remove the `#`. `check` reports blocked repos that are still listed.
 - **Banner:** a note across the top of the homepage, tree view, timeline, contributors
   and archive, shown at once (`/torrents/banner.json`). `--warning` shows it in red. A
   visitor can hide it; a new banner shows again. It isn't shown in cgit.

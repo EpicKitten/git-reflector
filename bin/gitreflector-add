@@ -42,9 +42,11 @@ Addresses can be https://<host>/<owner>/<repo>, the same without https://, an SS
 address (git@<host>:<owner>/<repo>.git, added as https), or a link copied from the
 browser (.../tree/main, .../-/blob/...), which is cut back to the repo. Repos already
 in the list, or commented out in it (gone upstream), are left as they are, and so are
-repos that gitreflector-admin trim retired into another copy. The next hourly sync
+repos that gitreflector-admin trim retired into another copy. Repos in blocklist.txt
+(gitreflector-admin block) are never added, from anywhere. The next hourly sync
 fetches the new ones.
 """
+import fnmatch
 import json
 import os
 import re
@@ -240,6 +242,65 @@ def normalize(text):
         raise ValueError("expected <host>/<owner>/<repo>")
     # The mirror is kept as <owner>/<repo>.git: the last two parts, as the sync reads them
     return f"{u.scheme}://{u.netloc.lower()}/{'/'.join(parts)}", f"{parts[-2]}/{parts[-1]}"
+
+
+def block_rule(text):
+    """(host or None, owner, repo), lowered and with * wildcards, for a blocklist entry, or
+    raises ValueError. owner/repo is that repo on any host; host/owner/repo or an address
+    (https://host, https://host/owner, https://host/owner/repo) names the host too, and
+    the parts left out mean every one. The same rule as gitreflector-admin block's."""
+    t = text.strip().strip("<>\"'").lower()
+    m = re.fullmatch(r"(?:ssh://)?git@([^:/]+)[:/](.+)", t)
+    if m:
+        t = f"https://{m[1]}/{m[2]}"
+    host = None
+    if re.match(r"https?://", t):
+        u = urlsplit(t)
+        host, parts = u.netloc, [p for p in u.path.split("/") if p]
+        if not re.fullmatch(r"[a-z0-9.*-]+(:[0-9]{1,5})?", host or ""):
+            raise ValueError("no host name in it")
+    else:
+        parts = [p for p in t.split("/") if p]
+        if len(parts) == 3:
+            host, parts = parts[0], parts[1:]
+        elif len(parts) != 2:
+            raise ValueError("give owner/repo, or an address: https://host/owner/repo, https://host/owner or https://host")
+    for i, p in enumerate(parts):
+        if i >= 2 and p in BROWSE:
+            parts = parts[:i]
+            break
+    parts = parts[-2:] if len(parts) > 2 else parts + ["*"] * (2 - len(parts))
+    parts[1] = parts[1][:-4] if parts[1].endswith(".git") else parts[1]
+    if not all(re.fullmatch(r"[a-z0-9._*-]{1,100}", p) for p in parts):
+        raise ValueError("a name has characters a repo can't have")
+    return host, parts[0], parts[1]
+
+
+def blocklist():
+    """[(line number, entry, rule)] from blocklist.txt beside config.env. Lines it can't read
+    are left out here; gitreflector-admin check names them."""
+    path = Path(os.environ.get("GITREFLECTOR_CONFIG", "/etc/gitreflector/config.env")).parent / "blocklist.txt"
+    out = []
+    if path.is_file():
+        for n, line in enumerate(path.read_text("utf-8").splitlines(), 1):
+            text = line.split("#", 1)[0].strip()
+            if not text:
+                continue
+            try:
+                out.append((n, text, block_rule(text)))
+            except ValueError:
+                pass
+    return path, out
+
+
+def blocked(rules, url):
+    """The (line number, entry) of the first blocklist rule that covers url, or None."""
+    host = urlsplit(url).netloc.lower()
+    owner, repo = normalize(url)[1].lower().split("/")
+    for n, text, (h, o, r) in rules:
+        if (h is None or fnmatch.fnmatchcase(host, h)) and fnmatch.fnmatchcase(owner, o) and fnmatch.fnmatchcase(repo, r):
+            return n, text
+    return None
 
 
 def source_settings():
@@ -540,6 +601,7 @@ def main(argv):
 
     have = listed(repo_list)
     gone_into = trimmed()
+    block_file, rules = blocklist()
     new, keys, fetch, problems = [], [], [], 0
     for item in items:
         try:
@@ -547,6 +609,13 @@ def main(argv):
         except ValueError as e:
             print(f"SKIP  {item}: {e}")
             problems += 1
+            continue
+        hit = blocked(rules, url)
+        if hit:
+            if not quiet:   # the hourly run: a page that keeps naming a blocked repo is not news
+                print(f"SKIP  {url}: blocked by {block_file} line {hit[0]} ({hit[1]}); "
+                      f"gitreflector-admin unblock {shlex.quote(hit[1])} lets it in again")
+                problems += 1
             continue
         old = have.get(key.lower())
         kept = gone_into.get(key.lower())
