@@ -13,6 +13,8 @@ A minimal, read-only mirror of public repositories from git hosts:
 - **Repo archive** at `/archive/`: release files, issues and pull request discussions,
   repo details and forks, kept after the host loses them; when a repo disappears, its
   forks are searched for newer work (GitHub repos for now; see [Git hosts](#git-hosts))
+- **Stats page** at `/stats/`: how many repos, the latest commit across every mirror, the
+  repos added and removed most recently, sizes, the last sync and the busiest repos
 
 No database. Only nginx runs all the time; everything else is an hourly systemd job.
 
@@ -36,11 +38,13 @@ repos.txt              example repo list, installed to /etc/gitreflector/repos.t
 bin/gitreflector-sync     hourly: fetch every repo, record events, write stats + updates feed
 bin/gitreflector-torrent  every 12h: hard-linked snapshot, torrent, magnet link, torrent RSS feed
 bin/gitreflector-tree     hourly: the tree view's pages and data, from the mirrors
+bin/gitreflector-stats    hourly: the stats page's data (TREE_ROOT/stats/data.json)
 bin/gitreflector-github   hourly: the repo archive: release files, issues, forks from the GitHub API (time-limited)
 bin/gitreflector-doctor   checks the install and says what is wrong, with a fix for each problem
 bin/gitreflector-add      adds repos to the list (one, several, or from a file), and can fetch them now
 bin/gitreflector-admin    site admin: categories, a check of the repo list, the site banner, trimming copies, the blocklist, settings
 archive/               the repo archive's page, installed to ARCHIVE_ROOT
+stats/                 the stats page, installed to TREE_ROOT/stats/
 tree/                  tree view pages and scripts, installed to /usr/local/share/gitreflector/tree
 categories.txt         example tree view categories, installed to /etc/gitreflector/
 milestones.txt         example tree view milestones, installed to /etc/gitreflector/
@@ -442,6 +446,7 @@ docker run --rm -v gitreflector_data:/v -v "$PWD":/backup debian:trixie-slim \
 | `/timeline/` | timeline (built with the tree view) |
 | `/contributors/` | contributors (built with the tree view) |
 | `/archive/` | Repo archive: releases with their files, issues, pull requests, forks |
+| `/stats/` | stats: repo counts, sizes, the latest commit, repos added and removed most recently, the last sync (how many failed, not which), busiest and largest repos, git hosts; made after each sync by `gitreflector-stats` |
 | `/.well-known/` | files you put in `/srv/www/home/.well-known/`, the warrant canary among them |
 | `/.well-known/keybase.txt`, `/keybase.txt` | this domain's Keybase proof (`tools/add-keybase.sh`) |
 | cgit (`/repos/`, or `git.<domain>/` with split domains) | web viewer: 100 repos a page (`max-repo-count` in `/etc/cgitrc`), the total in the subtitle; each repo's size ends its description; grouped by the categories in `categories.txt` (Other for the rest); Idle is each repo's last commit |

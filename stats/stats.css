@@ -1,0 +1,90 @@
+/* The stats page (/stats/): the homepage's colours, tiles and cards. Served with a strict
+   Content-Security-Policy, so every style lives here and none in the page. */
+:root {
+  --bg: #f7f7f5; --fg: #1d1d1b; --muted: #6b6b66; --card: #ffffff;
+  --line: #e2e2dc; --accent: #2f6f4f; --accent-fg: #ffffff; --code: #efefea; --warn: #b3261e; --caution: #8a5a00;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #141413; --fg: #ebebe6; --muted: #9a9a93; --card: #1d1d1b;
+    --line: #2e2e2b; --accent: #5fb88a; --accent-fg: #0d1f15; --code: #262624; --warn: #f2b8b5; --caution: #e3b341;
+  }
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; }
+a { color: var(--accent); }
+header { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 16px; border-bottom: 1px solid var(--line); background: var(--card); }
+header h1 { font-size: 16px; margin: 0 8px 0 0; }
+main { padding: clamp(20px, 3vw, 40px) clamp(14px, 4vw, 56px) 32px; }   /* full width on every screen */
+.muted { color: var(--muted); font-size: 0.85rem; }
+.note { color: var(--muted); margin: 0 0 14px; }
+.btn {
+  display: inline-block; padding: 5px 12px; border-radius: 7px; font: inherit; font-size: 0.9rem; text-decoration: none;
+  border: 1px solid var(--accent); color: var(--accent); background: transparent; cursor: pointer;
+}
+.btn.primary { background: var(--accent); color: var(--accent-fg); }
+.btn:hover { filter: brightness(1.08); }
+
+/* The big numbers, like the homepage's stats row */
+.tiles {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  background: var(--card); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; margin: 0 0 20px;
+}
+/* Lines between the tiles; the ones on the outer edge fall outside the box and are cut off */
+.tiles div { padding: 12px 16px; box-shadow: 1px 1px 0 var(--line); }
+.tiles b { display: block; font-size: 1.25rem; font-weight: 600; letter-spacing: -0.01em; }
+.tiles span { font-size: 0.8rem; color: var(--muted); }
+.tiles .bad b { color: var(--warn); }
+
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px 20px; min-width: 0; }
+.card h2 { font-size: 1.05rem; margin: 0 0 8px; }
+.hint { margin: -4px 0 8px; color: var(--muted); font-size: 0.85rem; }
+.latest { margin: 0 0 20px; }
+.latest .subject { margin: 0; font-size: 1.05rem; overflow-wrap: anywhere; }
+.facts { display: flex; flex-wrap: wrap; gap: 2px 16px; margin: 4px 0 0; color: var(--muted); font-size: 0.88rem; }
+.facts b { color: var(--fg); font-weight: 600; }
+code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.82rem; background: var(--code); border-radius: 4px; padding: 1px 5px; }
+
+/* Label and value rows */
+.kv { display: grid; grid-template-columns: auto 1fr; gap: 4px 14px; margin: 0; font-size: 0.92rem; }
+.kv dt { color: var(--muted); }
+.kv dd { margin: 0; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.kv .good { color: var(--accent); } .kv .caution { color: var(--caution); } .kv .bad { color: var(--warn); }
+
+/* Ranked lists: a repo on the left, a number or time on the right */
+.list { list-style: none; margin: 0; padding: 0; font-size: 0.92rem; }
+.list li { display: flex; gap: 10px; justify-content: space-between; align-items: baseline; padding: 4px 0; border-top: 1px solid var(--line); }
+.list li:first-child { border-top: 0; }
+.list .name { min-width: 0; overflow-wrap: anywhere; }
+.list .sub { display: block; color: var(--muted); font-size: 0.82rem; overflow-wrap: anywhere; }
+.list .val { color: var(--muted); font-size: 0.85rem; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.list .empty { color: var(--muted); }
+.tag { display: inline-block; font-size: 0.72rem; padding: 0 6px; border-radius: 9px; border: 1px solid var(--line); color: var(--muted); margin-left: 4px; white-space: nowrap; }
+
+/* Hosts: a bar for each, its width set from the script (allowed by the CSP) */
+.bars { list-style: none; margin: 0; padding: 0; font-size: 0.92rem; display: grid; gap: 6px; }
+.bars .row { display: flex; justify-content: space-between; gap: 10px; }
+.bars .row span:last-child { color: var(--muted); font-variant-numeric: tabular-nums; }
+.bars .bar { height: 4px; border-radius: 2px; background: var(--code); overflow: hidden; margin-top: 2px; }
+.bars .bar i { display: block; height: 100%; width: 0; background: var(--accent); }
+
+/* The time setting at the very end of the page, as on the homepage */
+.page-end { display: flex; justify-content: flex-end; margin-top: 24px; font-size: 0.85rem; color: var(--muted); }
+.timepick { display: flex; align-items: center; gap: 6px; }
+.timepick button { font: inherit; padding: 3px 10px; border-radius: 6px; border: 1px solid var(--line); background: var(--card); color: var(--fg); cursor: pointer; }
+.timepick button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
+
+/* The site's banner (gitreflector-admin banner) */
+.site-banner { display: flex; align-items: center; gap: 12px; padding: 8px 16px; background: var(--accent); color: var(--accent-fg); }
+.site-banner.warning { background: var(--warn); color: var(--bg); }
+.site-banner span { flex: 1; }
+.site-banner a { color: inherit; font-weight: 600; }
+.site-banner button { background: none; border: 0; color: inherit; font: inherit; font-size: 1.3em; line-height: 1; cursor: pointer; padding: 0 4px; }
+
+/* A spinner before anything that is still loading */
+.busy::before { content: ""; display: inline-block; width: .9em; height: .9em; margin-right: 6px; vertical-align: -.12em;
+  border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .busy::before { animation-duration: 2.5s; } }

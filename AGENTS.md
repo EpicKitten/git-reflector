@@ -8,13 +8,14 @@ does and how to run it; this file covers how to change it safely.
 A read-only mirror server for public git repos from any git host. There is no
 database, no build step and no package manager. The only daemon is nginx; the rest is
 one hourly systemd oneshot (`gitreflector.service`) that runs, in order:
-`gitreflector-sync` → `gitreflector-github` → `gitreflector-tree` → `gitreflector-torrent`.
+`gitreflector-sync` → `gitreflector-github` → `gitreflector-tree` → `gitreflector-stats` → `gitreflector-torrent`.
 
 - `bin/`: the hourly jobs, and the admin commands (`gitreflector-add`, `gitreflector-admin`,
   `gitreflector-doctor`). Bash (`gitreflector-sync`, `gitreflector-torrent`) and
-  Python 3 with the standard library only (`gitreflector-tree`, `gitreflector-github`).
+  Python 3 with the standard library only (`gitreflector-tree`, `gitreflector-github`,
+  `gitreflector-stats`).
 - `web/`: the homepage. `tree/`: tree view, timeline and contributors pages.
-  `archive/`: the repo archive page. All plain HTML, CSS and JavaScript, no frameworks.
+  `archive/`: the repo archive page. `stats/`: the stats page. All plain HTML, CSS and JavaScript, no frameworks.
 - `nginx/`, `cgit/`, `systemd/`: config templates the installers fill in.
 - `setup.sh`: fresh installs on any Linux system (`setup-debian.sh` and
   `setup-fedora.sh` are kept as wrappers that run it). What differs between systems
@@ -46,10 +47,10 @@ operator already has.
 - **Keep the two homepages in step.** `web/index.html` (one site) and
   `web/index-multi.html` (several domains) share most of their markup, CSS and script.
   A change to one almost always belongs in both.
-- **Keep pages CSP-clean.** The tree view, timeline, contributors and archive are
+- **Keep pages CSP-clean.** The tree view, timeline, contributors, stats and archive are
   served with a strict Content-Security-Policy (`nginx/tree.inc`): no inline scripts,
   no inline styles, no outside requests. Scripts and styles go in their own files under
-  `tree/` or `archive/`. A file added under `tree/` also goes in `ASSETS` or `PAGES`
+  `tree/`, `archive/` or `stats/`. A file added under `tree/` also goes in `ASSETS` or `PAGES`
   in `bin/gitreflector-tree`, so it is installed and its version hash changes.
 - **No new dependencies.** Bash, coreutils, git, curl and Python's standard library
   are what's there. Debian/Ubuntu and Fedora/RHEL must keep working, and nothing new may assume one
@@ -81,8 +82,8 @@ There is no test suite. Before committing:
 
 ```sh
 for f in bin/gitreflector-sync bin/gitreflector-torrent bin/gitreflector-doctor update.sh setup*.sh onboard.sh tools/*.sh; do bash -n "$f"; done
-python3 -B -m py_compile bin/gitreflector-tree bin/gitreflector-github bin/gitreflector-add bin/gitreflector-admin tools/nginx-well-known.py
-node --check tree/*.js archive/archive.js
+python3 -B -m py_compile bin/gitreflector-tree bin/gitreflector-github bin/gitreflector-stats bin/gitreflector-add bin/gitreflector-admin tools/nginx-well-known.py
+node --check tree/*.js archive/archive.js stats/stats.js
 ```
 
 - **Sync:** run it against a few local repos: put `file://` URLs in a test `repos.txt`

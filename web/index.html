@@ -193,6 +193,13 @@
     </div>
 
     <div class="card">
+      <h2>Stats</h2>
+      <p>How many repos there are and how big, the latest commit, the repos added and removed most recently, and how the last sync went.</p>
+      <div class="stat" id="stats-stat">&nbsp;</div>
+      <div class="actions"><a class="btn primary" href="/stats/"><span class="emo" aria-hidden="true">📊</span> Open stats</a></div>
+    </div>
+
+    <div class="card">
       <h2>Torrent snapshot</h2>
       <p>Every repo as a ready-to-clone folder in one torrent. Download it all, or pick the repos you want.</p>
       <div class="stat" id="torrent-stat">&nbsp;</div>
@@ -247,6 +254,7 @@
     <a href="/timeline/">Timeline</a>
     <a href="/contributors/">Contributors</a>
     <a href="/archive/">Repo archive</a>
+    <a href="/stats/">Stats</a>
     <a href="/torrents/">All torrents</a>
     <a href="/snapshots/">Snapshot files (HTTP)</a>
     <a href="/torrents/updates.xml">Updates RSS</a>
@@ -491,6 +499,16 @@
       pe.textContent = "";
       pe.append(bold(meta.contributors.toLocaleString()), " contributors");
     }
+  }).catch(function () {});
+
+  // Stats page: the latest commit across every mirror, from its data (made after each sync)
+  text("/stats/data.json").then(function (t) {
+    var l = JSON.parse(t).latest, el = document.getElementById("stats-stat");
+    if (!l) return;
+    var at = new Date(l.t * 1000);
+    el.textContent = "";
+    el.append("Latest commit ", bold(ago(at)), " in ", bold(l.repo));
+    el.title = "Committed " + stamp(at);
   }).catch(function () {});
 
   // Repo archive: shown once gitreflector-github has saved something

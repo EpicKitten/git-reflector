@@ -1,0 +1,457 @@
+#!/usr/bin/env python3
+"""Hourly: writes the data for the stats page (/stats/).
+
+  gitreflector-stats           # run by gitreflector.service after the sync and tree build
+
+Writes TREE_ROOT/stats/data.json, which /stats/ (stats/index.html and stats.js) reads:
+how many repos there are and where they come from, how big the mirrors are, how the last
+sync went, the latest commit across every mirror, which repos were added and removed
+most recently, and which were busiest. It reads the mirrors, repos.txt, the sync's
+event log and the files the other hourly jobs publish; it changes none of them.
+
+Which repos failed to sync is not published: only how many (the journal has the rest).
+Repos taken off repos.txt are noticed by comparing it with the last run's copy, kept in
+$STATE_DIR/stats/. Repos in blocklist.txt never show as added or removed.
+"""
+import fnmatch
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from collections import Counter
+from datetime import datetime, timezone
+from pathlib import Path
+from urllib.parse import urlsplit
+
+ENV = {**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0", "GIT_NO_LAZY_FETCH": "1",
+       "GIT_CONFIG_NOSYSTEM": "1", "LC_ALL": "C"}
+EMAIL = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)*\.[A-Za-z]{2,}")
+IN_BRACKETS = re.compile(r"[ \t]*<\s*" + EMAIL.pattern + r"\s*>")
+# How many entries each list on the page shows
+LIST = 10
+# The record of repos added to and taken off repos.txt keeps this many lines
+KEEP_CHANGES = 1000
+# A commit dated further ahead than this is a wrong clock, not the latest commit
+FUTURE = 86400
+UNITS = {"B": 1, "KB": 1024, "MB": 1024 ** 2, "GB": 1024 ** 3, "TB": 1024 ** 4}
+BROWSE = {"-", "tree", "blob", "commit", "commits", "issues", "pull", "pulls", "merge_requests", "releases",
+          "tags", "branches", "wiki", "wikis", "actions", "src", "archive", "raw", "compare", "network", "graphs"}
+
+
+def log(msg):
+    print(f"{datetime.now(timezone.utc):%Y-%m-%dT%H:%M:%SZ} stats: {msg}", flush=True)
+
+
+def iso(t):
+    return datetime.fromtimestamp(t, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def unix(stamp):
+    try:
+        return int(datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp())
+    except (TypeError, ValueError):
+        return None
+
+
+def clean(text):
+    """Drops email addresses: 'Name <a@b.c>' keeps the name, bare ones become a placeholder."""
+    return EMAIL.sub("[email]", IN_BRACKETS.sub("", text))
+
+
+def config():
+    """Settings from config.env, read the way the shell scripts read it."""
+    path = os.environ.get("GITREFLECTOR_CONFIG", "/etc/gitreflector/config.env")
+    names = ["MIRROR_ROOT", "STATE_DIR", "TREE_ROOT", "TORRENT_ROOT", "ARCHIVE_ROOT", "REPO_LIST", "CGIT_URL"]
+    script = 'set -a; . "$1" >/dev/null; shift; for n; do printf "%s=%s\\0" "$n" "${!n}"; done'
+    bash = shutil.which("bash") or "bash"
+    out = subprocess.run([bash, "-c", script, "config", path, *names], capture_output=True, check=True).stdout
+    c = dict(kv.split("=", 1) for kv in out.decode("utf-8", "replace").split("\0") if "=" in kv)
+    etc = Path(path).parent
+    state = Path(c.get("STATE_DIR") or "/var/lib/gitreflector")
+    return {
+        "mirrors": Path(c.get("MIRROR_ROOT") or "/srv/git/mirrors"),
+        "state": state,
+        "work": state / "stats",
+        "events": state / "events.tsv",
+        "gone": state / "gone",
+        "out": Path(c.get("TREE_ROOT") or "/srv/www/tree") / "stats",
+        "torrents": Path(c.get("TORRENT_ROOT") or "/srv/www/torrents"),
+        "archive": Path(c.get("ARCHIVE_ROOT") or "/srv/archive"),
+        "repos": Path(c.get("REPO_LIST") or etc / "repos.txt"),
+        "cgit": c.get("CGIT_URL") or "/repos/",
+        "moved": etc / "moved.txt",
+        "blocklist": etc / "blocklist.txt",
+    }
+
+
+def read_json(path):
+    try:
+        v = json.loads(path.read_text("utf-8"))
+        return v if isinstance(v, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def write_json(path, obj):
+    tmp = path.with_name(f".{path.name}.tmp")
+    tmp.write_text(json.dumps(obj, ensure_ascii=False, separators=(",", ":")), "utf-8", newline="\n")
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, path)
+
+
+# --- The lists ------------------------------------------------------------------
+
+def listed(path):
+    """{owner/repo: url} for repos.txt, parsed the way gitreflector-sync parses it, or
+    None when it can't be read (then nothing is taken as removed)."""
+    try:
+        text = path.read_text("utf-8", "replace")
+    except OSError:
+        return None
+    out = {}
+    for line in text.splitlines():
+        url = "".join(line.split("#", 1)[0].split())
+        if not url:
+            continue
+        u = url.rstrip("/")
+        u = u[:-4] if u.endswith(".git") else u
+        parts = u.split("/")
+        if len(parts) >= 3 and parts[-1] and parts[-2]:
+            out.setdefault(f"{parts[-2]}/{parts[-1]}", url)
+    return out
+
+
+def host_of(url):
+    if re.match(r"^[^/:]+@[^:/]+:", url):   # git@host:owner/repo
+        return url.split("@", 1)[1].split(":", 1)[0].lower()
+    return (urlsplit(url).netloc.lower() if "://" in url else "") or "local"
+
+
+def block_rules(path):
+    """(host or None, owner, repo) with * wildcards for each blocklist.txt entry, as
+    gitreflector-admin reads them; entries it can't read are left out."""
+    rules = []
+    try:
+        lines = path.read_text("utf-8", "replace").splitlines()
+    except OSError:
+        return rules
+    for line in lines:
+        t = line.split("#", 1)[0].strip().strip("<>\"'").lower()
+        if not t:
+            continue
+        m = re.fullmatch(r"(?:ssh://)?git@([^:/]+)[:/](.+)", t)
+        if m:
+            t = f"https://{m[1]}/{m[2]}"
+        host = None
+        if re.match(r"https?://", t):
+            u = urlsplit(t)
+            host, parts = u.netloc, [p for p in u.path.split("/") if p]
+        else:
+            parts = [p for p in t.split("/") if p]
+            if len(parts) == 3:
+                host, parts = parts[0], parts[1:]
+            elif len(parts) != 2:
+                continue
+        for i, p in enumerate(parts):
+            if i >= 2 and p in BROWSE:
+                parts = parts[:i]
+                break
+        parts = parts[-2:] if len(parts) > 2 else parts + ["*"] * (2 - len(parts))
+        parts[1] = parts[1][:-4] if parts[1].endswith(".git") else parts[1]
+        rules.append((host, parts[0], parts[1]))
+    return rules
+
+
+def blocked(rules, repo, url=""):
+    owner, _, name = repo.lower().partition("/")
+    host = host_of(url) if url else None
+    return any((h is None or host is None or fnmatch.fnmatchcase(host, h)) and fnmatch.fnmatchcase(owner, o)
+               and fnmatch.fnmatchcase(name, n) for h, o, n in rules)
+
+
+def moved(path):
+    """{old owner/repo: kept owner/repo} for repos retired by gitreflector-admin trim."""
+    out = {}
+    try:
+        for line in path.read_text("utf-8", "replace").splitlines():
+            f = line.split("#", 1)[0].split()
+            if len(f) == 2 and f[0] != f[1]:
+                out[f[0]] = f[1]
+    except OSError:
+        pass
+    return out
+
+
+def track_list(cfg, now_list, now):
+    """Compares repos.txt with the last run's copy and records what was added and taken
+    off it. Returns every recorded change: [(time, "added" or "removed", repo, url)]."""
+    work = cfg["work"]
+    work.mkdir(parents=True, exist_ok=True)
+    snap, changes = work / "listed.tsv", work / "changes.tsv"
+    before = None
+    if snap.is_file():
+        before = {}
+        for line in snap.read_text("utf-8", "replace").splitlines():
+            repo, _, url = line.partition("\t")
+            if repo:
+                before[repo] = url
+    rows = []
+    if changes.is_file():
+        for line in changes.read_text("utf-8", "replace").splitlines():
+            p = line.split("\t")
+            if len(p) == 4 and unix(p[0]):
+                rows.append(p)
+    # The first run only takes a copy. An unreadable or empty repos.txt is a mistake
+    # being fixed, not every repo removed: the copy stays as it was.
+    if now_list and before is not None:
+        stamp = iso(now)
+        new = [[stamp, "added", r, now_list[r]] for r in sorted(set(now_list) - set(before))]
+        gone = [[stamp, "removed", r, before[r]] for r in sorted(set(before) - set(now_list))]
+        if new or gone:
+            rows = (rows + new + gone)[-KEEP_CHANGES:]
+            tmp = changes.with_name(".changes.tsv.tmp")
+            tmp.write_text("".join("\t".join(r) + "\n" for r in rows), "utf-8", newline="\n")
+            os.replace(tmp, changes)
+            log(f"repos.txt: {len(new)} added, {len(gone)} removed since the last run")
+    if now_list:
+        tmp = snap.with_name(".listed.tsv.tmp")
+        tmp.write_text("".join(f"{r}\t{u}\n" for r, u in sorted(now_list.items())), "utf-8", newline="\n")
+        os.replace(tmp, snap)
+    return rows
+
+
+def events(path):
+    rows = []
+    try:
+        for line in path.read_text("utf-8", "replace").splitlines():
+            p = line.split("\t")
+            if len(p) == 5 and unix(p[0]):
+                rows.append(p)
+    except OSError:
+        pass
+    return rows
+
+
+# --- The mirrors ----------------------------------------------------------------
+
+def git(path, *args):
+    p = subprocess.run(["git", "--git-dir", str(path), "-c", "core.quotePath=false", *args],
+                       env=ENV, capture_output=True, timeout=600)
+    return p.stdout.decode("utf-8", "replace") if p.returncode == 0 else ""
+
+
+def find_mirrors(root):
+    """{owner/repo: path} for every mirror (not wikis, not hidden or retired copies)."""
+    mirrors, wikis = {}, 0
+    for p in sorted(root.glob("*/*.git")):
+        if p.name.startswith(".") or p.parent.name.startswith(".") or not (p / "HEAD").is_file():
+            continue
+        if p.name.endswith(".wiki.git"):
+            wikis += 1
+        else:
+            mirrors[f"{p.parent.name}/{p.name[:-4]}"] = p
+    return mirrors, wikis
+
+
+def size_of(path):
+    """A mirror's size from its description, as the sync wrote it ("... · 312.0 MB")."""
+    try:
+        desc = (path / "description").read_text("utf-8", "replace")
+    except OSError:
+        return 0
+    m = re.search(r"· ([0-9.]+) ?([KMGT]?B)\b", desc)
+    try:
+        return int(float(m[1]) * UNITS[m[2]]) if m else 0
+    except (ValueError, KeyError):
+        return 0
+
+
+def scan(mirrors, now):
+    """Counts every mirror's refs, and finds each one's newest commit on a branch."""
+    totals = Counter()
+    newest = {}
+    for repo, path in mirrors.items():
+        out = git(path, "for-each-ref", "--format=%(refname)%00%(committerdate:unix)%00%(objectname)",
+                  "refs/heads", "refs/tags", "refs/pull", "refs/archive")
+        best = None
+        for line in out.splitlines():
+            ref, date, oid = (line.split("\0") + ["", ""])[:3]
+            if ref.startswith("refs/heads/"):
+                totals["branches"] += 1
+                t = int(date) if date.isdigit() else 0
+                if t and t <= now + FUTURE and (best is None or t > best[0]):
+                    best = (t, ref[11:], oid)
+            elif ref.startswith("refs/tags/"):
+                totals["tags"] += 1
+            elif ref.startswith("refs/pull/") and ref.endswith("/head"):
+                totals["pulls"] += 1
+            elif ref.startswith("refs/archive/"):
+                totals["kept"] += 1
+        if best:
+            newest[repo] = best
+    return totals, newest
+
+
+def commit_info(path, oid):
+    out = git(path, "log", "-1", "--format=%an%x00%s", oid, "--")
+    name, _, subject = out.rstrip("\n").partition("\0")
+    return clean(name).strip() or None, clean(subject).strip()
+
+
+# --- Putting it together --------------------------------------------------------
+
+def build(cfg):
+    now = int(time.time())
+    mirrors, wikis = find_mirrors(cfg["mirrors"])
+    now_list = listed(cfg["repos"])
+    rules = block_rules(cfg["blocklist"])
+    changes = track_list(cfg, now_list, now)
+    log_rows = events(cfg["events"])
+    retired = moved(cfg["moved"])
+    totals, newest = scan(mirrors, now)
+
+    # The latest commit across every mirror, and the repos with the newest commits
+    recent = sorted(newest.items(), key=lambda kv: (-kv[1][0], kv[0].lower()))[:LIST]
+    commits = []
+    for repo, (t, branch, oid) in recent:
+        author, subject = commit_info(mirrors[repo], oid)
+        commits.append({"repo": repo, "branch": clean(branch), "oid": oid, "t": t, "author": author, "subject": subject})
+
+    # Added: a repo's first backup (the sync's "new" events), and a repo listed again
+    # whose mirror was already here. Removed: taken off repos.txt.
+    added = {}
+    for when, kind, repo, title, _ in log_rows:
+        if kind == "new" and repo in mirrors and not title.startswith("Backed up the wiki"):
+            added[repo] = max(added.get(repo, 0), unix(when))
+    for when, kind, repo, url in changes:
+        if kind == "added" and repo in mirrors and repo not in added:
+            added[repo] = unix(when)
+    url_of = dict(now_list or {})
+    # Taken off the list since, or blocked: not shown
+    added_list = [{"repo": r, "t": t} for r, t in sorted(added.items(), key=lambda kv: (-kv[1], kv[0].lower()))
+                  if (now_list is None or r in now_list) and not blocked(rules, r, url_of.get(r, ""))][:LIST]
+    removed, seen = [], set()
+    for when, kind, repo, url in reversed(changes):
+        if repo in seen:
+            continue
+        seen.add(repo)
+        # Listed again since, or blocked: not shown
+        if kind != "removed" or (now_list and repo in now_list) or blocked(rules, repo, url):
+            continue
+        removed.append({"repo": repo, "t": unix(when), "kept": repo in mirrors, "into": retired.get(repo)})
+        if len(removed) == LIST:
+            break
+
+    # Lost upstream: the newest "gone" event of each repo that still has its gone marker
+    last_state = {}
+    for when, kind, repo, _, detail in log_rows:
+        if kind in ("gone", "back"):
+            last_state[repo] = (kind, unix(when), detail)
+    lost = []
+    if cfg["gone"].is_dir():
+        for marker in cfg["gone"].glob("*@*"):
+            repo = marker.name.replace("@", "/", 1)
+            if blocked(rules, repo, url_of.get(repo, "")):
+                continue
+            e = last_state.get(repo)
+            t = e[1] if e and e[0] == "gone" else int(marker.stat().st_mtime)
+            detail = e[2] if e and e[0] == "gone" else ""
+            lost.append({"repo": repo, "t": t, "kept": repo in mirrors,
+                         "cause": "taken down" if re.search(r"taken down|451|DMCA", detail, re.I) else "deleted or made private"})
+    lost.sort(key=lambda d: (-d["t"], d["repo"].lower()))
+
+    # New commits the sync backed up, from its "updated" events
+    day, week = now - 86400, now - 7 * 86400
+    fetched = {"day": 0, "week": 0}
+    busy = Counter()
+    for when, kind, repo, title, _ in log_rows:
+        m = re.search(r": ([0-9]+) new commits?$", title) if kind == "updated" else None
+        t = unix(when)
+        if m and t >= week:
+            n = int(m[1])
+            fetched["week"] += n
+            busy[repo] += n
+            if t >= day:
+                fetched["day"] += n
+    busiest = [{"repo": r, "commits": n} for r, n in sorted(busy.items(), key=lambda kv: (-kv[1], kv[0].lower()))
+               if r in mirrors][:LIST]
+
+    active = {k: sum(1 for t, _, _ in newest.values() if t >= now - s)
+              for k, s in (("day", 86400), ("week", 7 * 86400), ("month", 30 * 86400), ("year", 365 * 86400))}
+    largest = sorted(((size_of(p), r) for r, p in mirrors.items()), key=lambda x: (-x[0], x[1].lower()))
+    largest = [{"repo": r, "bytes": b} for b, r in largest[:LIST] if b]
+    hosts = Counter(host_of(u) for r, u in (now_list or {}).items())
+
+    sync = read_json(cfg["torrents"] / "stats.json")
+    status = read_json(cfg["torrents"] / "status.json")
+    schedule = read_json(cfg["torrents"] / "schedule.json")
+    archive = read_json(cfg["archive"] / "index.json")
+    files = rel_bytes = 0
+    for r in archive.get("repos") or []:
+        if isinstance(r, dict):
+            files += int(r.get("files") or 0)
+            rel_bytes += int(r.get("bytes") or 0)
+    def num(d, k):
+        v = d.get(k)
+        return v if isinstance(v, int) and not isinstance(v, bool) else None
+    # The last run: how many repos were checked and how it went. How many failed, never which.
+    run = None
+    if status.get("started"):
+        failed, skipped = num(status, "failed") or 0, num(status, "skipped") or 0
+        run = {"state": status.get("state"), "started": status.get("started"), "finished": status.get("finished"),
+               "total": num(status, "total"), "ok": num(status, "ok"), "gone": num(status, "gone"),
+               "failed": max(failed - skipped, 0), "skipped": skipped}
+
+    return {
+        "version": 1,
+        "generated": iso(now),
+        "cgit": cfg["cgit"],
+        "counts": {
+            "repos": len(mirrors), "listed": len(now_list) if now_list is not None else None, "wikis": wikis,
+            "owners": len({r.split("/")[0] for r in mirrors}), "branches": totals["branches"], "tags": totals["tags"],
+            "pulls": totals["pulls"], "kept": totals["kept"], "gone": len(lost),
+            "preserved": sum(1 for d in lost if d["kept"]),
+        },
+        "size": {"code": num(sync, "size_bytes"), "attic": num(sync, "attic_bytes"),
+                 "releases": rel_bytes, "release_files": files},
+        "sync": {"last": sync.get("last_sync"), "next": sync.get("next_sync"), "run": run},
+        "torrent": {"last": schedule.get("last_snapshot"), "next": schedule.get("next_after")},
+        "active": active,
+        "fetched": fetched,
+        "latest": commits[0] if commits else None,
+        "recent": commits,
+        "added": added_list,
+        "removed": removed,
+        "lost": [{k: d[k] for k in ("repo", "t", "kept", "cause")} for d in lost[:LIST]],
+        "busiest": busiest,
+        "largest": largest,
+        "hosts": [{"host": h, "repos": n} for h, n in sorted(hosts.items(), key=lambda kv: (-kv[1], kv[0]))],
+    }
+
+
+def main():
+    if any(a in ("-h", "--help") for a in sys.argv[1:]):
+        print(__doc__)
+        return 0
+    try:
+        cfg = config()
+        if not cfg["out"].parent.is_dir():
+            log(f"no {cfg['out'].parent} yet: nothing to write the stats into")
+            return 0
+        start = time.time()
+        data = build(cfg)
+        cfg["out"].mkdir(parents=True, exist_ok=True)
+        write_json(cfg["out"] / "data.json", data)
+        c = data["counts"]
+        log(f"{c['repos']} repos, {c['branches']} branches, {c['tags']} tags in {time.time() - start:.0f}s")
+        return 0
+    except (OSError, subprocess.SubprocessError, ValueError) as e:
+        log(f"FAILED {e}")
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

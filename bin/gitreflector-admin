@@ -1560,6 +1560,7 @@ def remove_repos(cfg, repos, holders, stamp):
     moved = rewrite_lines(cfg["moved"], moved_keep)
     rewrite_lines(cfg["state"] / "trim-pending", lambda l: (l.split() or [""])[0].lower() not in low)
     rewrite_lines(cfg["state"] / "events.tsv", lambda l: (l.split("\t") + ["", "", ""])[2].lower() not in low)
+    rewrite_lines(cfg["state"] / "stats" / "changes.tsv", lambda l: (l.split("\t") + ["", "", ""])[2].lower() not in low)
     if moved and not write_redirects(cfg):
         failed += 1
     # What is shown: cgit's cached pages now, the tree view at its next build
