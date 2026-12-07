@@ -57,8 +57,9 @@ systemd/               gitreflector.service + .timer, gitreflector-update.servic
                        gitreflector-cloudflare.service + .timer)
 nginx/                 the single-site config (gitreflector.conf), the shared
                        include used by the multi-domain setup (gitreflector-common.inc),
-                       the tree view's locations (tree.inc) and the security headers
-                       every server block includes (security.inc)
+                       the tree view's locations (tree.inc), the security headers
+                       every server block includes (security.inc) and the homepage's
+                       headers (home.inc: never cached, so every domain shows a new page)
 cgit/                  cgitrc template and the header bar snippet
 web/index.html         homepage for a single site
 web/index-multi.html   homepage for several domains (links to every domain are filled in)
@@ -153,6 +154,11 @@ without touching anything you set yourself (and puts back whatever nginx rejects
   type nginx gives them (`nosniff`), other sites can't put the pages in a frame
   (`X-Frame-Options`), and links out carry only the site's name (`Referrer-Policy`). The
   tree view, archive and downloads keep their own, stricter headers.
+- **The homepage is never kept** (`/etc/nginx/gitreflector-home.inc`, in the homepage's
+  location): it is sent with `Cache-Control: no-cache`, so browsers and Cloudflare ask
+  again each time (a quick 304 when nothing changed) and every domain shows the page the
+  last update wrote. Without it, a zone's Browser Cache TTL or a cache rule could keep an
+  old homepage on one domain for hours.
 - **HSTS** (off unless you turn it on): with `SCHEME=https` and `HSTS_MAX_AGE` set to a
   number of seconds (`31536000` is a year), browsers are told to come back over HTTPS only
   for that long. Turn it on only once HTTPS is there to stay.
@@ -1024,6 +1030,10 @@ It looks at:
   doesn't matter; port 80 in the Docker image), the TLS certificate's expiry, and that a
   request for an unknown name or the bare IP address gets no answer and no certificate
   naming the site (the catch-all from `tools/install-default-server.sh`)
+- **Homepage:** every domain has its own page, written since the last update; nginx
+  serves it with `Cache-Control: no-cache`; and what visitors get through DNS and
+  Cloudflare is that same page (each page names its version in a
+  `<meta name="gitreflector-page">` tag), with a hint to purge Cloudflare's cache if not
 - **Security:** nginx's version hidden, the security headers and HSTS, the homepage's
   Content-Security-Policy, plain HTTP sending visitors on to HTTPS, TLS 1.0 and 1.1
   refused; behind Cloudflare, visitors' own addresses, the firewall loaded and how old

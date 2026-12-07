@@ -571,6 +571,74 @@ if have curl && have nginx && [ -n "${DOMAIN:-}" ]; then
     fi
 fi
 
+# --- Homepage --------------------------------------------------------------------
+# Every update writes the homepage again, one page per domain with several domains
+# (tools/render-homepage.sh). Each domain should show the page written here: nginx must
+# serve it with Cache-Control: no-cache (gitreflector-home.inc), and nothing in front
+# (Cloudflare, a cache rule) may keep an older copy. Each page names its version in a
+# <meta name="gitreflector-page"> tag, so the copies can be compared.
+head_ "Homepage"
+page_ver() { sed -n 's/.*<meta name="gitreflector-page" content="\([0-9a-f]*\)">.*/\1/p' | head -n 1; }
+MULTI_CONF=/etc/nginx/conf.d/gitreflector.conf
+home_sites=() multi=0
+if [ -f /etc/nginx/gitreflector-common.inc ] && [ -f "$MULTI_CONF" ]; then
+    multi=1
+    mapfile -t home_sites < <(sed -n 's/^[[:space:]]*server_name[[:space:]]\+\([^;]*\);.*/\1/p' "$MULTI_CONF" |
+                              tr ' ' '\n' | grep -E '^[A-Za-z0-9.-]+$' | grep -v '^git\.' | awk '!seen[$0]++')
+elif [ -n "${DOMAIN:-}" ]; then
+    home_sites=("$DOMAIN")
+fi
+tmpl=/usr/local/share/gitreflector/web/index.html
+[ "$multi" = 1 ] && tmpl=/usr/local/share/gitreflector/web/index-multi.html
+render_hint="$([ "$in_docker" = 1 ] && echo "restart the container" || echo "sudo /usr/local/share/gitreflector/tools/render-homepage.sh again (update.sh does it too)")"
+if [ "$in_docker" = 0 ] && [ ! -f /etc/nginx/gitreflector-home.inc ]; then
+    warn "no /etc/nginx/gitreflector-home.inc: browsers and Cloudflare may keep an old homepage" "run update.sh"
+fi
+for d in "${home_sites[@]}"; do
+    f=$HOME_ROOT/index.html
+    [ "$multi" = 1 ] && f=$HOME_ROOT/index-$d.html
+    if [ ! -r "$f" ]; then
+        bad "$d has no homepage of its own ($f is missing)" "$render_hint"
+        continue
+    fi
+    if [ -r "$tmpl" ] && [ "$f" -ot "$tmpl" ]; then
+        warn "$d: $f is older than the installed page ($tmpl), so it shows the page from before the last update" "$render_hint"
+    fi
+    want=$(page_ver < "$f")
+    have curl || continue
+    # What nginx here serves for this name
+    port=443 web=${SCHEME:-https}
+    [ "$web" = http ] || [ "$in_docker" = 1 ] && port=80 web=http
+    resp=$(curl -sk -D - --max-time 15 --resolve "$d:$port:127.0.0.1" "$web://$d/" 2>/dev/null | tr -d '\r')
+    if [ -z "$resp" ]; then
+        info "$d: nginx here didn't answer, so its homepage wasn't checked (see Web above)"
+        continue
+    fi
+    local_ver=$(page_ver <<<"$resp")
+    if ! grep -qi '^cache-control:.*no-cache' <<<"$resp"; then
+        warn "$d: the homepage is sent without Cache-Control: no-cache, so Cloudflare and browsers may keep an old copy for hours" "run update.sh (it adds /etc/nginx/gitreflector-home.inc to the homepage's location)"
+    fi
+    if [ -n "$want" ] && [ "$local_ver" != "$want" ]; then
+        warn "$d: nginx serves a different page than $f (another server block for $d?)" "nginx -T 2>/dev/null | grep -n 'server_name.*$d\\|root\\|try_files /index'"
+        continue
+    fi
+    # What visitors get, through DNS and whatever is in front (Cloudflare)
+    [ "$in_docker" = 1 ] && continue
+    pub=$(curl -s -D - --max-time 15 "${SCHEME:-https}://$d/" 2>/dev/null | tr -d '\r')
+    if [ -z "$pub" ]; then
+        info "$d: ${SCHEME:-https}://$d/ didn't answer from here, so what visitors get wasn't checked"
+        continue
+    fi
+    pub_ver=$(page_ver <<<"$pub")
+    if [ -n "$want" ] && [ "$pub_ver" != "$want" ]; then
+        cf=$(sed -n 's/^cf-cache-status:[[:space:]]*//Ip' <<<"$pub" | head -n 1)
+        warn "$d: visitors get an older homepage than this server has${cf:+ (Cloudflare: cf-cache-status $cf)}" \
+             "purge the cache in Cloudflare ($d zone: Caching, Configuration, Purge Everything), and check Caching, Cache Rules and Rules, Page Rules for one that caches the homepage"
+    else
+        ok "$d shows the current homepage"
+    fi
+done
+
 # --- Security --------------------------------------------------------------------
 # What tools/install-security.sh and tools/cloudflare.sh set up (setup and update.sh run
 # the first), asked of this machine as a visitor would see it
