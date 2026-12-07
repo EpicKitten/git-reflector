@@ -760,6 +760,8 @@ AT_SETUP = {"DOMAIN", "SCHEME", "MIRROR_ROOT", "SNAPSHOT_ROOT", "TORRENT_ROOT", 
             "STATE_DIR", "REPO_LIST", "SEED_WITH_TRANSMISSION"}
 # Written into the homepage when it is made: changing one puts a new page up
 HOMEPAGE = {"SITE_TITLE", "SITE_SUBTITLE", "DONATIONS"}
+# Written into nginx by tools/install-security.sh, which setup and every update run
+SECURITY = {"HSTS_MAX_AGE", "BEHIND_CLOUDFLARE"}
 ON = {"1", "on", "yes", "true", "enable", "enabled"}
 OFF = {"0", "off", "no", "false", "disable", "disabled"}
 DOCKER_TAIL = "# Docker: settings given to the container"
@@ -932,6 +934,10 @@ def cmd_config(cfg, args):
         print(f"note: the scripts still see {now!r}: a later line in {path}, or the container's environment, sets it")
     if key in HOMEPAGE or key.startswith("DONATE_"):
         return homepage_again()
+    if key in SECURITY:
+        print("It takes effect when nginx is set up again: sudo tools/install-security.sh in your")
+        print("git-reflector checkout (the next update runs it too).")
+        return 0
     print("It takes effect at the next hourly run.")
     return 0
 

@@ -511,7 +511,7 @@ if have curl && have nginx && [ -n "${DOMAIN:-}" ]; then
             elif [ "$days" -lt 14 ]; then warn "the TLS certificate expires in $days days" "certbot renew; check certbot.timer is on"
             else ok "TLS certificate valid for $days more days"; fi
         else
-            warn "could not read the TLS certificate" "certbot --nginx -d $DOMAIN"
+            warn "could not read the TLS certificate" "certbot --nginx --redirect -d $DOMAIN"
         fi
     fi
     # IP hiding: a request for a name this server doesn't serve (a scan of the bare IP
@@ -541,6 +541,113 @@ if have curl && have nginx && [ -n "${DOMAIN:-}" ]; then
             warn "no $dflt_conf: requests for unknown names are answered by whatever nginx's default server is" "sudo tools/install-default-server.sh (update.sh runs it too)"
         else
             ok "unknown names and the bare IP address get no answer (the IP stays hidden)"
+        fi
+    fi
+fi
+
+# --- Security --------------------------------------------------------------------
+# What tools/install-security.sh and tools/cloudflare.sh set up (setup and update.sh run
+# the first), asked of this machine as a visitor would see it
+head_ "Security"
+HSTS_MAX_AGE=${HSTS_MAX_AGE:-31536000} BEHIND_CLOUDFLARE=${BEHIND_CLOUDFLARE:-0}
+if have curl && [ -n "${DOMAIN:-}" ]; then
+    port=443 web=${SCHEME:-https}
+    [ "$web" = http ] || [ "$in_docker" = 1 ] && port=80 web=http
+    hdrs=$(curl -sk -o /dev/null -D - --max-time 15 --resolve "$DOMAIN:$port:127.0.0.1" "$web://$DOMAIN/" 2>/dev/null | tr -d '\r')
+    if [ -z "$hdrs" ]; then
+        info "the homepage didn't answer, so its headers weren't checked (see Web above)"
+    else
+        if grep -qi '^server: nginx/' <<<"$hdrs"; then
+            warn "nginx tells every visitor its version ($(grep -i '^server:' <<<"$hdrs" | head -n 1 | cut -d' ' -f2-))" "run update.sh (it adds gitreflector-security.inc, with server_tokens off)"
+        else
+            ok "nginx's version is hidden"
+        fi
+        missing=""
+        for h in X-Content-Type-Options X-Frame-Options Referrer-Policy; do
+            grep -qi "^$h:" <<<"$hdrs" || missing+=" $h"
+        done
+        if [ -n "$missing" ]; then
+            warn "pages are sent without$missing" "run update.sh (it adds /etc/nginx/gitreflector-security.inc to every server block)"
+        else
+            ok "security headers on every page (nosniff, X-Frame-Options, Referrer-Policy)"
+        fi
+        if [ "${SCHEME:-https}" = https ] && [[ "$HSTS_MAX_AGE" =~ ^[0-9]+$ ]] && [ "$HSTS_MAX_AGE" -gt 0 ]; then
+            if grep -qi '^strict-transport-security:' <<<"$hdrs"; then ok "HSTS: browsers come back over HTTPS only"
+            else warn "no Strict-Transport-Security header, though SCHEME=https" "run update.sh (or sudo tools/install-security.sh in the checkout)"; fi
+        fi
+    fi
+    if [ -f "$HOME_ROOT/index.html" ]; then
+        if grep -q 'http-equiv="Content-Security-Policy"' "$HOME_ROOT/index.html"; then ok "the homepage has a Content-Security-Policy"
+        else warn "the homepage has no Content-Security-Policy" "run update.sh, which writes the page again"; fi
+    fi
+    if [ "$in_docker" = 0 ] && [ "$web" = https ]; then
+        # Plain HTTP should send visitors on to HTTPS
+        r=$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' --max-time 10 --resolve "$DOMAIN:80:127.0.0.1" "http://$DOMAIN/" 2>/dev/null)
+        case "$r" in
+            30[1278]\ https://*) ok "plain HTTP sends visitors on to HTTPS" ;;
+            000*|"") ;;
+            *)  if [ "$BEHIND_CLOUDFLARE" = 1 ]; then
+                    info "port 80 serves the site without sending visitors to HTTPS: turn on Always Use HTTPS in Cloudflare (SSL/TLS, Edge Certificates)"
+                else
+                    warn "plain HTTP serves the site (${r%% *}) instead of sending visitors on to HTTPS" "sudo certbot --nginx --redirect -d $DOMAIN (or a port 80 server block that returns 301 https://\$host\$request_uri)"
+                fi ;;
+        esac
+        # TLS 1.0 and 1.1 are broken; most systems' OpenSSL refuses them anyway. The client
+        # side is told to allow them, so only the server's answer counts.
+        if have openssl; then
+            oldtls=""
+            for v in tls1:1.0 tls1_1:1.1; do
+                if echo | timeout 10 openssl s_client -connect 127.0.0.1:443 -servername "$DOMAIN" "-${v%%:*}" -cipher 'DEFAULT@SECLEVEL=0' 2>/dev/null |
+                   grep -Eq '^New, TLSv1(\.1)?, Cipher is [^(]'; then
+                    oldtls+=" ${v#*:}"
+                fi
+            done
+            if [ -n "$oldtls" ]; then
+                warn "TLS$oldtls still accepted" "put  ssl_protocols TLSv1.2 TLSv1.3;  in the http block of /etc/nginx/nginx.conf (and in any server block that sets its own), then reload nginx"
+            else
+                ok "TLS 1.0 and 1.1 refused"
+            fi
+        fi
+    fi
+fi
+# Cloudflare: visitors' own addresses, and the firewall that lets only Cloudflare in
+if [ "$in_docker" = 0 ]; then
+    if [ "$BEHIND_CLOUDFLARE" = 1 ]; then
+        if [ -f /etc/nginx/conf.d/gitreflector-cloudflare.conf ]; then ok "behind Cloudflare: nginx sees visitors' own addresses"
+        else warn "BEHIND_CLOUDFLARE=1, but nginx still sees Cloudflare's addresses, not visitors'" "sudo tools/cloudflare.sh refresh in the checkout"; fi
+        if [ "$(id -u)" = 0 ] && have nft; then
+            if nft list table inet gitreflector >/dev/null 2>&1; then
+                ok "firewall: only Cloudflare reaches ports 80 and 443"
+            elif [ -f /etc/gitreflector/firewall.nft ]; then
+                bad "the Cloudflare firewall is on but not loaded (did something clear nftables?)" "systemctl restart gitreflector-firewall"
+            else
+                warn "anyone who finds this server's address can ask it for $DOMAIN directly" "let only Cloudflare in: sudo tools/cloudflare.sh firewall on"
+            fi
+        elif [ "$(id -u)" = 0 ]; then
+            warn "anyone who finds this server's address can ask it for $DOMAIN directly" "let only Cloudflare in: sudo tools/cloudflare.sh firewall on"
+        fi
+        cf=/etc/gitreflector/cloudflare-ips.txt
+        if [ -f "$cf" ] && [ "$(age_of "$cf")" -gt $((14 * 86400)) ]; then
+            warn "Cloudflare's address list was last checked $(ago "$(age_of "$cf")") ago" "sudo tools/cloudflare.sh refresh (gitreflector-cloudflare.timer does it daily once the firewall is on)"
+        fi
+    else
+        info "not behind Cloudflare (BEHIND_CLOUDFLARE=0)"
+    fi
+fi
+# systemd sandboxing: the hourly job, and fcgiwrap, which runs cgit and git-http-backend
+if [ "$in_docker" = 0 ] && have systemctl && [ -d /run/systemd/system ]; then
+    if [ "$(systemctl show -P ProtectKernelTunables gitreflector.service 2>/dev/null)" = yes ]; then
+        ok "the hourly job is sandboxed"
+    else
+        warn "the hourly job has less sandboxing than it could" "run update.sh (it adds gitreflector.service.d/sandbox.conf)"
+    fi
+    fu=$(systemctl list-units --plain --no-legend 'fcgiwrap@*.socket' 'fcgiwrap.socket' 2>/dev/null | awk '{print $1; exit}')
+    fu=${fu%.socket}
+    if [ -n "$fu" ]; then
+        if [ "$(systemctl show -P ProtectSystem "$fu.service" 2>/dev/null)" = strict ]; then
+            ok "fcgiwrap (cgit, clones) is sandboxed"
+        else
+            warn "fcgiwrap, which runs cgit and clones, has no sandbox" "sudo tools/install-security.sh in the checkout (update.sh runs it); it says why if it has to leave it out"
         fi
     fi
 fi

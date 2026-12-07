@@ -20,11 +20,13 @@
 # - answers requests for names it doesn't serve (such as the bare IP address) with
 #   nothing, and keeps that up to date with the ports nginx listens on
 #   (tools/install-default-server.sh)
+# - security headers and HSTS on every page, Cloudflare's addresses (BEHIND_CLOUDFLARE),
+#   and systemd sandboxing for the hourly job and fcgiwrap (tools/install-security.sh)
 # Backups are made first; if nginx rejects the new config, it is restored.
 set -euo pipefail
 cd "$(dirname "$0")/.."   # repo root
 [ "$(id -u)" -eq 0 ] || { echo "run as root"; exit 1; }
-for f in systemd/gitreflector-update.service bin/gitreflector-tree bin/gitreflector-github nginx/tree.inc nginx/download.inc tools/nginx-well-known.py tools/install-default-server.sh archive/index.html web/index.html tools/render-homepage.sh; do
+for f in systemd/gitreflector-update.service tools/install-security.sh nginx/security.inc bin/gitreflector-tree bin/gitreflector-github nginx/tree.inc nginx/download.inc tools/nginx-well-known.py tools/install-default-server.sh archive/index.html web/index.html tools/render-homepage.sh; do
     [ -f "$f" ] || { echo "ERROR: $f missing (run from the repo)"; exit 1; }
 done
 CONFIG=/etc/gitreflector/config.env
@@ -74,6 +76,10 @@ if ! grep -q 'REPO_SOURCES' "$CONFIG"; then
     # Commented out, as in the repo's config.env: nothing changes until it's set
     { echo; sed -n '/^# Pages or JSON files whose repos are added/,/^#AUTO_TRIM=/p' config.env; } >> "$CONFIG"
     echo "    added the REPO_SOURCES and AUTO_TRIM settings (commented out: repos from a tracker, and trimming new copies)"
+fi
+if ! grep -q '^HSTS_MAX_AGE=' "$CONFIG"; then
+    { echo; sed -n '/^# With SCHEME=https: how long browsers/,/^BEHIND_CLOUDFLARE=/p' config.env; } >> "$CONFIG"
+    echo "    added HSTS_MAX_AGE=31536000 and BEHIND_CLOUDFLARE=0 (HTTPS only, for a year after a visit; and Cloudflare)"
 fi
 if ! grep -q '^#\{0,1\}DONATIONS=' "$CONFIG"; then
     # Empty and off, as in the repo's config.env: the homepage stays as it was until they're set
@@ -129,6 +135,8 @@ if command -v selinuxenabled >/dev/null && selinuxenabled; then
 fi
 
 echo "==> nginx"
+# The include files the new tree view config refers to come first
+tools/install-security.sh --files
 TREE_INC=/etc/nginx/gitreflector-tree.inc
 [ -f "$TREE_INC" ] && cp -p "$TREE_INC" "$TREE_INC.bak-$stamp"
 sed -e "s|@TREE_ROOT@|$TREE_ROOT|g" -e "s|@ARCHIVE_ROOT@|$ARCHIVE_ROOT|g" nginx/tree.inc > "$TREE_INC"
@@ -316,6 +324,9 @@ for need in "$TREE_ROOT" "$ARCHIVE_ROOT"; do
     fi
 done
 systemctl daemon-reload
+
+# Headers on every page, HSTS, Cloudflare's addresses, and systemd sandboxing
+tools/install-security.sh || echo "!!  some hardening steps failed (above); the site still works"
 
 if [ "${REFRESH:-0}" = 1 ]; then
     # update.sh --refresh: everything shown is made again, now

@@ -10,6 +10,7 @@
 #   - the cgit program and its CSS, git-http-backend, and fcgiwrap's socket and user
 #   - where nginx reads sites from: sites-enabled/ (Debian, Ubuntu) or conf.d/
 #   - SELinux labels when SELinux is on, and the firewall (firewalld or ufw) when one runs
+#   - security headers, HSTS and systemd sandboxing (tools/install-security.sh)
 #   - transmission's service, user and settings file, when seeding
 # GITREFLECTOR_SKIP_PACKAGES=1 skips installing packages, for a system where you put
 # them there yourself (the check after it still runs).
@@ -175,6 +176,8 @@ fi
 subst cgit/cgitrc > /etc/cgitrc
 subst nginx/tree.inc > /etc/nginx/gitreflector-tree.inc
 install -m 644 nginx/download.inc /etc/nginx/gitreflector-download.inc
+# Headers and HSTS that every server block includes (gitreflector-security.inc)
+tools/install-security.sh --files
 NGINX_CONF=/etc/nginx/nginx.conf
 if [ -d /etc/nginx/sites-enabled ] && grep -Eq '^[[:space:]]*include[[:space:]]+[^;]*sites-enabled' "$NGINX_CONF"; then
     # Debian, Ubuntu: a site in sites-available/, turned on by a link in sites-enabled/
@@ -279,6 +282,10 @@ install -m 644 systemd/gitreflector.timer /etc/systemd/system/gitreflector.timer
 systemctl daemon-reload
 systemctl enable --now gitreflector.timer
 
+# Headers, Cloudflare (BEHIND_CLOUDFLARE), and systemd sandboxing for the hourly job and
+# for fcgiwrap (taken out again if cgit stops answering with it)
+tools/install-security.sh || echo "!!  some hardening steps failed (above); the site still works"
+
 echo "==> Smoke test"
 code=$(curl -s -o /dev/null -w '%{http_code}' -H "Host: $DOMAIN" http://127.0.0.1/ || true)
 if [ "$code" = 200 ]; then
@@ -303,8 +310,10 @@ Done. Next steps:
   2. First run (big repos take a while):  systemctl start --no-block gitreflector.service; journalctl -fu gitreflector
      Follow it with:                      journalctl -fu gitreflector
      Check the install any time with:     gitreflector-doctor
-  3. TLS:  $(pkg_hint certbot) && certbot --nginx -d $DOMAIN
-        then: sudo tools/install-default-server.sh   (so port 443 also ignores unknown names)$extra
+  3. TLS:  $(pkg_hint certbot) && certbot --nginx --redirect -d $DOMAIN
+        then: sudo tools/install-default-server.sh   (so port 443 also ignores unknown names)
+     Behind Cloudflare instead: sudo tools/cloudflare.sh firewall on
+        (only Cloudflare reaches ports 80 and 443, and nginx sees visitors' own addresses)$extra
 
   Browse:   $SCHEME://$DOMAIN/
   Clone:    git clone $SCHEME://$DOMAIN/git/<owner>/<repo>.git

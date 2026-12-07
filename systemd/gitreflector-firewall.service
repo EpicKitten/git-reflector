@@ -1,0 +1,16 @@
+[Unit]
+Description=git-reflector: only Cloudflare may reach the web ports (tools/cloudflare.sh)
+Documentation=file://@CHECKOUT@/README.md
+# After the system's own firewall, which may clear every rule when it starts
+After=nftables.service firewalld.service ufw.service
+Before=nginx.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# Only ports 80 and 443 are touched: SSH and everything else stay as they were
+ExecStart=@NFT@ -f /etc/gitreflector/firewall.nft
+ExecStop=@NFT@ delete table inet gitreflector
+
+[Install]
+WantedBy=multi-user.target

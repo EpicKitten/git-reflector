@@ -41,10 +41,12 @@ RUN set -eux; \
     install -m 755 docker/systemctl /usr/local/bin/systemctl; \
     install -m 644 docker/nginx.conf /etc/nginx/nginx.conf; \
     install -m 644 nginx/download.inc /etc/nginx/gitreflector-download.inc; \
+    install -m 644 nginx/security.inc /etc/nginx/gitreflector-security.inc; \
     # Files filled in from config.env at every start live in /run/gitreflector (tmpfs);
     # these links keep them where the scripts and the doctor look for them.
     ln -sf /run/gitreflector/cgitrc /etc/cgitrc; \
     ln -sf /run/gitreflector/nginx/gitreflector-tree.inc /etc/nginx/gitreflector-tree.inc; \
+    ln -sf /run/gitreflector/nginx/gitreflector-hsts.inc /etc/nginx/gitreflector-hsts.inc; \
     ln -sf /run/gitreflector/nginx/site.conf /etc/nginx/sites-available/gitreflector; \
     ln -sf /etc/nginx/sites-available/gitreflector /etc/nginx/sites-enabled/gitreflector; \
     # nginx opens its built-in log path before it reads the config

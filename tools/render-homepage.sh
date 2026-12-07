@@ -76,6 +76,29 @@ if [ "${DONATIONS:-0}" = 1 ]; then
 fi
 custom+=(-e "s|<!-- @DONATE@ -->|$(sedrep "$donate")|")
 
+# A Content-Security-Policy for the page, in a <meta> tag after its charset: only its own
+# inline script and style may run (by their SHA-256, worked out from the finished page),
+# it may fetch only from this site, and nothing else loads. The page stays one file, and
+# a copy kept elsewhere (archive.org) keeps the same rules.
+csp() {
+    python3 -I - "$1" <<'PY'
+import base64, hashlib, re, sys
+p = sys.argv[1]
+with open(p, encoding="utf-8", newline="") as f:
+    page = f.read()
+def hashes(tag):
+    return " ".join("'sha256-%s'" % base64.b64encode(hashlib.sha256(m.encode("utf-8")).digest()).decode()
+                    for m in re.findall(r"<%s>(.*?)</%s>" % (tag, tag), page, re.S))
+policy = ("default-src 'none'; script-src %s; style-src %s; connect-src 'self'; img-src 'self' data:; "
+          "base-uri 'none'; form-action 'none'" % (hashes("script") or "'none'", hashes("style") or "'none'"))
+meta = '<meta http-equiv="Content-Security-Policy" content="%s">' % policy
+if 'http-equiv="Content-Security-Policy"' not in page:
+    page = page.replace('<meta charset="utf-8">', '<meta charset="utf-8">\n' + meta, 1)
+with open(p, "w", encoding="utf-8", newline="\n") as f:
+    f.write(page)
+PY
+}
+
 links=""   # several domains: a link to each, for the list at the top of the page
 render() {   # render <template> <domain> <out>
     local tmp; tmp="$(dirname "$3")/.$(basename "$3").tmp"
@@ -83,6 +106,7 @@ render() {   # render <template> <domain> <out>
     [[ "$2" =~ ^[A-Za-z0-9.-]+$ ]] || { echo "ERROR: not a domain name: $2"; exit 1; }
     sed "${custom[@]}" -e "s|@SITES@|$links|" -e "s|@DOMAIN@|$2|g" -e "s|@SCHEME@|$scheme|g" \
         -e "s|<a href=\"$scheme://$2/\">|<a href=\"$scheme://$2/\" aria-current=\"page\">|" "$1" > "$tmp"
+    csp "$tmp"
     chmod 644 "$tmp"
     mv "$tmp" "$3"
 }
