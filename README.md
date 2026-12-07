@@ -55,6 +55,7 @@ web/index.html         homepage for a single site
 web/index-multi.html   homepage for several domains (links to every domain are filled in)
 tools/render-homepage.sh  writes the homepage with the site's address, title and donations in it (one per domain)
 tools/split-domains.sh homepage on <domain>, cgit on git.<domain>, for one or more domains
+onboard.sh             guided first install: asks the questions, then runs setup, certbot and the rest
 update.sh              update a running server from this checkout (no rebuild);
                        --auto: what the self-update runs before every sync
 canary-statement.txt   the warrant canary's wording, signed by tools/sign-canary.sh
@@ -82,6 +83,12 @@ nano repos.txt     # your upstream URLs
 sudo ./setup-fedora.sh        # or: sudo ./setup-debian.sh
 sudo systemctl start --no-block gitreflector.service; journalctl -fu gitreflector
 ```
+
+Or let `sudo ./onboard.sh` walk you through it: it asks for the domain, title and main
+settings, writes them into `config.env`, runs the right setup script, adds the repos
+you give it and a GitHub token, gets a Let's Encrypt certificate with certbot if you
+want one, makes nginx ignore requests for other names, runs the doctor and starts the
+first sync.
 
 It runs on Debian 12+, Ubuntu 22.04+, Fedora 38+, and RHEL, Alma, Rocky or CentOS Stream
 9+ (with EPEL). Setup checks that first and stops, before installing anything, on an
