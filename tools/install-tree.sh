@@ -9,6 +9,8 @@
 # - lists every repo on one cgit page (unless max-repo-count was set by hand)
 # - installs gitreflector-update.service, which updates from this checkout's
 #   repository before every sync (AUTO_UPDATE)
+# - warns when the system is older than git-reflector supports (tools/check-os.sh)
+# - lists wikis in cgit again where a short-lived version hid them (ignore=1)
 # - adds the repo archive (/archive/): gitreflector-github after the sync, its page,
 #   settings and folder, and serves upstream files (releases, snapshots) as downloads only
 # - serves /.well-known/ from /srv/www/home/.well-known/ (missing files still go to
@@ -87,6 +89,15 @@ if ! command -v python3 >/dev/null; then
     echo "    installing python3"
     if command -v apt-get >/dev/null; then apt-get install -y -q python3; else dnf install -y python3; fi
 fi
+# Too old a system (or its git and Python) only gets a warning here: the server is running
+# already, and stopping the update would leave it on the old version
+for mode in "" --tools; do
+    if ! os_out=$(tools/check-os.sh $mode 2>&1); then
+        echo "!!  $(printf '%s\n' "$os_out" | sed -n 's/^ERROR: //p' | head -n 1)"
+        echo "    git-reflector may not work here; updating anyway (sudo gitreflector-doctor checks it)"
+        break
+    fi
+done
 install -m 755 bin/gitreflector-sync bin/gitreflector-github bin/gitreflector-torrent bin/gitreflector-tree bin/gitreflector-doctor bin/gitreflector-add bin/gitreflector-admin /usr/local/bin/
 install -d /usr/local/share/gitreflector/tree
 install -m 644 tree/* /usr/local/share/gitreflector/tree/
@@ -230,6 +241,15 @@ if [ -f "$CGITRC" ]; then
         sed -i 's/^root-desc=Read-only mirrors of public GitHub repositories$/root-desc=Read-only mirrors of public repositories from git hosts/' "$CGITRC"
         changed=1; echo "    subtitle: mirrors from git hosts, not GitHub only (after the next sync)"
     fi
+    # A short-lived version kept wikis out of cgit with ignore=1 in their own cgitrc
+    # (only it wrote that line there); they are listed again
+    wikis=0
+    for f in "${MIRROR_ROOT:-/srv/git/mirrors}"/*/*.wiki.git/cgitrc; do
+        [ -f "$f" ] && grep -qx 'ignore=1' "$f" || continue
+        if grep -qvx 'ignore=1' "$f"; then sed -i '/^ignore=1$/d' "$f"; else rm -f "$f"; fi
+        wikis=$((wikis + 1))
+    done
+    if [ "$wikis" -gt 0 ]; then changed=1; echo "    wikis: $wikis listed in cgit again"; fi
     count_inc="include=${TORRENT_ROOT:-/srv/www/torrents}/.cgit-count.conf"
     if ! grep -qxF "$count_inc" "$CGITRC"; then
         if grep -q '^root-desc=' "$CGITRC"; then sed -i "/^root-desc=/a $count_inc" "$CGITRC"
