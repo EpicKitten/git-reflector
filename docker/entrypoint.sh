@@ -83,7 +83,7 @@ done
     die "STATE_DIR=$STATE_DIR is not in the /var/lib/gitreflector volume"
 [[ "$REPO_LIST" == "$ETC"/* || "$REPO_LIST" == /srv/* ]] || die "REPO_LIST=$REPO_LIST is not in a volume"
 
-# --- Folders, lists and pages (as setup-debian.sh and update.sh do) -----------------
+# --- Folders, lists and pages (as setup.sh and update.sh do) ------------------------
 install -d -m 2775 "$MIRROR_ROOT" "$SNAPSHOT_ROOT" "$TORRENT_ROOT" "$STATE_DIR" "$TREE_ROOT" "$ARCHIVE_ROOT" \
     "$STATE_DIR/cgit-cache"
 # The example lists only when there is none yet: yours are never replaced
@@ -119,10 +119,13 @@ subst "$SHARE/cgit/cgitrc" | sed "s|^cache-root=.*|cache-root=$STATE_DIR/cgit-ca
 subst "$SHARE/nginx/tree.inc" |
     sed "s|include /etc/nginx/gitreflector-moved\*\.inc;|include $MOVED_DIR/gitreflector-moved*.inc;|" \
     > "$RUN/nginx/gitreflector-tree.inc"
-# Port 80 without root (Docker allows it in the container's own network); no IPv6
-# listener, which fails where the container has no IPv6; fcgiwrap's socket in /run/gitreflector
-subst "$SHARE/nginx/debian.conf" | sed -e 's|^\([[:space:]]*\)listen 80;|\1listen 80 default_server;|' \
-    -e '/listen \[::\]:80;/d' -e "s|unix:/run/fcgiwrap.socket|unix:$RUN/fcgiwrap.socket|g" \
+# The image is Debian: its paths for cgit and git-http-backend. Port 80 without root
+# (Docker allows it in the container's own network); no IPv6 listener, which fails where
+# the container has no IPv6; fcgiwrap's socket in /run/gitreflector
+subst "$SHARE/nginx/gitreflector.conf" | sed -e "s|@CGIT_CGI@|/usr/lib/cgit/cgit.cgi|g" \
+    -e "s|@CGIT_STATIC@|/usr/share/cgit|g" -e "s|@GIT_HTTP_BACKEND@|/usr/lib/git-core/git-http-backend|g" \
+    -e 's|^\([[:space:]]*\)listen 80;|\1listen 80 default_server;|' \
+    -e '/listen \[::\]:80;/d' -e "s|@FCGI_SOCKET@|$RUN/fcgiwrap.socket|g" \
     > "$RUN/nginx/site.conf"
 nginx -t -q || die "nginx does not accept the configuration (above)"
 
@@ -147,7 +150,7 @@ pids+=($!)
 rm -f "$RUN/transmission.pid"
 
 if [ "${SEED_WITH_TRANSMISSION:-0}" = 1 ]; then
-    # RPC on localhost only, without a password, as setup-debian.sh sets it up
+    # RPC on localhost only, without a password, as setup.sh sets it up
     rpc_port=${TRANSMISSION_RPC:-localhost:9091}; rpc_port=${rpc_port##*:}
     install -d -m 2775 "$STATE_DIR/transmission"
     transmission-daemon -f -g "$STATE_DIR/transmission" -T --rpc-bind-address 127.0.0.1 \

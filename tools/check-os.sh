@@ -5,8 +5,9 @@
 #   tools/check-os.sh          before installing: the distribution and its release
 #   tools/check-os.sh --tools  after installing: the git and Python that are there
 #
-# Needed: Debian 12+, Ubuntu 22.04+, Fedora 38+, or RHEL/Alma/Rocky/CentOS Stream 9+;
-# Python 3.9+ (the scripts use its features) and git 2.32+ (the sync's repacking).
+# Needed: Debian 12+, Ubuntu 22.04+, Fedora 38+, RHEL/Alma/Rocky/CentOS Stream 9+,
+# openSUSE Leap 16+ or Tumbleweed, or Arch (rolling, so any); Python 3.9+ (the scripts
+# use its features) and git 2.32+ (the sync's repacking).
 # Another distribution only gets a warning: the check after installing still runs.
 # GITREFLECTOR_SKIP_OS_CHECK=1 skips both, for a system you know has what is needed.
 set -euo pipefail
@@ -46,9 +47,14 @@ case "$id" in
     ubuntu) need=22.04 ;;
     fedora) need=38 ;;
     rhel|almalinux|rocky|centos|ol) need=9 ;;
+    opensuse-leap|sles) need=16 ;;
+    # Rolling releases: whatever is installed is current
+    arch|opensuse-tumbleweed|opensuse-slowroll) exit 0 ;;
     *)
-        echo "warning: $name isn't one of the systems git-reflector is tested on (Debian, Ubuntu,"
-        echo "         Fedora, RHEL and its rebuilds); carrying on, and checking git and Python after"
+        # A derivative (Mint, Pop!_OS, Manjaro, ...) names its base in ID_LIKE
+        echo "warning: $name isn't one of the systems git-reflector is made for (Debian, Ubuntu,"
+        echo "         Fedora, RHEL and its rebuilds, openSUSE, Arch)${ID_LIKE:+; it is like: $ID_LIKE}."
+        echo "         Carrying on, and checking git and Python after installing packages."
         exit 0 ;;
 esac
 at_least "$ver" "$need" ||

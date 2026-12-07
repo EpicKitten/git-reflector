@@ -16,7 +16,10 @@ one hourly systemd oneshot (`gitreflector.service`) that runs, in order:
 - `web/`: the homepage. `tree/`: tree view, timeline and contributors pages.
   `archive/`: the repo archive page. All plain HTML, CSS and JavaScript, no frameworks.
 - `nginx/`, `cgit/`, `systemd/`: config templates the installers fill in.
-- `setup-debian.sh`, `setup-fedora.sh`: fresh installs. `update.sh`: updates a running
+- `setup.sh`: fresh installs on any Linux system (`setup-debian.sh` and
+  `setup-fedora.sh` are kept as wrappers that run it). What differs between systems
+  (packages, paths, SELinux, firewall) is detected there, and package names live in
+  `tools/distro.sh`. `update.sh`: updates a running
   server. `tools/install-tree.sh`: brings an older install up to date (config, nginx,
   folders). `tools/`: one-off helpers.
 
@@ -49,7 +52,8 @@ operator already has.
   `tree/` or `archive/`. A file added under `tree/` also goes in `ASSETS` or `PAGES`
   in `bin/gitreflector-tree`, so it is installed and its version hash changes.
 - **No new dependencies.** Bash, coreutils, git, curl and Python's standard library
-  are what's there. Both Debian/Ubuntu and Fedora/RHEL must keep working.
+  are what's there. Debian/Ubuntu and Fedora/RHEL must keep working, and nothing new may assume one
+  package manager or path: detect it in `setup.sh` or `tools/distro.sh`.
 - **Mirrors are never deleted or rewritten.** Work that upstream rewrites or deletes is
   kept (`refs/archive/`, `refs/forks/`), and repos that disappear are frozen, not
   removed. Don't add pruning. The exceptions are run by an operator, by hand:
@@ -76,7 +80,7 @@ operator already has.
 There is no test suite. Before committing:
 
 ```sh
-for f in bin/gitreflector-sync bin/gitreflector-torrent bin/gitreflector-doctor update.sh setup-*.sh tools/*.sh; do bash -n "$f"; done
+for f in bin/gitreflector-sync bin/gitreflector-torrent bin/gitreflector-doctor update.sh setup*.sh onboard.sh tools/*.sh; do bash -n "$f"; done
 python3 -B -m py_compile bin/gitreflector-tree bin/gitreflector-github bin/gitreflector-add bin/gitreflector-admin tools/nginx-well-known.py
 node --check tree/*.js archive/archive.js
 ```

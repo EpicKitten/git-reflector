@@ -892,7 +892,7 @@ def cmd_config(cfg, args):
     if key in AT_SETUP and not force:
         die(f"{key} is also written into nginx, cgit and the service at setup, so changing it here alone "
             "would leave them out of step. Change it in your checkout's config.env and run setup again "
-            "(sudo ./setup-debian.sh or ./setup-fedora.sh). Add --force to change only config.env.")
+            "(sudo ./setup.sh). Add --force to change only config.env.")
 
     if new is None:   # back to the default: comment it out
         if not s or not s["on"]:
