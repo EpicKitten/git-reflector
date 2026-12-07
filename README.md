@@ -916,17 +916,31 @@ hint under each warning or problem; `-q` shows only those. It only reads, never 
 anything, and exits 1 when something is wrong (so it can run from a monitoring job).
 It looks at:
 
-- **Settings:** `config.env`, `DOMAIN`, the repo list
-- **Programs:** git (2.32+), curl, python3, nginx, mktorrent, cgit and git-reflector's own commands
+- **Settings:** `config.env`, `DOMAIN`, the repo list, settings newer than your
+  `config.env` (at their defaults), and whether the homepage shows `SITE_TITLE`,
+  `SITE_SUBTITLE` and the donation addresses as `config.env` has them
+- **Programs:** git (2.32+), Python (3.9+), the OS release (as `tools/check-os.sh`), curl,
+  nginx, mktorrent, cgit, git-reflector's own commands and the templates
+  `gitreflector-admin config` uses
 - **User and folders:** the `gitreflector` user can write every folder, and mirrors and
   snapshots share a filesystem
 - **Disk:** free space against `DISK_ALERT_PERCENT`, `MIN_FREE_PERCENT` and
-  `MIN_FREE_MB`, half-built or set-aside repos, stray copies such as `mirrors.partial`
-- **Service:** the timer is on, how the last run and the last self-update went, a run
-  stuck for hours, error lines in the last day's log
-- **Last sync:** how long ago it finished and how many repos failed, the tree view and
-  the latest torrent
+  `MIN_FREE_MB`, half-built or set-aside repos, stray copies such as `mirrors.partial`,
+  copies `trim` retired to `.attic/` (folder sizes give up after 30 seconds)
+- **Service:** the unit has every step `update.sh` adds (`REPO_SOURCES`, the repo
+  archive, the tree view, `AUTO_TRIM`, the self-update), the timer is on, how the last
+  run and the last self-update went, a run stuck for hours, error lines in the last day's log
+- **Last sync:** how long ago it finished and how many repos failed, the homepage's sync
+  panel (`status.json`), the tree view and the latest torrent
+- **Lists:** `gitreflector-admin check` (bad lines, repos listed twice, blocked repos
+  still fetched, `categories.txt` mistakes), redirects for retired repos, mirrors not yet
+  grouped by category in cgit, wikis still hidden from cgit, the site banner
 - **Repo archive:** the GitHub token
 - **Web:** nginx is running and its config is valid, cgit reads the mirrors, the main
-  pages answer (asked of this machine, so DNS doesn't matter), the TLS certificate's expiry
+  pages answer, `/archive/` and the canary among them (asked of this machine, so DNS
+  doesn't matter; port 80 in the Docker image), the TLS certificate's expiry, and that a
+  request for an unknown name or the bare IP address gets no answer and no certificate
+  naming the site (the catch-all from `tools/install-default-server.sh`)
+- **Warrant canary:** signed, due within a week or overdue, its key beside it, copies
+  left in its old place
 - **SELinux** (Fedora, RHEL): today's denials for nginx, cgit and git
