@@ -521,6 +521,8 @@ SETTING = re.compile(r"(#?)([A-Z][A-Z0-9_]*)=(.*)")
 # would leave those pointing at the old value
 AT_SETUP = {"DOMAIN", "SCHEME", "MIRROR_ROOT", "SNAPSHOT_ROOT", "TORRENT_ROOT", "TREE_ROOT", "ARCHIVE_ROOT",
             "STATE_DIR", "REPO_LIST", "SEED_WITH_TRANSMISSION"}
+# Written into the homepage when it is made: changing one puts a new page up
+HOMEPAGE = {"SITE_TITLE", "SITE_SUBTITLE", "DONATIONS"}
 ON = {"1", "on", "yes", "true", "enable", "enabled"}
 OFF = {"0", "off", "no", "false", "disable", "disabled"}
 DOCKER_TAIL = "# Docker: settings given to the container"
@@ -672,7 +674,7 @@ def cmd_config(cfg, args):
             at = next((i for i, l in enumerate(lines) if l.startswith(DOCKER_TAIL)), len(lines))
             block = ([""] if at and lines[at - 1].strip() else []) + ((k or {}).get("help") or []) + [line]
             lines[at:at] = block + ([""] if at < len(lines) else [])
-        said = f"{key}={new}" + (f" (was {current})" if s and s["on"] else "")
+        said = f"{key}={new}" + (f" (was {current})" if s and s["on"] and current else "")
 
     tmp = path.with_name(".config.env.tmp")
     tmp.write_text("\n".join(lines) + "\n", "utf-8", newline="\n")
@@ -691,7 +693,24 @@ def cmd_config(cfg, args):
     print(said)
     if new is not None and now != new:
         print(f"note: the scripts still see {now!r}: a later line in {path}, or the container's environment, sets it")
+    if key in HOMEPAGE or key.startswith("DONATE_"):
+        return homepage_again()
     print("It takes effect at the next hourly run.")
+    return 0
+
+
+def homepage_again():
+    """The homepage's settings are written into the page: put a new one up now."""
+    for p in (os.environ.get("GITREFLECTOR_RENDER_HOMEPAGE"), "/usr/local/share/gitreflector/tools/render-homepage.sh",
+              "/opt/gitreflector/tools/render-homepage.sh"):
+        if p and Path(p).is_file():
+            r = subprocess.run([shutil.which("bash") or "bash", p, "again"], capture_output=True, text=True)
+            if r.returncode == 0:
+                print("The homepage is updated.")
+                return 0
+            print((r.stdout + r.stderr).strip())
+            die("could not write the homepage; the setting is saved, and the next update (sudo ./update.sh) writes it")
+    print("The homepage shows it after the next update (sudo ./update.sh from your checkout).")
     return 0
 
 # --- trim: one mirror for repos that are copies of each other ----------------------

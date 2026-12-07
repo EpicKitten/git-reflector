@@ -8,9 +8,12 @@ cd "$(dirname "$0")"
 # shellcheck source=config.env
 . ./config.env
 
+# A release too old for git-reflector stops here, before anything is installed
+tools/check-os.sh
 echo "==> Installing packages"
 apt-get update -q
-apt-get install -y -q --no-install-recommends git nginx fcgiwrap cgit mktorrent ca-certificates python3
+apt-get install -y -q --no-install-recommends git nginx fcgiwrap cgit mktorrent ca-certificates curl python3
+tools/check-os.sh --tools
 if [ "$SEED_WITH_TRANSMISSION" = 1 ]; then
     apt-get install -y -q --no-install-recommends transmission-daemon transmission-cli
 fi
@@ -34,6 +37,10 @@ install -d /usr/local/share/gitreflector/tree
 install -m 644 tree/* /usr/local/share/gitreflector/tree/
 # The repository's settings, with their comments: gitreflector-admin config reads them
 install -m 644 config.env /usr/local/share/gitreflector/config.env
+# The homepage and its renderer, for gitreflector-admin config to put a new page up
+install -d /usr/local/share/gitreflector/tools /usr/local/share/gitreflector/web
+install -m 755 tools/render-homepage.sh /usr/local/share/gitreflector/tools/
+install -m 644 web/index.html web/index-multi.html /usr/local/share/gitreflector/web/
 for f in categories.txt milestones.txt news.txt; do [ -e "/etc/gitreflector/$f" ] || install -m 644 "$f" /etc/gitreflector/; done
 # Until the first build finishes, every page shows "being built" instead of a 403/404
 for d in "" graph timeline contributors; do
@@ -93,6 +100,14 @@ sed "s|@CHECKOUT@|$(pwd)|g" systemd/gitreflector-update.service > /etc/systemd/s
 install -m 644 systemd/gitreflector.timer /etc/systemd/system/gitreflector.timer
 systemctl daemon-reload
 systemctl enable --now gitreflector.timer
+
+echo "==> Smoke test"
+code=$(curl -s -o /dev/null -w '%{http_code}' -H "Host: $DOMAIN" http://127.0.0.1/ || true)
+if [ "$code" = 200 ]; then
+    echo "    the homepage responded 200 OK"
+else
+    echo "    WARN: the homepage returned HTTP $code. Check: journalctl -u nginx; tail /var/log/nginx/error.log"
+fi
 
 cat <<EOF
 
