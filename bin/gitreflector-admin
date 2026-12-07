@@ -11,6 +11,10 @@
   sudo gitreflector-admin categories auto [--apply | --pick]
                                                         categories for repos in none: from their
                                                         forks and copies, or their name
+  sudo gitreflector-admin categories import FILE [-n] [--no-regroup]
+                                                        replace categories.txt with FILE (- for
+                                                        stdin): checks it, keeps the old one as a
+                                                        .bak, and regroups cgit at once
   sudo gitreflector-admin move KEY owner/repo ...       put repos in category KEY
   sudo gitreflector-admin unsorted                      repos that no category lists
   sudo gitreflector-admin check [--online]              problems in repos.txt and categories.txt;
@@ -44,7 +48,8 @@
   sudo gitreflector-admin config KEY --default          comment it out: the scripts' default
 
 Categories show in the tree view and cgit after the next hourly build (or run
-sudo -u gitreflector gitreflector-tree). The banner shows at once, on the homepage, the
+sudo -u gitreflector gitreflector-tree). categories import regroups cgit straight away;
+the tree view still follows at the next build. The banner shows at once, on the homepage, the
 tree view, timeline, contributors and archive.
 
 trim keeps every commit: each retired copy's branches and tags are fetched into the kept
@@ -220,9 +225,11 @@ def covers(rule, url):
 class Categories:
     """categories.txt, kept line by line so comments and blank lines survive edits."""
 
-    def __init__(self, path):
+    def __init__(self, path, text=None):
         self.path = path
-        self.lines = path.read_text("utf-8").splitlines() if path.is_file() else []
+        if text is None:
+            text = path.read_text("utf-8") if path.is_file() else ""
+        self.lines = text.splitlines()
 
     def sections(self):
         """[(line index, key, label, icon)] in file order."""
@@ -314,6 +321,8 @@ def cmd_categories(cfg, args):
         return 0
     if args and args[0] == "auto":
         return categories_auto(cfg, cats, args[1:])
+    if args and args[0] == "import":
+        return categories_import(cfg, cats, args[1:])
     if args and args[0] in ("up", "down", "top", "bottom"):
         if len(args) not in (2, 3) or (len(args) == 3 and (args[0] in ("top", "bottom") or not args[2].isdigit())):
             die(f"usage: gitreflector-admin categories {args[0]} KEY" + (" [N]" if args[0] in ("up", "down") else ""), 2)
@@ -335,7 +344,7 @@ def cmd_categories(cfg, args):
         print(f"moved [{key}] to place {place + 1} of {len(keys)}. The tree view and cgit show it after the next hourly build.\n")
     if args:
         die("usage: gitreflector-admin categories [add KEY \"Label\" [ICON] | up KEY [N] | down KEY [N] | top KEY | bottom KEY"
-            " | auto [--apply | --pick]]", 2)
+            " | auto [--apply | --pick] | import FILE [-n] [--no-regroup]]", 2)
     if not cats.lines:
         print(f"no categories yet ({cfg['categories']}). Make one with: sudo gitreflector-admin categories add KEY \"Label\"")
     members, seen = cats.members(), set()
@@ -431,6 +440,134 @@ def categories_auto(cfg, cats, args):
         cats.lines[at:at] = [r]
     cats.save()
     print(f"\n{plural(len(chosen), 'repo', 'repos')} written into categories.txt. The tree view and cgit show it after the next hourly build.")
+    return 0
+
+
+def categories_import(cfg, old, args):
+    """Replaces categories.txt with another file, after checking it: lines that would be
+    ignored, keys used twice or no category at all stop it. Repo addresses are turned into
+    owner/repo. The old file is kept next to it, and cgit is regrouped at once."""
+    dry, regroup = "-n" in args, "--no-regroup" not in args
+    rest = [a for a in args if a not in ("-n", "--no-regroup")]
+    if len(rest) != 1 or (rest[0].startswith("-") and rest[0] != "-"):
+        die("usage: gitreflector-admin categories import FILE [-n] [--no-regroup]   (FILE - reads stdin)", 2)
+    src, dest = rest[0], cfg["categories"]
+    if src == "-":
+        raw = sys.stdin.buffer.read()
+    else:
+        f = Path(src)
+        if not f.is_file():
+            die(f"no file {src}")
+        if dest.exists() and f.resolve() == dest.resolve():
+            die(f"{src} is the categories.txt in use; give another file")
+        raw = f.read_bytes()
+    try:
+        text = raw.decode("utf-8-sig")   # a BOM from a Windows editor is dropped
+    except UnicodeDecodeError as e:
+        die(f"{src}: not UTF-8 text (byte {e.start}); save it as UTF-8 and try again")
+    new = Categories(dest, text.replace("\r\n", "\n").replace("\r", "\n"))
+
+    problems, notes, key = [], [], None
+    for i, line in enumerate(new.lines):
+        body, _, comment = line.partition("#")
+        t = body.strip()
+        if t and not SECTION.fullmatch(t) and not REPO.fullmatch(t) and URL.fullmatch(t) and owner_repo(t):
+            r = owner_repo(t)
+            new.lines[i] = r + (f"  #{comment}" if comment else "")
+            notes.append(f"line {i + 1}: {t} is written as {r}")
+            t = r
+        if not t:
+            continue
+        m = SECTION.fullmatch(t)
+        if m:
+            key = m[1]
+        elif not REPO.fullmatch(t):
+            hint = " (a label is up to 40 characters, an icon up to 8)" if t.startswith("[") else ""
+            problems.append(f"line {i + 1}: {t!r} is neither a [key] Label line nor owner/repo{hint}")
+        elif key is None:
+            problems.append(f"line {i + 1}: {t} comes before the first [key] Label line, so it is in no category")
+    heads = new.sections()
+    keys = [k for _, k, *_ in heads]
+    if not heads:
+        problems.append("it has no [key] Label line, so it would put every repo under Other")
+    for k in sorted({k for k in keys if keys.count(k) > 1}):
+        problems.append(f"[{k}] is there {keys.count(k)} times; only the first would count")
+    in_list = {r.lower() for _, _, r, active in read_repos(cfg["repos"]) if active and r}
+    first, missing = {}, []
+    for k, rs in new.members().items():
+        for i, r in rs:
+            if r.lower() in first:
+                notes.append(f"line {i + 1}: {r} is also in [{first[r.lower()]}], which wins")
+            else:
+                first[r.lower()] = k
+                if in_list and r.lower() not in in_list:
+                    missing.append(r)
+    if missing:
+        notes.append(f"{plural(len(missing), 'repo is', 'repos are')} not in {cfg['repos'].name} (kept, in case you add them): "
+                     + ", ".join(missing[:5]) + (" ..." if len(missing) > 5 else ""))
+    for p in problems:
+        print(f"PROBLEM  {p}")
+    for p in notes:
+        print(f"note     {p}")
+    if problems:
+        die(f"\n{src}: {plural(len(problems), 'problem', 'problems')}; nothing changed. Fix them and import it again.")
+
+    # What changes, against the file in use
+    def place(cats):
+        out = {}
+        for k, rs in cats.members().items():
+            for _, r in rs:
+                out.setdefault(r.lower(), (r, k))
+        return out
+    was, now = place(old), place(new)
+    was_heads = {k: (lab, icon) for _, k, lab, icon in old.sections()}
+    added = [k for k in dict.fromkeys(keys) if k not in was_heads]
+    dropped = [k for k in was_heads if k not in keys]
+    relabelled = [k for _, k, lab, icon in heads if k in was_heads and was_heads[k] != (lab, icon)]
+    order = [k for k in dict.fromkeys(keys) if k in was_heads] != [k for k in was_heads if k in keys]
+    moved = [(now[r][0], was[r][1], now[r][1]) for r in now if r in was and was[r][1] != now[r][1]]
+    sorted_in = [now[r][0] for r in now if r not in was]
+    left = [was[r][0] for r in was if r not in now]
+    print(f"{src}: {plural(len(dict.fromkeys(keys)), 'category', 'categories')}, {plural(len(now), 'repo', 'repos')} sorted.")
+    for what, items in (("new categories", [f"[{k}]" for k in added]), ("categories dropped", [f"[{k}]" for k in dropped]),
+                        ("labels or icons changed", [f"[{k}]" for k in relabelled]),
+                        ("repos moved", [f"{r} [{a}] -> [{b}]" for r, a, b in moved]),
+                        ("repos put in a category", sorted_in),
+                        ("repos no longer in any category (they go under Other)", left)):
+        if items:
+            print(f"  {len(items)} {what}: " + ", ".join(items[:8]) + (" ..." if len(items) > 8 else ""))
+    if order:
+        print("  the categories are in a new order")
+    if old.lines == new.lines:
+        print("It is the same as the categories.txt in use; nothing to do.")
+        return 0
+    if dry:
+        print(f"\n-n: nothing written. Run it again without -n to replace {dest}.")
+        return 0
+
+    if dest.is_file():
+        bak = dest.with_name(f"{dest.name}.{time.strftime('%Y%m%d-%H%M%S')}.bak")
+        shutil.copy2(dest, bak)
+        new.save()   # into the same file: its owner and mode stay
+    else:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        new.save()
+        os.chmod(dest, 0o644)
+        bak = None
+    print(f"\nWrote {dest}" + (f" (the old one is {bak.name})." if bak else "."))
+    if not regroup:
+        print("The tree view and cgit show it after the next hourly build.")
+        return 0
+    tree = shutil.which("gitreflector-tree") or "/usr/local/bin/gitreflector-tree"
+    if not cfg["mirrors"].is_dir() or not Path(tree).is_file():
+        print("No mirrors or no gitreflector-tree here: the next hourly build groups them.")
+        return 0
+    r = subprocess.run([*as_owner(cfg["mirrors"]), tree, "--sections"])
+    if r.returncode:
+        print("cgit could not be regrouped now; the next hourly build does it.", file=sys.stderr)
+        return 1
+    empty_cgit_cache(cfg)
+    print("cgit is regrouped. The tree view shows the new categories after the next hourly build.")
     return 0
 
 
@@ -1420,6 +1557,15 @@ def remove_repos(cfg, repos, holders, stamp):
     if moved and not write_redirects(cfg):
         failed += 1
     # What is shown: cgit's cached pages now, the tree view at its next build
+    empty_cgit_cache(cfg)
+    tree = cfg["state"] / "tree"
+    if tree.is_dir():
+        (tree / "force").touch()
+    return failed
+
+
+def empty_cgit_cache(cfg):
+    """Empties cgit's page cache (cache-root in /etc/cgitrc), so its pages show a change now."""
     if cfg["cgitrc"].is_file():
         cache = next((l.split("=", 1)[1].strip() for l in reversed(cfg["cgitrc"].read_text("utf-8", "replace").splitlines())
                       if l.startswith("cache-root=")), "")
@@ -1428,10 +1574,6 @@ def remove_repos(cfg, repos, holders, stamp):
             for root, _, files in os.walk(cache):
                 for f in files:
                     Path(root, f).unlink(missing_ok=True)
-    tree = cfg["state"] / "tree"
-    if tree.is_dir():
-        (tree / "force").touch()
-    return failed
 
 
 def cmd_block(cfg, args):

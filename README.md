@@ -765,6 +765,8 @@ sudo gitreflector-admin categories down tools             # ... or 1 place down
 sudo gitreflector-admin categories top tools              # ... or to the top (or bottom)
 sudo gitreflector-admin categories auto                  # a category for each repo in none, and why
 sudo gitreflector-admin categories auto --apply          # ... write them into categories.txt (or --pick)
+sudo gitreflector-admin categories import -n ~/categories.txt   # what a new categories.txt would change
+sudo gitreflector-admin categories import ~/categories.txt      # ... put it in place (- reads stdin)
 sudo gitreflector-admin move tools owner/repo owner/other   # put repos in a category
 sudo gitreflector-admin unsorted                         # repos in no category (they show under Other)
 sudo gitreflector-admin check                            # problems in the lists
@@ -794,6 +796,15 @@ sudo gitreflector-admin config AUTO_TRIM on              # change a setting (see
   a word (`xcl-layer` for `[xcl]`). Name matches are only suggested, never placed on
   their own, and a name that fits two categories isn't suggested. `--apply` writes them
   all in; `--pick` asks for each (y, n, or another category's key).
+- **Import:** `categories import FILE` replaces `categories.txt` with a file you wrote
+  elsewhere. It checks the file first and changes nothing if a line would be ignored, a
+  repo comes before the first category, a key is used twice or there is no category at all.
+  Repo addresses are written as `owner/repo`, and Windows line endings and a BOM are
+  dropped. It shows what changes (categories added, dropped or relabelled, repos moved),
+  keeps the old file as `categories.txt.<date>.bak`, then regroups cgit at once
+  (`gitreflector-tree --sections`) and empties its page cache. The tree view follows at the
+  next hourly build. `-n` only shows what would change; `--no-regroup` leaves cgit to that
+  build too.
 - **Check** finds what would make the sync or the build go wrong: addresses it can't
   read, a repo listed twice or from two hosts (they would share one mirror folder),
   category lines it ignores, repos in two categories, and repos in a category but not in
