@@ -2,7 +2,7 @@
 # Move git-reflector, every mirror and all its data, to a new computer.
 #
 # First, on the NEW computer: copy this server's /etc/gitreflector/config.env into a
-# checkout of git-reflector and run setup there (setup-debian.sh or setup-fedora.sh),
+# checkout of git-reflector and run setup there (sudo ./setup.sh),
 # then turn its timer off so nothing runs before the data is in:
 #     sudo systemctl disable --now gitreflector.timer
 #

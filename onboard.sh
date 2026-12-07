@@ -5,7 +5,7 @@
 #  1. checks the system (tools/check-os.sh)
 #  2. asks for the domain, the site's title and the main settings, and writes them
 #     into this checkout's config.env
-#  3. runs setup-debian.sh or setup-fedora.sh, whichever fits this system
+#  3. runs setup.sh, which installs what this system needs
 #  4. adds the repos you give it (gitreflector-add) and an optional GitHub token
 #  5. TLS: a Let's Encrypt certificate with certbot, or leaves it to you
 #  6. makes nginx ignore requests for other names and the bare IP address
@@ -17,8 +17,8 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 [ "$(id -u)" -eq 0 ] || { echo "run as root:  sudo ./onboard.sh"; exit 1; }
-[ -r /dev/tty ] || { echo "ERROR: onboard.sh asks questions; run it in a terminal (or use setup-*.sh)"; exit 1; }
-for f in config.env setup-debian.sh setup-fedora.sh tools/check-os.sh tools/install-default-server.sh bin/gitreflector-add; do
+[ -r /dev/tty ] || { echo "ERROR: onboard.sh asks questions; run it in a terminal (or use setup.sh)"; exit 1; }
+for f in config.env setup.sh tools/distro.sh tools/check-os.sh tools/install-default-server.sh bin/gitreflector-add; do
     [ -f "$f" ] || { echo "ERROR: $f missing (run from the repo)"; exit 1; }
 done
 
@@ -62,14 +62,18 @@ echo "git-reflector: guided install"
 echo
 echo "==> Checking this system"
 tools/check-os.sh
-# shellcheck source=/dev/null
-. /etc/os-release
-case " ${ID:-} ${ID_LIKE:-} " in
-    *" debian "*|*" ubuntu "*) setup=./setup-debian.sh ;;
-    *" fedora "*|*" rhel "*|*" centos "*) setup=./setup-fedora.sh ;;
-    *) echo "ERROR: no installer for ${PRETTY_NAME:-this system}; git-reflector needs Debian, Ubuntu, Fedora or RHEL"; exit 1 ;;
-esac
-echo "    ${PRETTY_NAME:-$ID}: using $setup"
+# shellcheck source=tools/distro.sh
+. tools/distro.sh
+name=$( . /etc/os-release 2>/dev/null; echo "${PRETTY_NAME:-this system}")
+if [ -z "$PKG" ] && [ "${GITREFLECTOR_SKIP_PACKAGES:-0}" != 1 ]; then
+    echo "ERROR: no package manager setup knows on $name (apt, dnf, yum, pacman, zypper)."
+    echo "       Install git, nginx, fcgiwrap, cgit, mktorrent, python3 and curl yourself, then"
+    echo "       run again with GITREFLECTOR_SKIP_PACKAGES=1."
+    exit 1
+fi
+command -v systemctl >/dev/null || { echo "ERROR: git-reflector needs systemd (no systemctl here). Docker: see README."; exit 1; }
+setup=./setup.sh
+echo "    $name: packages from ${PKG:-(installed by hand)}"
 
 if [ -f /etc/gitreflector/config.env ]; then
     echo
@@ -152,8 +156,7 @@ if [ "$TLS" = y ]; then
     echo
     echo "==> TLS certificate (certbot)"
     if ! command -v certbot >/dev/null; then
-        if [ "$setup" = ./setup-debian.sh ]; then apt-get install -y -q certbot python3-certbot-nginx
-        else dnf install -y certbot python3-certbot-nginx; fi
+        pkg_install certbot || true
     fi
     if certbot --nginx -d "$DOMAIN"; then
         echo "    $SCHEME://$DOMAIN/ now has a certificate (certbot renews it on its own)"

@@ -46,7 +46,7 @@ printf '%sgit-reflector doctor%s  %s\n' "$B" "$N" "$(date -u '+%Y-%m-%d %H:%M UT
 # --- Settings -------------------------------------------------------------------
 head_ "Settings"
 if [ ! -r "$CONFIG" ]; then
-    bad "$CONFIG is missing or unreadable" "run setup-debian.sh or setup-fedora.sh, or set GITREFLECTOR_CONFIG"
+    bad "$CONFIG is missing or unreadable" "run setup.sh, or set GITREFLECTOR_CONFIG"
     printf '\n%s%d problem(s)%s: nothing else can be checked without the settings\n' "$R" "$problems" "$N"
     exit 1
 fi
@@ -113,7 +113,7 @@ fi
 # --- Programs -------------------------------------------------------------------
 head_ "Programs"
 for p in git curl python3 nginx mktorrent; do
-    if have "$p"; then ok "$p"; else bad "$p is not installed" "install it with your package manager (apt or dnf)"; fi
+    if have "$p"; then ok "$p"; else bad "$p is not installed" "install it with your package manager (apt, dnf, pacman or zypper)"; fi
 done
 if have git; then
     gv=$(git --version | awk '{print $3}')
@@ -131,15 +131,16 @@ if [ "$in_docker" = 0 ] && [ -r /etc/os-release ]; then
     os_id=$( . /etc/os-release; echo "${ID:-}") os_ver=$( . /etc/os-release; echo "${VERSION_ID:-0}")
     os_name=$( . /etc/os-release; echo "${PRETTY_NAME:-$os_id $os_ver}")
     case "$os_id" in
-        debian) need=12 ;; ubuntu) need=22.04 ;; fedora) need=38 ;; rhel|almalinux|rocky|centos|ol) need=9 ;; *) need="" ;;
+        debian) need=12 ;; ubuntu) need=22.04 ;; fedora) need=38 ;; rhel|almalinux|rocky|centos|ol) need=9 ;;
+        opensuse-leap|sles) need=16 ;; arch|opensuse-tumbleweed|opensuse-slowroll) need=0 ;; *) need="" ;;
     esac
-    if [ -z "$need" ]; then info "$os_name (not one git-reflector is tested on: Debian, Ubuntu, Fedora, RHEL and its rebuilds)"
+    if [ -z "$need" ]; then info "$os_name (not one git-reflector is made for: Debian, Ubuntu, Fedora, RHEL and its rebuilds, openSUSE, Arch)"
     elif printf '%s\n%s\n' "$need" "$os_ver" | sort -V -C; then info "$os_name"
     else warn "$os_name is older than git-reflector supports ($os_id $need or newer); it may get no security updates" \
               "upgrade to a current release"; fi
 fi
 cgit_bin=""
-for c in /usr/lib/cgit/cgit.cgi /usr/libexec/cgit/cgit.cgi /var/www/cgi-bin/cgit /usr/share/webapps/cgit/cgit; do [ -x "$c" ] && cgit_bin=$c && break; done
+for c in /usr/lib/cgit/cgit.cgi /usr/libexec/cgit/cgit.cgi /var/www/cgi-bin/cgit /srv/www/cgi-bin/cgit/cgit.cgi /usr/share/webapps/cgit/cgit.cgi /usr/share/webapps/cgit/cgit; do [ -x "$c" ] && cgit_bin=$c && break; done
 if [ -n "$cgit_bin" ]; then ok "cgit ($cgit_bin)"; else warn "cgit not found in the usual places" "install cgit"; fi
 missing=0
 for b in gitreflector-sync gitreflector-github gitreflector-tree gitreflector-torrent gitreflector-add gitreflector-admin gitreflector-doctor; do

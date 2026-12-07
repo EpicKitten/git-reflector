@@ -27,8 +27,9 @@ the short form `gitreflector` (`gitreflector-sync`, `gitreflector.service`,
 ## Layout
 
 ```
-setup-debian.sh        installer for Debian 12+ / Ubuntu 22.04+
-setup-fedora.sh        installer for Fedora (also RHEL/Alma/Rocky 9+ with EPEL)
+setup.sh               installer for Linux: Debian, Ubuntu, Fedora, RHEL and its rebuilds,
+                       openSUSE, Arch (finds the package manager and paths itself)
+setup-debian.sh, setup-fedora.sh  the old installer names; both run setup.sh
 config.env             settings, installed to /etc/gitreflector/config.env (and, as the list of
                        settings for gitreflector-admin config, to /usr/local/share/gitreflector/)
 repos.txt              example repo list, installed to /etc/gitreflector/repos.txt
@@ -47,7 +48,7 @@ news.txt               example tree view news, installed to /etc/gitreflector/
                        (/etc/gitreflector/blocklist.txt, repos never to mirror, is made by
                        gitreflector-admin block; there is no example of it here)
 systemd/               gitreflector.service + .timer, gitreflector-update.service (templates)
-nginx/                 single-site configs (debian.conf, fedora.conf), the shared
+nginx/                 the single-site config (gitreflector.conf), the shared
                        include used by the multi-domain setup (gitreflector-common.inc)
                        and the tree view's locations (tree.inc)
 cgit/                  cgitrc template and the header bar snippet
@@ -68,7 +69,8 @@ tools/install-default-server.sh  makes nginx ignore requests for names it doesn'
 tools/import-mirrors.sh   import bare mirrors made elsewhere into the mirror tree
 tools/move-server.sh   move the install, with every mirror, to a new computer
 tools/check-os.sh      setup: stops early on a release too old for git-reflector
-tools/selinux-fix.sh   Fedora: show (and optionally allow) SELinux denials
+tools/distro.sh        package manager helpers for setup and the tools (apt, dnf, pacman, zypper)
+tools/selinux-fix.sh   SELinux systems (Fedora, RHEL): show (and optionally allow) SELinux denials
 docker/                the Docker image (Dockerfile), its start script (entrypoint.sh),
                        hourly run (gitreflector-run), systemctl stand-in, nginx.conf,
                        health check and an example docker-compose.yml
@@ -80,20 +82,32 @@ docker/                the Docker image (Dockerfile), its start script (entrypoi
 ```sh
 nano config.env    # set DOMAIN at minimum
 nano repos.txt     # your upstream URLs
-sudo ./setup-fedora.sh        # or: sudo ./setup-debian.sh
+sudo ./setup.sh
 sudo systemctl start --no-block gitreflector.service; journalctl -fu gitreflector
 ```
 
 Or let `sudo ./onboard.sh` walk you through it: it asks for the domain, title and main
-settings, writes them into `config.env`, runs the right setup script, adds the repos
+settings, writes them into `config.env`, runs setup, adds the repos
 you give it and a GitHub token, gets a Let's Encrypt certificate with certbot if you
 want one, makes nginx ignore requests for other names, runs the doctor and starts the
 first sync.
 
+`setup.sh` is the one installer for every Linux system. It installs the packages with
+the system's own package manager (apt, dnf or yum, pacman, zypper), finds where they put
+cgit, its CSS, git-http-backend and fcgiwrap's socket, writes the nginx site where that
+system's nginx reads sites from (`sites-enabled/` on Debian and Ubuntu, `conf.d/`
+elsewhere), labels the folders for SELinux when it is on, and opens ports 80 and 443 in
+firewalld or ufw when one is running. The old names, `setup-debian.sh` and
+`setup-fedora.sh`, still work: they run `setup.sh`.
+
 It runs on Debian 12+, Ubuntu 22.04+, Fedora 38+, and RHEL, Alma, Rocky or CentOS Stream
-9+ (with EPEL). Setup checks that first and stops, before installing anything, on an
-older release: those lack packages it needs (fcgiwrap, cgit) or have a git or Python
-too old for it (it needs git 2.32+ and Python 3.9+).
+9+ (with EPEL), and is made to work on openSUSE (Leap 16+, Tumbleweed) and Arch as well.
+It needs systemd. Setup checks the release first and stops, before installing anything,
+on an older one: those lack packages it needs (fcgiwrap, cgit) or have a git or Python
+too old for it (it needs git 2.32+ and Python 3.9+). Another distribution gets a warning
+and setup carries on; if it has none of those package managers, install git, nginx,
+fcgiwrap, cgit, mktorrent, Python 3 and curl yourself and run
+`sudo GITREFLECTOR_SKIP_PACKAGES=1 ./setup.sh`.
 
 Run the scripts from the repo folder. The repo list on the server is
 `/etc/gitreflector/repos.txt`; re-running setup never overwrites it.
@@ -222,7 +236,7 @@ on the new computer either. The old server keeps serving the site until DNS move
    run setup with it (setup installs the checkout's copy), and turn its timer off:
 
    ```sh
-   sudo ./setup-debian.sh        # or setup-fedora.sh
+   sudo ./setup.sh
    sudo systemctl disable --now gitreflector.timer
    ```
 
@@ -236,7 +250,7 @@ on the new computer either. The old server keeps serving the site until DNS move
    ```
 
 3. **New computer:** `finish` installs the checkout's scripts and pages over the copied
-   ones, labels the files for SELinux on Fedora, writes the redirects for retired
+   ones, labels the files for SELinux where it is on, writes the redirects for retired
    copies, adds the latest snapshot to transmission (`SEED_WITH_TRANSMISSION=1`),
    turns the hourly runs on, starts one and runs the doctor:
 

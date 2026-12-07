@@ -87,7 +87,9 @@ echo "==> Scripts and pages"
 # The tree view builder is Python 3 (standard library only)
 if ! command -v python3 >/dev/null; then
     echo "    installing python3"
-    if command -v apt-get >/dev/null; then apt-get install -y -q python3; else dnf install -y python3; fi
+    # shellcheck source=tools/distro.sh
+    . tools/distro.sh
+    pkg_install python3
 fi
 # Too old a system (or its git and Python) only gets a warning here: the server is running
 # already, and stopping the update would leave it on the old version
