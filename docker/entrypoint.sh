@@ -95,6 +95,9 @@ done
 # Lets cgit and git-http-backend read the repos whoever owns them (copied-in mirrors)
 printf '[safe]\n\tdirectory = *\n' > "$ETC/www-gitconfig"
 install -m 664 "$SHARE/archive/index.html" "$SHARE/archive/archive.js" "$ARCHIVE_ROOT/"
+# The stats page; gitreflector-stats writes its data.json next to it
+install -d -m 2775 "$TREE_ROOT/stats"
+install -m 664 "$SHARE/stats/index.html" "$SHARE/stats/stats.js" "$SHARE/stats/stats.css" "$TREE_ROOT/stats/"
 for d in "" graph timeline contributors; do
     [ -e "$TREE_ROOT/$d/index.html" ] && continue
     install -d -m 2775 "$TREE_ROOT/$d"

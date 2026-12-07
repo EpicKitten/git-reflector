@@ -1,5 +1,5 @@
 [Unit]
-Description=Sync Git mirrors, save GitHub releases and issues, build the tree view and publish snapshot torrent
+Description=Sync Git mirrors, save GitHub releases and issues, build the tree view and stats, and publish snapshot torrent
 Wants=network-online.target gitreflector-update.service
 After=network-online.target gitreflector-update.service
 
@@ -25,6 +25,8 @@ ExecStart=-/usr/local/bin/gitreflector-tree
 # AUTO_TRIM=1: retire new repos that turned out to be copies of ones already here. As
 # root ("+"), like the step before the sync: it edits repos.txt and reloads nginx.
 ExecStart=+-/usr/local/bin/gitreflector-admin trim --auto
+# The stats page's data (/stats/), from what the steps above left
+ExecStart=-/usr/local/bin/gitreflector-stats
 ExecStart=/usr/local/bin/gitreflector-torrent
 
 NoNewPrivileges=yes

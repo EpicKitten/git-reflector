@@ -1,5 +1,5 @@
 # /etc/nginx/gitreflector-tree.inc
-# The tree view (/tree/), built hourly by gitreflector-tree, the repo archive
+# The tree view (/tree/), built hourly by gitreflector-tree, the stats page (/stats/), the repo archive
 # (/archive/, saved by gitreflector-github), /.well-known/ and the warrant canary in it.
 # Included in each gitreflector server block, next to the /torrents/ location.
 
@@ -37,6 +37,23 @@ location ^~ /contributors/ {
     alias @TREE_ROOT@/contributors/;
     index index.html;
     charset utf-8;
+    add_header Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" always;
+    add_header X-Content-Type-Options nosniff always;
+    include /etc/nginx/gitreflector-hsts.inc;
+    add_header Referrer-Policy no-referrer always;
+}
+# Stats page: its page and the data.json gitreflector-stats writes after each sync.
+# Never cached for long, so a new sync's numbers and an updated page show at once.
+location = /stats { return 301 /stats/; }
+location ^~ /stats/ {
+    alias @TREE_ROOT@/stats/;
+    index index.html;
+    charset utf-8;
+    types { text/html html; application/javascript js; text/css css; application/json json; }
+    default_type application/octet-stream;
+    gzip on;
+    gzip_types application/json application/javascript text/css;
+    add_header Cache-Control "no-cache" always;
     add_header Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" always;
     add_header X-Content-Type-Options nosniff always;
     include /etc/nginx/gitreflector-hsts.inc;

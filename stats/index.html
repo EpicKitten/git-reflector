@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Stats</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="stats.css">
+</head>
+<body>
+<header>
+  <h1>Stats</h1>
+  <a class="btn primary" href="/"><span class="emo" aria-hidden="true">🏠</span> Home</a>
+  <a class="btn" href="/repos/" id="cgit-link"><span class="emo" aria-hidden="true">📂</span> Repositories</a>
+  <span class="muted" id="updated"></span>
+</header>
+<main>
+  <p class="note busy" id="loading">Loading…</p>
+  <p class="note" id="none" hidden>No stats yet: they are made after each hourly sync, so they appear after the next one.</p>
+
+  <div id="page" hidden>
+    <!-- The big numbers -->
+    <div class="tiles" id="tiles"></div>
+
+    <!-- The newest commit on any branch of any mirror -->
+    <section class="card latest" id="latest" hidden>
+      <h2>Latest commit</h2>
+      <p class="subject" id="latest-subject"></p>
+      <p class="facts" id="latest-facts"></p>
+    </section>
+
+    <div class="grid">
+      <section class="card"><h2>Last sync</h2><dl class="kv" id="sync"></dl></section>
+      <section class="card"><h2>Activity</h2><dl class="kv" id="activity"></dl></section>
+      <section class="card"><h2>Recently added</h2><p class="hint">Backed up for the first time, or listed again.</p><ol class="list" id="added"></ol></section>
+      <section class="card"><h2>Recently removed</h2><p class="hint">Taken off the list of repos to mirror. Their last backup stays here unless it was folded into another copy.</p><ol class="list" id="removed"></ol></section>
+      <section class="card"><h2>Newest commits</h2><p class="hint">The repos with the most recent commits.</p><ol class="list" id="recent"></ol></section>
+      <section class="card"><h2>Busiest this week</h2><p class="hint">New commits backed up in the last 7 days.</p><ol class="list" id="busiest"></ol></section>
+      <section class="card"><h2>Largest</h2><ol class="list" id="largest"></ol></section>
+      <section class="card"><h2>Lost upstream</h2><p class="hint">Deleted, made private or taken down on their git host, newest first.</p><ol class="list" id="lost"></ol></section>
+      <section class="card"><h2>Git hosts</h2><p class="hint">Where the listed repos come from.</p><ul class="bars" id="hosts"></ul></section>
+    </div>
+  </div>
+
+  <div class="page-end">
+    <!-- One setting for the whole site, shared with the homepage and the other pages -->
+    <div class="timepick" id="timepick" role="group" aria-label="Show times in" hidden>
+      Times in
+      <button type="button" data-time="utc" aria-pressed="true">UTC</button>
+      <button type="button" data-time="local" aria-pressed="false">Local time</button>
+    </div>
+  </div>
+</main>
+<noscript>This page needs JavaScript. The numbers behind it are in <a href="data.json">data.json</a>.</noscript>
+<script src="stats.js"></script>
+</body>
+</html>

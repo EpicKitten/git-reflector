@@ -32,7 +32,7 @@ RUN set -eux; \
     find . -name __pycache__ -prune -exec rm -rf {} +; \
     chmod -R a+rX,go-w .; \
     install -m 755 bin/gitreflector-sync bin/gitreflector-github bin/gitreflector-torrent \
-        bin/gitreflector-tree bin/gitreflector-doctor bin/gitreflector-add bin/gitreflector-admin /usr/local/bin/; \
+        bin/gitreflector-tree bin/gitreflector-stats bin/gitreflector-doctor bin/gitreflector-add bin/gitreflector-admin /usr/local/bin/; \
     install -d /usr/local/share/gitreflector/tree /usr/local/lib/gitreflector; \
     install -m 644 tree/* /usr/local/share/gitreflector/tree/; \
     install -m 755 docker/entrypoint.sh /usr/local/lib/gitreflector/entrypoint; \

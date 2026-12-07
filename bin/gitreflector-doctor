@@ -239,6 +239,7 @@ elif have systemctl; then
         grep -q 'gitreflector-add --sources' "$unit" || lacks="$lacks, REPO_SOURCES (gitreflector-add --sources)"
         grep -q 'gitreflector-github' "$unit" || lacks="$lacks, the repo archive (gitreflector-github)"
         grep -q 'gitreflector-tree' "$unit" || lacks="$lacks, the tree view (gitreflector-tree)"
+        grep -q 'gitreflector-stats' "$unit" || lacks="$lacks, the stats page (gitreflector-stats)"
         grep -q 'gitreflector-admin trim --auto' "$unit" || lacks="$lacks, AUTO_TRIM (gitreflector-admin trim --auto)"
         grep -q 'gitreflector-update.service' "$unit" || lacks="$lacks, the self-update before each run"
         for need in "$TREE_ROOT" "$ARCHIVE_ROOT"; do
@@ -459,6 +460,31 @@ else
     info "each run may take up to ${GITHUB_MAX_MINUTES:-30} minutes; releases over ${RELEASE_MAX_MB:-2048} MB are listed, not saved"
 fi
 
+# --- Stats page -----------------------------------------------------------------
+head_ "Stats page"
+STATS_DIR="$TREE_ROOT/stats"
+if [ ! -f "$STATS_DIR/index.html" ] || [ ! -f "$STATS_DIR/stats.js" ] || [ ! -f "$STATS_DIR/stats.css" ]; then
+    bad "the stats page is not installed in $STATS_DIR, so /stats/ is empty" \
+        "$([ "$in_docker" = 1 ] && echo "restart the container" || echo "run update.sh")"
+elif [ ! -x /usr/local/bin/gitreflector-stats ]; then
+    bad "gitreflector-stats is not installed, so the stats page gets no data" "run update.sh"
+elif [ ! -f "$STATS_DIR/data.json" ]; then
+    warn "no stats yet: the page says so until the next hourly run makes them" \
+         "or make them now: sudo -u $USER_ /usr/local/bin/gitreflector-stats"
+else
+    sa=$(age_of "$STATS_DIR/data.json")
+    if [ "$sa" -gt 10800 ]; then
+        warn "the stats are $(ago "$sa") old: they are made after every hourly sync" \
+             "journalctl -u gitreflector | grep 'stats:' shows why; sudo -u $USER_ /usr/local/bin/gitreflector-stats makes them now"
+    else
+        ok "stats made $(ago "$sa") ago ($STATS_DIR/data.json)"
+    fi
+    as_user test -w "$STATS_DIR" || bad "$USER_ cannot write $STATS_DIR, so the stats stop updating" "chown $USER_:$USER_ $STATS_DIR"
+fi
+if [ -r /etc/nginx/gitreflector-tree.inc ] && ! grep -q 'location \^~ /stats/' /etc/nginx/gitreflector-tree.inc; then
+    warn "nginx doesn't serve /stats/ yet" "run update.sh"
+fi
+
 # --- Web ------------------------------------------------------------------------
 head_ "Web"
 if have nginx; then
@@ -493,7 +519,7 @@ if have curl && have nginx && [ -n "${DOMAIN:-}" ]; then
     port=443 web=${SCHEME:-https}
     # The container serves plain HTTP on port 80; TLS, if any, is a proxy in front of it
     [ "$web" = http ] || [ "$in_docker" = 1 ] && port=80 web=http
-    paths="/ /repos/ /torrents/stats.json /tree/ /archive/"
+    paths="/ /repos/ /torrents/stats.json /tree/ /stats/ /archive/"
     [ -f "$HOME_ROOT/.well-known/canary.txt" ] && paths="$paths /.well-known/canary.txt"
     for path in $paths; do
         code=$(curl -sk -o /dev/null -w '%{http_code}' --max-time 15 --resolve "$DOMAIN:$port:127.0.0.1" "$web://$DOMAIN$path" 2>/dev/null)

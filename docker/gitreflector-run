@@ -41,4 +41,5 @@ esac
 /usr/local/bin/gitreflector-github || log "gitreflector-github failed (going on)"
 /usr/local/bin/gitreflector-tree || log "gitreflector-tree failed (going on)"
 /usr/local/bin/gitreflector-admin trim --auto || log "gitreflector-admin trim --auto failed (going on)"
+/usr/local/bin/gitreflector-stats || log "gitreflector-stats failed (going on)"
 exec /usr/local/bin/gitreflector-torrent

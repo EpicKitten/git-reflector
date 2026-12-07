@@ -11,6 +11,8 @@
 #   repository before every sync (AUTO_UPDATE)
 # - warns when the system is older than git-reflector supports (tools/check-os.sh)
 # - lists wikis in cgit again where a short-lived version hid them (ignore=1)
+# - adds the stats page (/stats/): its page in TREE_ROOT/stats/, its nginx location and
+#   gitreflector-stats in the hourly run, after the tree build
 # - adds the repo archive (/archive/): gitreflector-github after the sync, its page,
 #   settings and folder, and serves upstream files (releases, snapshots) as downloads only
 # - serves /.well-known/ from /srv/www/home/.well-known/ (missing files still go to
@@ -26,7 +28,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."   # repo root
 [ "$(id -u)" -eq 0 ] || { echo "run as root"; exit 1; }
-for f in systemd/gitreflector-update.service tools/install-security.sh nginx/security.inc bin/gitreflector-tree bin/gitreflector-github nginx/tree.inc nginx/download.inc tools/nginx-well-known.py tools/install-default-server.sh archive/index.html web/index.html tools/render-homepage.sh; do
+for f in systemd/gitreflector-update.service tools/install-security.sh nginx/security.inc bin/gitreflector-tree bin/gitreflector-github nginx/tree.inc nginx/download.inc tools/nginx-well-known.py tools/install-default-server.sh archive/index.html stats/index.html stats/stats.js stats/stats.css bin/gitreflector-stats web/index.html tools/render-homepage.sh; do
     [ -f "$f" ] || { echo "ERROR: $f missing (run from the repo)"; exit 1; }
 done
 CONFIG=/etc/gitreflector/config.env
@@ -106,7 +108,7 @@ for mode in "" --tools; do
         break
     fi
 done
-install -m 755 bin/gitreflector-sync bin/gitreflector-github bin/gitreflector-torrent bin/gitreflector-tree bin/gitreflector-doctor bin/gitreflector-add bin/gitreflector-admin /usr/local/bin/
+install -m 755 bin/gitreflector-sync bin/gitreflector-github bin/gitreflector-torrent bin/gitreflector-tree bin/gitreflector-stats bin/gitreflector-doctor bin/gitreflector-add bin/gitreflector-admin /usr/local/bin/
 install -d /usr/local/share/gitreflector/tree
 install -m 644 tree/* /usr/local/share/gitreflector/tree/
 # The repository's settings, with their comments: gitreflector-admin config reads them
@@ -118,6 +120,9 @@ install -m 644 web/index.html web/index-multi.html /usr/local/share/gitreflector
 for f in categories.txt milestones.txt news.txt; do [ -e "/etc/gitreflector/$f" ] || install -m 644 "$f" /etc/gitreflector/; done
 install -d -o gitreflector -g gitreflector -m 2775 "$TREE_ROOT" "$ARCHIVE_ROOT"
 install -m 644 archive/index.html archive/archive.js "$ARCHIVE_ROOT/"
+# The stats page; gitreflector-stats writes its data.json next to it after each sync
+install -d -o gitreflector -g gitreflector -m 2775 "$TREE_ROOT/stats"
+install -m 644 stats/index.html stats/stats.js stats/stats.css "$TREE_ROOT/stats/"
 # Until the first build finishes, every page shows "being built" instead of a 403/404
 for d in "" graph timeline contributors; do
     [ -e "$TREE_ROOT/$d/index.html" ] && continue
@@ -312,6 +317,15 @@ if ! grep -q 'gitreflector-admin trim --auto' "$UNIT"; then
         echo "    Auto-trim (AUTO_TRIM) runs after the tree build"
     else
         echo "!!  could not add the AUTO_TRIM step to $UNIT (no ExecStart=-/usr/local/bin/gitreflector-tree line)"
+    fi
+fi
+if ! grep -q 'gitreflector-stats' "$UNIT"; then
+    # Just before the torrent, the last step, so it sees what the steps before it left
+    sed -i 's|^ExecStart=\(-\{0,1\}\)/usr/local/bin/gitreflector-torrent$|ExecStart=-/usr/local/bin/gitreflector-stats\n&|' "$UNIT"
+    if grep -q 'gitreflector-stats' "$UNIT"; then
+        echo "    Stats page (/stats/) made after each sync"
+    else
+        echo "!!  could not add the stats step to $UNIT (no ExecStart=/usr/local/bin/gitreflector-torrent line)"
     fi
 fi
 # The service may only write where ReadWritePaths says; add each folder unless it's inside one
