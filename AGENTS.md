@@ -33,9 +33,11 @@ a per-repo lock (`$STATE_DIR/locks/<owner>@<repo>.lock`, flock) around fetching 
 Servers with `AUTO_UPDATE=1` pull `main` and run `update.sh --auto` before every
 hourly sync. A push to `main` is a release: don't push anything that is half done or
 breaks a running server. Every change has to work on an existing install, not just a
-fresh one. If it needs new config, folders or nginx changes, add them to `update.sh`
-or `tools/install-tree.sh` so they are applied in place, and don't overwrite what the
-operator already has.
+fresh one. A new setting only needs to go in `config.env`: every update adds settings an
+install's config.env lacks, with their comment and default (`gitreflector-admin config
+--fill`, run by `tools/install-tree.sh`), and never changes a value already there. If it
+needs new folders or nginx changes, add them to `update.sh` or `tools/install-tree.sh` so
+they are applied in place, and don't overwrite what the operator already has.
 
 ## Rules
 

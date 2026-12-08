@@ -335,10 +335,14 @@ gitreflector-admin config AUTO_TRIM              # what it does, and its value
 sudo gitreflector-admin config AUTO_TRIM on      # on, off or toggle
 sudo gitreflector-admin config KEEP_SNAPSHOTS 3  # any other value
 sudo gitreflector-admin config AUTO_TRIM --default   # back to the default
+sudo gitreflector-admin config --fill            # add every setting config.env lacks
 ```
 
 `config` catches typos and adds settings an older `config.env` lacks, with their
-comment. Changes apply at the next hourly run, with these exceptions:
+comment. Every update (by hand or `AUTO_UPDATE`) runs `config --fill`, which adds each
+setting new since your `config.env` was written, with its comment and default, and logs
+which it added. It never changes a value that is already there, even an empty or
+commented-out one, and leaves `DOMAIN` and `SCHEME` to setup. Changes apply at the next hourly run, with these exceptions:
 
 - `SITE_TITLE`, `SITE_SUBTITLE`, `DONATIONS` and `DONATE_*`: `config` puts a new homepage
   up at once. After a hand edit, run

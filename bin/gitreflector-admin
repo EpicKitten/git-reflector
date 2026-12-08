@@ -63,6 +63,8 @@
   sudo gitreflector-admin config KEY on|off|toggle      turn a setting on or off (1 or 0)
   sudo gitreflector-admin config KEY VALUE              set a setting
   sudo gitreflector-admin config KEY --default          comment it out: the scripts' default
+  sudo gitreflector-admin config --fill                 add every setting config.env lacks, at its
+                                                        default (update.sh does this for you)
   sudo gitreflector-admin log                           one log of everything git-reflector runs:
                                                         the self-update, sync, trim, publish
                                                         (archive, tree, stats, torrent), firewall
@@ -120,7 +122,8 @@ task runs waits for it. Follow every job with: sudo gitreflector-admin log
 
 config only knows the settings in the repository's config.env (installed as
 /usr/local/share/gitreflector/config.env), so a misspelt name is caught; a setting your
-config.env lacks is added with its comment. Settings that setup also writes into nginx,
+config.env lacks is added with its comment. config --fill adds every setting it lacks at
+once, with its default; values already there are never changed. Settings that setup also writes into nginx,
 cgit and the service (DOMAIN, SCHEME, the folders, REPO_LIST, SEED_WITH_TRANSMISSION)
 are changed by running setup again, not here.
 """
@@ -1184,6 +1187,8 @@ def cmd_config(cfg, args):
     text = path.read_text("utf-8")
     lines = text.splitlines()
     have, known = settings_in(lines), example_config()
+    if args and args[0] == "--fill":
+        return config_fill(path, text, lines, have, known)
     force = "--force" in args
     args = [a for a in args if a != "--force"]
 
@@ -1266,16 +1271,7 @@ def cmd_config(cfg, args):
             lines[at:at] = block + ([""] if at < len(lines) else [])
         said = f"{key}={new}" + (f" (was {current})" if s and s["on"] and current else "")
 
-    tmp = path.with_name(".config.env.tmp")
-    tmp.write_text("\n".join(lines) + "\n", "utf-8", newline="\n")
-    st = path.stat()
-    os.chmod(tmp, st.st_mode & 0o7777)
-    if hasattr(os, "chown"):
-        try:
-            os.chown(tmp, st.st_uid, st.st_gid)
-        except PermissionError:
-            pass
-    os.replace(tmp, path)
+    write_config(path, lines)
     now = effective(path, key)
     if now is None:   # bash can't read it any more: put it back
         path.write_text(text, "utf-8", newline="\n")
@@ -1290,6 +1286,60 @@ def cmd_config(cfg, args):
         print("git-reflector checkout (the next update runs it too).")
         return 0
     print("It takes effect at the next hourly run.")
+    return 0
+
+
+def write_config(path, lines):
+    """Replace config.env with lines, keeping its owner and mode, in one step."""
+    tmp = path.with_name(".config.env.tmp")
+    tmp.write_text("\n".join(lines) + "\n", "utf-8", newline="\n")
+    st = path.stat()
+    os.chmod(tmp, st.st_mode & 0o7777)
+    if hasattr(os, "chown"):
+        try:
+            os.chown(tmp, st.st_uid, st.st_gid)
+        except PermissionError:
+            pass
+    os.replace(tmp, path)
+
+
+# Never filled in: setup writes them, and the example's values (git.example.com) would be wrong
+NOT_FILLED = {"DOMAIN", "SCHEME"}
+
+
+def config_fill(path, text, lines, have, known):
+    """config --fill (update.sh runs it): add each setting of the repository's config.env
+    that this one lacks, with its comment and the example's value, so new settings show up
+    with their defaults. A setting already there, set, empty or commented out, is left as it
+    is; settings commented out in the example are added commented out."""
+    if not known:
+        die("no copy of the repository's config.env was found, so there is nothing to fill in from")
+    in_docker = any(l.startswith(DOCKER_TAIL) for l in lines) or Path("/usr/local/lib/gitreflector/entrypoint").exists()
+    skip = NOT_FILLED | ({"AUTO_UPDATE"} if in_docker else set())   # a new image is the container's update
+    missing = sorted((k for k in known if k not in have and k not in skip), key=lambda k: known[k]["line"])
+    if not missing:
+        print(f"every setting is in {path}")
+        return 0
+    block = ["", f"# Added {time.strftime('%Y-%m-%d', time.gmtime())} by gitreflector-admin config --fill (run by update.sh):",
+             "# settings git-reflector has gained since this file was written, at their defaults"]
+    last_help = None
+    for key in missing:
+        k = known[key]
+        if k["help"] != last_help:   # SAVE_RELEASES, SAVE_ISSUES and SAVE_FORKS share one comment
+            block += [""] + k["help"]
+            last_help = k["help"]
+        block.append(f"{'' if k['on'] else '#'}{key}={k['value']}")
+    at = next((i for i, l in enumerate(lines) if l.startswith(DOCKER_TAIL)), len(lines))
+    if at == 0 or not lines[at - 1].strip():
+        block = block[1:]
+    new = lines[:at] + block + ([""] if at < len(lines) else []) + lines[at:]
+    write_config(path, new)
+    if effective(path, "DOMAIN") is None:   # bash can't read it any more: put it back
+        path.write_text(text, "utf-8", newline="\n")
+        die(f"{path} didn't read back cleanly with the new settings; it's as it was")
+    for key in missing:
+        k = known[key]
+        print(f"added {key}={unquote(k['value'])}" if k["on"] else f"added {key} (commented out, as in the example)")
     return 0
 
 

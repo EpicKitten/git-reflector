@@ -3,7 +3,7 @@
 # setup (which would rewrite the nginx config and drop certbot's TLS lines).
 #   sudo tools/install-tree.sh
 # - installs gitreflector-tree and the updated gitreflector-sync (keeps rewritten work)
-# - adds TREE_ROOT, KEEP_REWRITTEN and TORRENT_EVERY_HOURS to config.env if missing
+# - adds every setting config.env lacks, at its default (gitreflector-admin config --fill)
 # - adds the /tree/ locations to nginx next to /torrents/, in whichever layout is used
 # - adds the tree build to gitreflector.service, and the new homepage with its button
 # - lists every repo on one cgit page (unless max-repo-count was set by hand)
@@ -43,68 +43,6 @@ stamp=$(date +%Y%m%d-%H%M%S)
 
 echo "==> Settings"
 cp -p "$CONFIG" "$CONFIG.bak-$stamp"
-if ! grep -q '^TREE_ROOT=' "$CONFIG"; then
-    printf '\n# Tree view (/tree/), rebuilt by gitreflector-tree after each sync\nTREE_ROOT=/srv/www/tree\n' >> "$CONFIG"
-    echo "    added TREE_ROOT=/srv/www/tree"
-fi
-if ! grep -q '^KEEP_REWRITTEN=' "$CONFIG"; then
-    printf '\n# 1 = keep branches upstream force-pushed over or deleted, under refs/archive/<UTC time>/\nKEEP_REWRITTEN=1\n' >> "$CONFIG"
-    echo "    added KEEP_REWRITTEN=1"
-fi
-if ! grep -q '^TORRENT_EVERY_HOURS=' "$CONFIG"; then
-    printf '
-# Hours between torrent snapshots (the sync still runs hourly), from midnight UTC
-TORRENT_EVERY_HOURS=12
-' >> "$CONFIG"
-    echo "    added TORRENT_EVERY_HOURS=12"
-fi
-if ! grep -q '^AUTO_UPDATE=' "$CONFIG"; then
-    { echo; sed -n '/^# 1 = before every sync, update gitreflector/,/^AUTO_UPDATE=/p' config.env; } >> "$CONFIG"
-    echo "    added AUTO_UPDATE=1 (git-reflector updates itself before every sync)"
-fi
-if ! grep -q '^DOCTOR_BEFORE_UPDATE=' "$CONFIG"; then
-    { echo; sed -n '/^# 1 = run gitreflector-doctor before each update/,/^DOCTOR_BEFORE_UPDATE=/p' config.env; } >> "$CONFIG"
-    echo "    added DOCTOR_BEFORE_UPDATE=1 (a health check before each update)"
-fi
-if ! grep -q '^ARCHIVE_ROOT=' "$CONFIG"; then
-    # The whole repo archive block, as it is in the repo's config.env
-    { echo; sed -n '/^# Repo archive/,/^TORRENT_ARCHIVE=/p' config.env; } >> "$CONFIG"
-    echo "    added the repo archive settings (ARCHIVE_ROOT=/srv/archive; a token goes in GITHUB_TOKEN_FILE)"
-fi
-if ! grep -q '^MIN_FREE_PERCENT=' "$CONFIG"; then
-    { echo; sed -n '/^# Free disk space to keep, as a percentage/,/^MIN_FREE_PERCENT=/p' config.env; } >> "$CONFIG"
-    echo "    added MIN_FREE_PERCENT=5 (the sync stops fetching when less than 5% of the disk is free)"
-fi
-if ! grep -q '^DISK_ALERT_PERCENT=' "$CONFIG"; then
-    { echo; sed -n '/^# Below this percentage free, the hourly sync logs a warning/,/^DISK_ALERT_PERCENT=/p' config.env; } >> "$CONFIG"
-    echo "    added DISK_ALERT_PERCENT=10 (a warning in the log when less than 10% of the disk is free)"
-fi
-if ! grep -q '^SYNC_JOBS=' "$CONFIG"; then
-    { echo; sed -n '/^# How many repos the sync fetches at once/,/^CHECK_FIRST=/p' config.env; } >> "$CONFIG"
-    echo "    added SYNC_JOBS=8 and CHECK_FIRST=1 (the sync checks 8 repos at once, and fetches only what changed)"
-fi
-if ! grep -q '^SKIP_EMPTY=' "$CONFIG"; then
-    { echo; sed -n '/^# 1 = don.t mirror a new repo that has no branches or tags/,/^SKIP_EMPTY=/p' config.env; } >> "$CONFIG"
-    echo "    added SKIP_EMPTY=1 (new repos that are empty upstream are not mirrored until something is pushed)"
-fi
-if ! grep -q 'REPO_SOURCES' "$CONFIG"; then
-    # Commented out, as in the repo's config.env: nothing changes until it's set
-    { echo; sed -n '/^# Pages or JSON files whose repos are added/,/^#AUTO_TRIM=/p' config.env; } >> "$CONFIG"
-    echo "    added the REPO_SOURCES and AUTO_TRIM settings (commented out: repos from a tracker, and trimming new copies)"
-fi
-if ! grep -q '^HSTS_MAX_AGE=' "$CONFIG"; then
-    { echo; sed -n '/^# With SCHEME=https: how long browsers/,/^BEHIND_CLOUDFLARE=/p' config.env; } >> "$CONFIG"
-    echo "    added HSTS_MAX_AGE=0 and BEHIND_CLOUDFLARE=0 (no HSTS until it is set; and Cloudflare)"
-fi
-if ! grep -q '^#\{0,1\}DONATIONS=' "$CONFIG"; then
-    # Empty and off, as in the repo's config.env: the homepage stays as it was until they're set
-    { echo; sed -n '/^# The homepage.s title and the line under it/,/^DONATE_XMR=/p' config.env; } >> "$CONFIG"
-    echo "    added SITE_TITLE, SITE_SUBTITLE, DONATIONS and DONATE_* (empty and off: the homepage's title and donations)"
-fi
-# shellcheck source=/dev/null
-. "$CONFIG"
-
-echo "==> Scripts and pages"
 # The tree view builder is Python 3 (standard library only)
 if ! command -v python3 >/dev/null; then
     echo "    installing python3"
@@ -112,6 +50,17 @@ if ! command -v python3 >/dev/null; then
     . tools/distro.sh
     pkg_install python3
 fi
+# Every setting the repository's config.env has and this one lacks (new since it was
+# written), with its comment and default value; values already there, even empty or
+# commented out, are never changed. Settings new to config.env reach every server this way.
+if ! GITREFLECTOR_CONFIG="$CONFIG" GITREFLECTOR_CONFIG_EXAMPLE="$PWD/config.env" \
+        python3 bin/gitreflector-admin config --fill 2>&1 | sed 's/^/    /'; then
+    echo "!!  could not add the new settings to $CONFIG; updating anyway (gitreflector-admin config lists them)"
+fi
+# shellcheck source=/dev/null
+. "$CONFIG"
+
+echo "==> Scripts and pages"
 # Too old a system (or its git and Python) only gets a warning here: the server is running
 # already, and stopping the update would leave it on the old version
 for mode in "" --tools; do
