@@ -114,6 +114,19 @@ def config():
             Path(c.get("STATE_DIR") or "/var/lib/gitreflector") / "trim-pending", Path(c.get("MIRROR_ROOT") or "/srv/git/mirrors"))
 
 
+def wait_for_admin():
+    """--sources runs at the start of the hourly sync. A gitreflector-admin task that moves or
+    deletes mirrors (and may rewrite repos.txt) holds STATE_DIR/locks/admin.lock while it
+    works: wait for it, as gitreflector-sync does, up to an hour."""
+    lock = config()[2].parent / "locks" / "admin.lock"
+    if not shutil.which("flock") or not lock.is_file():
+        return
+    if subprocess.run(["flock", "-s", "-n", str(lock), "true"]).returncode == 0:
+        return
+    print(f"waiting for gitreflector-admin ({lock.read_text('utf-8', 'replace')[:200].strip()}) to finish", flush=True)
+    subprocess.run(["flock", "-s", "-w", "3600", str(lock), "true"])
+
+
 def as_owner(folder):
     """The command prefix that runs git as the owner of a mirror folder (the service's user),
     so the objects it writes stay theirs. Nothing when that's already us."""
@@ -814,6 +827,7 @@ def main(argv):
                 return 0   # none set up: nothing to do, quietly (the hourly service runs this)
             sources += listed_sources
             quiet = True
+            wait_for_admin()
         elif a in ("-n", "--dry-run"):
             dry = True
         elif a == "--now":

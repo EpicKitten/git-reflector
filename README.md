@@ -519,11 +519,11 @@ sudo gitreflector-admin unsorted                          # repos in no category
 sudo gitreflector-admin check [--online]                  # problems in the lists
 sudo gitreflector-admin banner "Maintenance at 22:00 UTC" --warning --link https://example.com/status
 sudo gitreflector-admin banner --clear
-sudo gitreflector-admin trim [--apply|--pick]             # copies of other repos
+sudo gitreflector-admin trim [--apply|--pick] [--wait]    # copies of other repos
 sudo gitreflector-admin block [-c malware]                # what is blocked, when and why
 sudo gitreflector-admin block [-n] owner/repo https://host/owner -c spam -m "SEO pages"   # never mirror these
 sudo gitreflector-admin block [-n] -f ~/bad-repos.txt     # every repo in a file (- for stdin)
-sudo gitreflector-admin block --remove [-n] owner/repo    # ... and delete them from disk
+sudo gitreflector-admin block --remove [-n] [--wait] owner/repo   # ... and delete them from disk
 sudo gitreflector-admin unblock owner/repo
 sudo gitreflector-admin unpack owner/archive [--map FILE] [--apply]   # split an archive of several projects
 sudo gitreflector-admin config KEY VALUE                  # see Settings
@@ -580,7 +580,7 @@ sudo gitreflector-admin config KEY VALUE                  # see Settings
   its repo archive, branches `trim` kept of it in other mirrors (and the objects only they
   used), its `categories.txt` and `moved.txt` lines, log lines, state and cgit cache. It
   lists every folder with its size and asks you to type `yes` (`--yes` skips the
-  question, `-n` only lists), and won't run during a sync. The tree view drops it at the
+  question, `-n` only lists), and waits for a running sync (see below). The tree view drops it at the
   next build; the torrent snapshot keeps it until the next one, and torrents already
   published can't be changed.
 
@@ -596,9 +596,19 @@ sudo gitreflector-admin config KEY VALUE                  # see Settings
   `refs/imported/<archive owner>/<archive repo>/<project>/` (hidden in cgit; `git clone
   --mirror` has them). Issues and comments the repo archive lacks are added to its
   `issues.json`, never replacing what's there. Blocked addresses are skipped. Without
-  `--apply` it only shows the plan; it won't run during a sync, and it changes nothing
+  `--apply` it only shows the plan; it waits for a running sync (see below), and it changes nothing
   in the archive itself, so afterwards the archive can be blocked without losing what it
   carried. Running it again only adds what's new.
+- **Behind a running sync:** `trim --apply`/`--pick`, `block --remove` and `unpack
+  --apply` move or delete mirrors, which would break the hourly sync or the publish run
+  after it. If one is running, they say which (the self-update, the sync and how many
+  repos it has done, or the publish step: github, tree, stats or torrent) and for how
+  long, and offer to queue the task: it waits, showing that job's progress, and starts by
+  itself when it ends (Ctrl-C stops waiting and changes nothing). `--wait` queues without
+  asking, for scripts and cron; without a terminal and without `--wait` they stop instead.
+  While the task runs it holds `$STATE_DIR/locks/admin.lock`, and a sync or publish run
+  that starts meanwhile waits for it (up to an hour, then skips that hour).
+  `sudo gitreflector-admin log` follows every job as it goes.
 
 ### gitreflector-doctor
 

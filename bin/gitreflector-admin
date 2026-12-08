@@ -25,7 +25,7 @@
   sudo gitreflector-admin banner --clear                take it down
   sudo gitreflector-admin trim                          repos that are the same as, or a copy of,
                                                         another, and which copy would be kept
-  sudo gitreflector-admin trim --apply                  fold each extra copy into the kept one,
+  sudo gitreflector-admin trim --apply [--wait]         fold each extra copy into the kept one,
                                                         retire it, and redirect its addresses
   sudo gitreflector-admin trim --pick                   the same, choosing yourself which copy
                                                         to keep in each group
@@ -41,7 +41,7 @@
                                                         or https://host; ones already listed are
                                                         frozen (commented out in repos.txt). The
                                                         time is added for you
-  sudo gitreflector-admin block --remove [-n] ENTRY ... [-c CATEGORY] [-m "why"]
+  sudo gitreflector-admin block --remove [-n] [--wait] ENTRY ... [-c CATEGORY] [-m "why"]
                                                         block them, and delete them from disk for
                                                         good (asks first; --yes doesn't)
   sudo gitreflector-admin block [--remove] [-n] -f FILE [-c CATEGORY] [-m "why"]
@@ -54,7 +54,7 @@
                                                         all the fields, and publish the list
                                                         (update.sh does this for you)
   sudo gitreflector-admin unblock ENTRY ...             allow them again
-  sudo gitreflector-admin unpack OWNER/REPO [--map FILE] [--apply]
+  sudo gitreflector-admin unpack OWNER/REPO [--map FILE] [--apply] [--wait]
                                                         split a mirror that bundles several projects
                                                         (one per <project>/main branch) into the
                                                         projects' own mirrors, with their issues
@@ -111,12 +111,21 @@ git clone --mirror gets them). Issues and comments the repo archive lacks are ad
 <ARCHIVE_ROOT>/<owner>/<repo>/issues.json. Nothing is removed, from the archive or anywhere
 else, so once it's done the archive can be blocked without losing anything it carried.
 
+trim --apply/--pick, block --remove and unpack --apply move or delete mirrors, so they don't
+run beside the hourly sync or the publish run after it. If one is running, they say which
+(and which step, and for how long) and offer to queue the task: it waits, showing that
+job's progress, and starts by itself when it ends. --wait queues without asking (for
+scripts); with no terminal and no --wait they stop instead. A sync that starts while the
+task runs waits for it. Follow every job with: sudo gitreflector-admin log
+
 config only knows the settings in the repository's config.env (installed as
 /usr/local/share/gitreflector/config.env), so a misspelt name is caught; a setting your
 config.env lacks is added with its comment. Settings that setup also writes into nginx,
 cgit and the service (DOMAIN, SCHEME, the folders, REPO_LIST, SEED_WITH_TRANSMISSION)
 are changed by running setup again, not here.
 """
+import atexit
+import fcntl
 import fnmatch
 import gzip
 import hashlib
@@ -160,6 +169,8 @@ def config():
         # Its public copy, served by nginx at /blocklist.txt (gitreflector-tree.inc)
         "public_blocklist": Path(os.environ.get("GITREFLECTOR_PUBLIC_BLOCKLIST", "/srv/www/home/blocklist.txt")),
         "state": Path(c.get("STATE_DIR") or "/var/lib/gitreflector"),
+        # The sync panel's live status, which gitreflector-sync rewrites before every repo
+        "status": Path(c.get("TORRENT_ROOT") or "/srv/www/torrents") / "status.json",
         "cgitrc": Path(os.environ.get("GITREFLECTOR_CGITRC", "/etc/cgitrc")),
         "archive": Path(c.get("ARCHIVE_ROOT") or "/srv/archive"),
         "nginx": Path(os.environ.get("GITREFLECTOR_NGINX_MOVED", "/etc/nginx/gitreflector-moved.inc")),
@@ -170,14 +181,178 @@ def plural(n, one, many):
     return f"{n} {one if n == 1 else many}"
 
 
-def hourly_running():
-    """True while the hourly sync or the steps after it (gitreflector-publish.service) run: both
-    read and write the mirrors, so repos must not be moved or removed under them."""
-    for unit in ("gitreflector.service", "gitreflector-publish.service"):
-        state = subprocess.run(["systemctl", "is-active", unit], capture_output=True, text=True).stdout.strip()
-        if state in ("active", "activating", "reloading"):
-            return True
-    return False
+# The hourly units, in the order they run: the self-update, the sync (with trim --auto after
+# it), then the publish run. While any of them runs, mirrors must not be moved or removed.
+HOURLY_UNITS = ("gitreflector-update.service", "gitreflector.service", "gitreflector-publish.service")
+PUBLISH_WHAT = {"github": "saving GitHub releases, issues and repo info", "tree": "building the tree view",
+                "stats": "writing the stats page", "torrent": "publishing the snapshot torrent"}
+
+
+def ago(seconds):
+    s = max(0, int(seconds))
+    if s >= 3600:
+        return f"{s // 3600}h{s % 3600 // 60:02d}m"
+    return f"{s // 60}m{s % 60:02d}s" if s >= 60 else f"{s}s"
+
+
+def unit_running(unit):
+    """How many seconds ago unit started, while it is starting or running; else None. Read
+    from the monotonic clock, which every systemd version has (--timestamp=unix is newer)."""
+    p = subprocess.run(["systemctl", "show", unit, "-p", "ActiveState", "-p", "InactiveExitTimestampMonotonic"],
+                       capture_output=True, text=True)
+    props = dict(l.split("=", 1) for l in p.stdout.splitlines() if "=" in l)
+    if props.get("ActiveState") not in ("active", "activating", "reloading", "deactivating"):
+        return None
+    try:
+        with open("/proc/uptime") as f:
+            up = float(f.read().split()[0])
+        return max(0.0, up - int(props.get("InactiveExitTimestampMonotonic") or 0) / 1e6)
+    except (OSError, ValueError):
+        return 0.0
+
+
+def sync_detail(cfg, ran):
+    """What the running sync is doing, from the sync panel's status.json."""
+    try:
+        st = json.loads(cfg["status"].read_text("utf-8"))
+        started = time.mktime(time.strptime(st["started"], "%Y-%m-%dT%H:%M:%SZ")) - time.timezone
+    except (OSError, ValueError, KeyError, TypeError):
+        return ""
+    if started < time.time() - ran - 5:   # from the run before: this one hasn't reached the fetching yet
+        return "getting ready (new repos from REPO_SOURCES)"
+    if st.get("state") != "running":
+        return "finishing (trim --auto)"
+    now = f", now {st['current']}" if st.get("current") else ""
+    return f"{st.get('done', 0)} of {st.get('total', '?')} repos done{now}"
+
+
+def publish_detail(cfg, ran):
+    """Which step the running publish run is on, from the file gitreflector-publish keeps."""
+    path = cfg["state"] / "publish-step"
+    try:
+        i, n, step, since = path.read_text("utf-8").split()[:4]
+        if path.stat().st_mtime < time.time() - ran - 5:
+            raise ValueError("left over from an earlier run")
+        return (f"step {i} of {n}, {step} ({PUBLISH_WHAT.get(step, step)}), "
+                f"for the last {ago(time.time() - int(since))}")
+    except (OSError, ValueError):
+        return "archive, tree view, stats, torrent"
+
+
+def hourly_busy(cfg):
+    """[(name, what it is doing)] for each hourly unit running now: the self-update, the sync,
+    or the publish run after it. Each reads and writes the mirrors (or starts the sync), so
+    repos must not be moved or removed under them. [] when none runs, or without systemd."""
+    if not shutil.which("systemctl"):
+        return []
+    busy = []
+    for unit in HOURLY_UNITS:
+        ran = unit_running(unit)
+        if ran is None:
+            continue
+        if unit == "gitreflector-update.service":
+            name, what = "the self-update before the hourly sync", "update.sh --auto"
+        elif unit == "gitreflector.service":
+            name, what = "the hourly sync", sync_detail(cfg, ran)
+        else:
+            name, what = "the publish run", publish_detail(cfg, ran)
+        busy.append((name, f"{name}, running {ago(ran)}" + (f": {what}" if what else "")))
+    return busy
+
+
+def admin_lock_path(cfg):
+    return cfg["state"] / "locks" / "admin.lock"
+
+
+def admin_lock_free(cfg):
+    """False while a gitreflector-admin task holds the admin lock (see wait_for_hourly)."""
+    try:
+        fd = os.open(admin_lock_path(cfg), os.O_RDONLY)
+    except OSError:
+        return True
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        return True
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+
+
+ADMIN_LOCK = None   # held until this command exits
+WAIT = False        # --wait: queue behind a running hourly job without asking
+
+
+def wait_for_hourly(cfg, task):
+    """Called before a task that moves or deletes mirrors (trim --apply, block --remove, unpack
+    --apply). Says which hourly job is running, if one is, and queues the task behind it:
+    with --wait, or when the operator says so at the prompt, it shows that job's progress
+    until it ends, then goes on. It then holds $STATE_DIR/locks/admin.lock to the end, and
+    the hourly jobs wait for that lock before they start, so none starts under the task."""
+    global ADMIN_LOCK
+    path = admin_lock_path(cfg)
+    fd = None
+    try:
+        if not path.parent.is_dir():
+            path.parent.mkdir(parents=True)
+            st = cfg["state"].stat()
+            os.chown(path.parent, st.st_uid, st.st_gid)
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
+    except OSError:
+        pass   # not root, or no STATE_DIR: the units are still checked
+    tty = sys.stdout.isatty()
+    waiting_since, shown, last_print = None, None, 0.0
+    try:
+        while True:
+            busy = []
+            if fd is not None:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except OSError:
+                    holder = os.pread(fd, 300, 0).decode("utf-8", "replace").strip()
+                    name = f"another gitreflector-admin task ({holder})" if holder else "the hourly sync, starting"
+                    busy = [(name, name)]
+            # Checked with the lock held: a job that starts from now on waits for it
+            busy = busy or hourly_busy(cfg)
+            if not busy:
+                break
+            if fd is not None:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            line = "; ".join(w for _, w in busy)
+            if waiting_since is None:
+                print(f"{task} has to wait: {line}.", file=sys.stderr)
+                print("Moving or deleting mirrors while it runs would break that run. "
+                      "Follow it with: sudo gitreflector-admin log", file=sys.stderr)
+                if not WAIT:
+                    if not sys.stdin.isatty():
+                        die("nothing changed. Run it again with --wait to queue it: it starts by itself when that ends.")
+                    try:
+                        answer = input("Queue it, so it starts by itself as soon as that ends? [Y/n] ")
+                    except EOFError:
+                        answer = "n"
+                    if answer.strip().lower() not in ("", "y", "yes"):
+                        die("nothing changed")
+                print("Waiting (Ctrl-C stops waiting and changes nothing).", file=sys.stderr)
+                waiting_since = time.time()
+            status = f"waiting {ago(time.time() - waiting_since)}: {line}"
+            if tty:
+                cols = shutil.get_terminal_size((100, 20)).columns
+                print("\r\033[K" + status[:cols - 1], end="", flush=True)
+            elif [n for n, _ in busy] != shown or time.time() - last_print >= 300:
+                print(status, flush=True)   # a log or a pipe: when another job holds it up, or every 5 minutes
+                shown, last_print = [n for n, _ in busy], time.time()
+            time.sleep(5)
+    except KeyboardInterrupt:
+        print("", file=sys.stderr)
+        die("stopped waiting; nothing changed", 130)
+    if waiting_since is not None:
+        print(("\r\033[K" if tty else "") + f"done waiting after {ago(time.time() - waiting_since)}; "
+              f"going on with {task}" + ("\a" if tty else ""), flush=True)
+    if fd is not None:
+        os.ftruncate(fd, 0)
+        os.pwrite(fd, f"{task}, pid {os.getpid()}, since {time.strftime('%H:%M:%SZ', time.gmtime())}".encode(), 0)
+        ADMIN_LOCK = fd
+        atexit.register(os.ftruncate, fd, 0)   # empty again once done: no one holds it
 
 
 def die(msg, code=1):
@@ -1507,6 +1682,9 @@ def trim_auto(cfg):
             ["systemctl", "is-active", "--quiet", "gitreflector-publish.service"]).returncode == 0:
         print("trim --auto: the tree view and torrent are still being made; trimming next hour")
         return 0
+    if not admin_lock_free(cfg):
+        print("trim --auto: a gitreflector-admin task is running; trimming next hour")
+        return 0
     now = int(time.time())
     pending = {}
     for line in path.read_text("utf-8").splitlines():
@@ -1565,14 +1743,12 @@ def cmd_trim(cfg, args):
     if args == ["--auto"]:
         return trim_auto(cfg)
     if args not in ([], ["--apply"], ["--pick"]):
-        die("usage: gitreflector-admin trim [--apply | --pick | --redirects]", 2)
+        die("usage: gitreflector-admin trim [--apply | --pick | --redirects] [--wait]", 2)
     apply = args in (["--apply"], ["--pick"])
     if args == ["--pick"] and not sys.stdin.isatty():
         die("--pick asks questions: run it in a terminal")
-    if apply and shutil.which("systemctl"):
-        if hourly_running():
-            die("the hourly sync, or the tree view and torrent after it, is running right now; try again when it's done"
-                " (systemctl status gitreflector gitreflector-publish)")
+    if apply:
+        wait_for_hourly(cfg, "trim " + args[0])
     plan, facts, _ = trim_plan(cfg)
     if not plan:
         print("nothing to trim: no repo is the same as, or a copy of, another (as of the last tree build)")
@@ -1955,11 +2131,9 @@ def cmd_block(cfg, args):
             print(f"published at /blocklist.txt ({cfg['public_blocklist']})")
         return 0
     if (remove or yes or from_file) and not want:
-        die("usage: gitreflector-admin block --remove [-n] [--yes] ENTRY ... [-c CATEGORY] [-m \"why\"]", 2)
-    if remove and not dry and shutil.which("systemctl"):
-        if hourly_running():
-            die("the hourly sync, or the tree view and torrent after it, is running right now; try again when it's done"
-                " (systemctl status gitreflector gitreflector-publish)")
+        die("usage: gitreflector-admin block --remove [-n] [--yes] [--wait] ENTRY ... [-c CATEGORY] [-m \"why\"]", 2)
+    if remove and not dry:
+        wait_for_hourly(cfg, "block --remove")
     entries = read_blocks(path)
     repos = read_repos(cfg["repos"])
     if not want:
@@ -2263,7 +2437,7 @@ def chown_like(path, like):
 
 
 def cmd_unpack(cfg, args):
-    usage = "usage: gitreflector-admin unpack OWNER/REPO [--map FILE] [--apply]"
+    usage = "usage: gitreflector-admin unpack OWNER/REPO [--map FILE] [--apply] [--wait]"
     apply, mapfile, rest = False, None, []
     it = iter(args)
     for a in it:
@@ -2283,9 +2457,8 @@ def cmd_unpack(cfg, args):
     src = cfg["mirrors"] / f"{name}.git"
     if not (src / "HEAD").is_file():
         die(f"no mirror {name} here ({src})")
-    if apply and shutil.which("systemctl") and hourly_running():
-        die("the hourly sync, or the tree view and torrent after it, is running right now; try again when it's done"
-            " (systemctl status gitreflector gitreflector-publish)")
+    if apply:
+        wait_for_hourly(cfg, f"unpack {name}")
     aowner, arepo = name.split("/")
     refs = dict(l.split(" ", 1)[::-1] for l in git_out(src, "for-each-ref", "--format=%(objectname) %(refname)").splitlines())
     projects = sorted({r[len("refs/heads/"):-len("/main")] for r in refs
@@ -2429,6 +2602,10 @@ def main(argv):
     if not argv or argv[0] in ("-h", "--help", "help"):
         print(__doc__.strip())
         return 0 if argv else 2
+    global WAIT
+    if "--wait" in argv[1:]:   # trim --apply, block --remove, unpack --apply: see wait_for_hourly
+        WAIT = True
+        argv = [a for a in argv if a != "--wait"]
     cmd = COMMANDS.get(argv[0])
     if not cmd:
         die(f"unknown command {argv[0]}; there are: {', '.join(COMMANDS)} (see --help)", 2)
