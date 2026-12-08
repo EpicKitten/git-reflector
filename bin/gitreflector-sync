@@ -396,6 +396,45 @@ sync_repo() {
     fi
 }
 
+# Blocked repos (blocklist.txt, gitreflector-admin block) are never fetched, even when a
+# line for one is put back in repos.txt by hand. Each block becomes a pattern host/owner/repo
+# (lower case, * for any). Older lines that are only an entry are read the same way.
+BLOCKLIST=$(dirname "$CONFIG")/blocklist.txt
+BLOCKED=()
+if [ -r "$BLOCKLIST" ]; then
+    while IFS= read -r pat; do [ -n "$pat" ] && BLOCKED+=("$pat"); done < <(awk '
+        /^[[:space:]]*(#|$)/ { next }
+        {
+            line = tolower($0)
+            if (index(line, "|")) {
+                n = split(line, f, "|")
+                for (i = 1; i <= 3; i++) { gsub(/^[[:space:]]+|[[:space:]]+$/, "", f[i]) }
+                host = f[1]; owner = f[2]; repo = f[3]
+                if (host == "" || host == "-") host = "*"
+            } else {
+                sub(/#.*/, "", line); gsub(/[[:space:]<>"]/, "", line)
+                if (line ~ /^(ssh:\/\/)?git@/) { sub(/^(ssh:\/\/)?git@/, "", line); sub(/:/, "/", line); line = "https://" line }
+                host = "*"
+                if (line ~ /^https?:\/\//) { sub(/^https?:\/\//, "", line); split(line, p, "/"); host = p[1]; owner = p[2]; repo = p[3] }
+                else { n = split(line, p, "/"); if (n == 3) { host = p[1]; owner = p[2]; repo = p[3] } else if (n == 2) { owner = p[1]; repo = p[2] } else next }
+                if (owner == "") owner = "*"
+                if (repo == "") repo = "*"
+            }
+            sub(/\.git$/, "", repo)
+            if (owner != "" && repo != "" && host owner repo !~ /[^a-z0-9.:*_-]/) print host "/" owner "/" repo
+        }' "$BLOCKLIST")
+fi
+# is_blocked <host/owner/repo>: true when a block covers it (bash patterns: * matches anything;
+# the names can't hold [ or ?)
+is_blocked() {
+    local key=${1,,} pat
+    for pat in "${BLOCKED[@]}"; do
+        # shellcheck disable=SC2053
+        [[ $key == $pat ]] && return 0
+    done
+    return 1
+}
+
 started=$SECONDS
 while IFS= read -r line || [ -n "$line" ]; do
     url=${line%%#*}
@@ -408,6 +447,13 @@ while IFS= read -r line || [ -n "$line" ]; do
     repo=${u##*/}; rest=${u%/*}; owner=${rest##*/}
     if [ -z "$owner" ] || [ -z "$repo" ] || [ "$owner" = "$rest" ]; then
         log "SKIP unparseable URL: $url"; result failed; continue
+    fi
+    if [ "${#BLOCKED[@]}" -gt 0 ]; then
+        host=${u#*://}; host=${host#*@}; host=${host%%[/:]*}
+        if is_blocked "$host/$owner/$repo"; then
+            log "SKIP $owner/$repo: blocked in $BLOCKLIST (gitreflector-admin block lists why); not fetched"
+            result blocked; continue
+        fi
     fi
     # Wait for a free slot
     while [ "$(running)" -ge "$JOBS" ]; do wait -n 2>/dev/null || sleep 0.2; done

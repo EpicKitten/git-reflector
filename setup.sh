@@ -168,6 +168,8 @@ echo "==> Homepage"
 install -d -m 755 /srv/www/home /srv/www/home/.well-known /srv/www/home/keybase
 tools/render-homepage.sh single "$SCHEME" /srv/www/home "$DOMAIN"
 install -d /etc/gitreflector
+# The public copy of the blocklist, at /blocklist.txt (gitreflector-admin block keeps it current)
+/usr/local/bin/gitreflector-admin block --migrate >/dev/null 2>&1 || true
 install -m 644 cgit/header.html /etc/gitreflector/cgit-header.html
 
 echo "==> cgit + nginx"

@@ -109,6 +109,8 @@ if [ -f "$TREE_ROOT/data/meta.json" ]; then
 fi
 install -d -m 2775 /srv/www/home /srv/www/home/.well-known /srv/www/home/keybase
 "$SHARE/tools/render-homepage.sh" single "$SCHEME" /srv/www/home "$DOMAIN" >/dev/null
+# The blocklist: older lines get all the fields, and its public copy is written for /blocklist.txt
+/usr/local/bin/gitreflector-admin block --migrate >/dev/null 2>&1 || log "WARN could not update the blocklist (gitreflector-admin block --migrate)"
 
 # --- cgit and nginx, filled in from the settings ------------------------------------
 subst() {
