@@ -31,7 +31,7 @@
                                                         to keep in each group
   sudo gitreflector-admin trim --redirects              write the redirects again from moved.txt
   gitreflector-admin trim --auto                        with AUTO_TRIM=1, run by the hourly service
-                                                        after the build: retire new repos that are
+                                                        after each sync: retire new repos that are
                                                         copies of repos already here
   sudo gitreflector-admin block                         what is blocked (blocklist.txt)
   sudo gitreflector-admin block [-n] ENTRY ...          never mirror these: owner/repo, owner/*,
