@@ -213,6 +213,11 @@ def mirror_refs(name, path):
     return out
 
 
+def object_format(path):
+    """sha1 or sha256: a repo's object ids. A repo of one can't hold the other's objects or refs."""
+    return Git(path)("config", "--get", "extensions.objectformat", check=False).strip().lower() or "sha1"
+
+
 def update_hub(hub, mirrors):
     git = Git(hub)
     if not (hub / "HEAD").exists():
@@ -220,6 +225,16 @@ def update_hub(hub, mirrors):
         subprocess.run(["git", "init", "--bare", "--quiet", str(hub)], env=ENV, check=True)
         git("config", "gc.auto", "0")
         git("config", "core.logAllRefUpdates", "false")
+    # Mirrors of SHA-256 repos (gitreflector-sync keeps upstream's format) can't share the
+    # hub with SHA-1 ones: git rejects their 64-digit ids in packed-refs, and their objects
+    # as alternates. They stay out of the tree view; cgit and the torrent still have them.
+    fmt = object_format(hub)
+    other = sorted(n for n, p in mirrors.items() if object_format(p) != fmt)
+    if other:
+        log(f"{len(other)} {'mirror uses' if len(other) == 1 else 'mirrors use'} another object format than the "
+            f"tree view ({fmt}), left out of it: {', '.join(other[:5])}{', ...' if len(other) > 5 else ''}")
+        mirrors = {n: p for n, p in mirrors.items() if n not in other}
+    width = 64 if fmt == "sha256" else 40
     info = hub / "objects" / "info"
     info.mkdir(parents=True, exist_ok=True)
     alt = "".join(str((p / "objects").resolve()) + "\n" for p in mirrors.values())
@@ -232,6 +247,7 @@ def update_hub(hub, mirrors):
             want.update(mirror_refs(name, path))
         except RuntimeError as e:
             log(f"WARN skipping {name}: {e}")
+    want = {r: o for r, o in want.items() if len(o) == width}  # a mirror re-created in the other format meanwhile
     # The hub is ours alone and only ever holds copies of the mirrors' refs, so its whole
     # ref list is written as one packed-refs file: one atomic write, however many refs,
     # instead of git checking each object across every mirror. The refs come from valid
@@ -241,7 +257,7 @@ def update_hub(hub, mirrors):
         old = packed.read_text("utf-8")
     except OSError:
         old = ""
-    have = dict(line.split(" ", 1)[::-1] for line in old.splitlines() if line[:1] not in ("#", "^", ""))
+    have = dict(line.split(" ", 1)[::-1] for line in old.splitlines() if line[:1] not in ("#", "^", "") and " " in line)
     text = "# pack-refs with: sorted \n" + "".join(f"{want[r]} {r}\n" for r in sorted(want, key=lambda r: r.encode()))
     if text != old:
         tmp = hub / "packed-refs.new"
