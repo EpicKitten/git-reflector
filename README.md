@@ -537,7 +537,9 @@ sudo gitreflector-admin config KEY VALUE                  # see Settings
   `/etc/gitreflector/moved.txt` so its cgit pages, clone address and tree view links
   redirect to the kept copy. Commit counts are cached and counted in parallel, so reruns
   are quick. Forks with work of their own are left alone. To undo one, move its folder
-  back, uncomment it, delete its `moved.txt` line and run `trim --redirects`.
+  back, uncomment it, delete its `moved.txt` line and run `trim --redirects`. While its
+  `moved.txt` line is there, the sync never clones it again, even if it is listed again
+  (`check` and the doctor point such a line out).
 - **Auto-trim** (`AUTO_TRIM=1`): after each sync, `trim --auto` looks only at repos
   `gitreflector-add` added since (by hand or from `REPO_SOURCES`) and retires a new one
   that is a copy of a repo already here and still fetched. It never retires a repo that

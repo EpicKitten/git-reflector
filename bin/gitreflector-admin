@@ -774,6 +774,12 @@ def cmd_check(cfg, args):
     for n, u, r, a in entries:
         if not a and r and r.lower() in by_key:
             notes.append(f"repos.txt line {n}: {r} is both commented out and listed")
+    retired = {o.lower(): k for o, k in read_moved(cfg["moved"]).items()}
+    for n, u, r in active:
+        if r and r.lower() in retired:
+            problems.append(f"repos.txt line {n}: {r} was trimmed into {retired[r.lower()]} (moved.txt) but is listed again; "
+                            "the sync skips it. Comment the line out, or to mirror it on its own again, delete its line "
+                            "in moved.txt and run gitreflector-admin trim --redirects")
     blocks = read_blocks(cfg["blocklist"])
     for b in blocks:
         if b.rule is None:
@@ -1429,7 +1435,8 @@ def retire(cfg, old, new, stamp):
     lines = cfg["repos"].read_text("utf-8").splitlines()
     for i, line in enumerate(lines):
         active = line.split("#", 1)[0].strip()
-        if active and owner_repo(active.split()[0] if len(active.split()) == 1 else active) == old:
+        # Every line for it, however it is spelled (letter case, .git, a trailing slash or note)
+        if active and (owner_repo(active.split()[0]) or "").lower() == old.lower():
             lines[i] = f"# {line.strip()}   # trimmed {stamp[:10]}: copy kept is {new}"
     with open(cfg["repos"], "w", encoding="utf-8", newline="\n") as f:
         f.write("\n".join(lines) + "\n")

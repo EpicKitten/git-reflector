@@ -131,6 +131,18 @@ ALERT_PCT=${DISK_ALERT_PERCENT:-10}
 # Repos found deleted/private/taken down upstream get a marker here and are only
 # re-checked every GONE_RECHECK_HOURS, instead of failing every hour.
 GONE_DIR="${STATE_DIR:-/var/lib/gitreflector}/gone"
+# Repos that gitreflector-admin trim retired into another mirror (moved.txt beside
+# config.env: "old/repo kept/repo"). Their lines in repos.txt are commented out when they
+# are retired; if one is listed again anyway (a copy of an old repos.txt put back, a line
+# un-commented, another tool adding it), it is still not cloned again: its branches live
+# on in the kept mirror. Deleting its line in moved.txt lets it be mirrored on its own.
+declare -A RETIRED=()
+MOVED_FILE=${MOVED_FILE:-$(dirname "$CONFIG")/moved.txt}
+if [ -f "$MOVED_FILE" ]; then
+    while read -r old new _; do
+        [[ $old == */* && $new == */* ]] && RETIRED[${old,,}]=$new
+    done < <(sed 's/#.*//' "$MOVED_FILE")
+fi
 # New repos found empty upstream (SKIP_EMPTY=1), and when they were last asked
 EMPTY_DIR="${STATE_DIR:-/var/lib/gitreflector}/empty"
 mkdir -p "$GONE_DIR"
@@ -454,6 +466,12 @@ while IFS= read -r line || [ -n "$line" ]; do
             log "SKIP $owner/$repo: blocked in $BLOCKLIST (gitreflector-admin block lists why); not fetched"
             result blocked; continue
         fi
+    fi
+    # Retired by trim: not fetched or cloned again (see RETIRED above)
+    kept=${RETIRED[${owner,,}/${repo,,}]:-}
+    if [ -n "$kept" ]; then
+        log "SKIP $owner/$repo: trimmed into $kept (moved.txt), so not mirrored again; comment out its line in $REPO_LIST"
+        result "ok retired"; continue
     fi
     # Wait for a free slot
     while [ "$(running)" -ge "$JOBS" ]; do wait -n 2>/dev/null || sleep 0.2; done
