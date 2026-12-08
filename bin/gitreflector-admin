@@ -123,6 +123,16 @@ def plural(n, one, many):
     return f"{n} {one if n == 1 else many}"
 
 
+def hourly_running():
+    """True while the hourly sync or the steps after it (gitreflector-publish.service) run: both
+    read and write the mirrors, so repos must not be moved or removed under them."""
+    for unit in ("gitreflector.service", "gitreflector-publish.service"):
+        state = subprocess.run(["systemctl", "is-active", unit], capture_output=True, text=True).stdout.strip()
+        if state in ("active", "activating", "reloading"):
+            return True
+    return False
+
+
 def die(msg, code=1):
     print(msg, file=sys.stderr)
     sys.exit(code)
@@ -1278,13 +1288,19 @@ def retire(cfg, old, new, stamp):
 
 
 def trim_auto(cfg):
-    """AUTO_TRIM=1: run by the hourly service after the tree build. Retires repos that
+    """AUTO_TRIM=1: run by the hourly service after the sync (from the last tree build). Retires repos that
     gitreflector-add added since (by hand or from REPO_SOURCES) and that turn out to be the
     same as, or a copy of, a repo that was already here: into the best of those. It never
     retires a repo that was here before; where a new repo is the better copy, or only other
     new repos hold it, it says so and leaves the choice to trim --pick."""
     path = cfg["pending"]
     if not cfg["auto_trim"] or not path.is_file() or not cfg["meta"].is_file():
+        return 0
+    # The tree view and torrent of the last run may still be reading the mirrors: moving a
+    # repo away under them would break their run. Next hour, then.
+    if shutil.which("systemctl") and subprocess.run(
+            ["systemctl", "is-active", "--quiet", "gitreflector-publish.service"]).returncode == 0:
+        print("trim --auto: the tree view and torrent are still being made; trimming next hour")
         return 0
     now = int(time.time())
     pending = {}
@@ -1349,9 +1365,9 @@ def cmd_trim(cfg, args):
     if args == ["--pick"] and not sys.stdin.isatty():
         die("--pick asks questions: run it in a terminal")
     if apply and shutil.which("systemctl"):
-        state = subprocess.run(["systemctl", "is-active", "gitreflector.service"], capture_output=True, text=True).stdout.strip()
-        if state in ("active", "activating", "reloading"):
-            die("the hourly sync is running right now; try again when it's done (systemctl status gitreflector)")
+        if hourly_running():
+            die("the hourly sync, or the tree view and torrent after it, is running right now; try again when it's done"
+                " (systemctl status gitreflector gitreflector-publish)")
     plan, facts, _ = trim_plan(cfg)
     if not plan:
         print("nothing to trim: no repo is the same as, or a copy of, another (as of the last tree build)")
@@ -1590,9 +1606,9 @@ def cmd_block(cfg, args):
     if (remove or yes) and not want:
         die("usage: gitreflector-admin block --remove [-n] [--yes] ENTRY ...", 2)
     if remove and not dry and shutil.which("systemctl"):
-        state = subprocess.run(["systemctl", "is-active", "gitreflector.service"], capture_output=True, text=True).stdout.strip()
-        if state in ("active", "activating", "reloading"):
-            die("the hourly sync is running right now; try again when it's done (systemctl status gitreflector)")
+        if hourly_running():
+            die("the hourly sync, or the tree view and torrent after it, is running right now; try again when it's done"
+                " (systemctl status gitreflector gitreflector-publish)")
     entries = read_blocklist(path)
     repos = read_repos(cfg["repos"])
     if not want:

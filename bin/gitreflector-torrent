@@ -156,6 +156,17 @@ snapshot_repo() {   # snapshot_repo <mirror repo> <snapshot repo> <upstream url>
     git --git-dir="$dst" update-server-info
 }
 
+# lock_repo <owner/repo>: the per-repo lock gitreflector-sync takes (flock, util-linux).
+# After LOCK_WAIT seconds the snapshot goes ahead without it, with a warning.
+LOCK_DIR="$STATE_DIR/locks"
+mkdir -p "$LOCK_DIR" 2>/dev/null || true
+lock_repo() {
+    command -v flock >/dev/null && [ -d "$LOCK_DIR" ] || return 0
+    exec 8>"$LOCK_DIR/${1%%/*}@${1#*/}.lock" || return 0
+    flock -w "${LOCK_WAIT:-600}" 8 || log "WARN $1 stayed busy for ${LOCK_WAIT:-600}s; snapshotting it anyway"
+}
+unlock_repo() { exec 8>&-; }
+
 printf 'repo\trefs_sha256\tupstream\n' > "$content/MANIFEST.tsv"
 count=0
 for r in "${repos[@]}"; do
@@ -164,7 +175,13 @@ for r in "${repos[@]}"; do
         log "skip empty repo $rel"; continue
     fi
     upstream=$(git --git-dir="$r" config --get remote.origin.url || true)
+    # The sync may run at the same time (this step no longer holds it up): take the repo's
+    # lock, which the sync holds while it fetches and repacks, so the files and refs
+    # copied here are from one moment. The refs are fingerprinted again under it.
+    lock_repo "$rel"
+    rhash[$rel]=$(refs_hash "$r")
     snapshot_repo "$r" "$content/$rel.git" "$upstream"
+    unlock_repo
     printf '%s\t%s\t%s\n' "$rel" "${rhash[$rel]}" "$upstream" >> "$content/MANIFEST.tsv"
     count=$((count+1))
 done
