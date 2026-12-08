@@ -142,6 +142,30 @@ fi
 cgit_bin=""
 for c in /usr/lib/cgit/cgit.cgi /usr/libexec/cgit/cgit.cgi /var/www/cgi-bin/cgit /srv/www/cgi-bin/cgit/cgit.cgi /usr/share/webapps/cgit/cgit.cgi /usr/share/webapps/cgit/cgit; do [ -x "$c" ] && cgit_bin=$c && break; done
 if [ -n "$cgit_bin" ]; then ok "cgit ($cgit_bin)"; else warn "cgit not found in the usual places" "install cgit"; fi
+# SHA-256 repositories (64-digit commit ids) need a cgit built on git 2.29 or newer to be
+# shown. Try one: render its log with this cgit, the way nginx would, and look for it.
+if [ -n "$cgit_bin" ] && [ -d "${MIRROR_ROOT:-}" ]; then
+    sha256=$(grep -lsx $'\tobjectformat = sha256' "$MIRROR_ROOT"/*/*.git/config | head -n 1)
+    if [ -n "$sha256" ]; then
+        r=${sha256%/config}
+        n=$(grep -lsx $'\tobjectformat = sha256' "$MIRROR_ROOT"/*/*.git/config | wc -l)
+        tip=$(git --git-dir="$r" rev-parse -q --verify HEAD 2>/dev/null)
+        rc=$(mktemp)
+        printf 'cache-size=0\nvirtual-root=/\nrepo.url=t\nrepo.path=%s\n' "$r" > "$rc"
+        page=$(CGIT_CONFIG=$rc PATH_INFO=/t/log/ QUERY_STRING= REQUEST_METHOD=GET timeout 20 "$cgit_bin" 2>/dev/null)
+        rm -f "$rc"
+        name=${r#"$MIRROR_ROOT"/}; name=${name%.git}
+        if [ -z "$tip" ]; then
+            :   # nothing fetched yet, nothing to show
+        elif [[ $page == *"${tip:0:7}"* ]]; then
+            ok "cgit shows SHA-256 repositories ($(plural "$n" repo) here, e.g. $name)"
+        else
+            pkgv=$( (dpkg-query -W -f '${Version}' cgit || rpm -q --qf '%{VERSION}-%{RELEASE}' cgit) 2>/dev/null | head -n 1)
+            warn "cgit${pkgv:+ $pkgv} can't show SHA-256 repositories: $(plural "$n" repo) here (e.g. $name) give an error page in cgit (clones and the torrent still work)" \
+                "upgrade cgit with the system's package manager (apt install --only-upgrade cgit, or dnf upgrade cgit); Debian 12 and newer, and Ubuntu 24.04, already have one that works"
+        fi
+    fi
+fi
 missing=0
 for b in gitreflector-sync gitreflector-github gitreflector-tree gitreflector-torrent gitreflector-add gitreflector-admin gitreflector-doctor; do
     [ -x "/usr/local/bin/$b" ] || { bad "/usr/local/bin/$b is missing" "run update.sh from the git-reflector checkout"; missing=1; }

@@ -1015,16 +1015,16 @@ It looks at:
   `config.env` (at their defaults), and whether the homepage shows `SITE_TITLE`,
   `SITE_SUBTITLE` and the donation addresses as `config.env` has them
 - **Programs:** git (2.32+), Python (3.9+), the OS release (as `tools/check-os.sh`), curl,
-  nginx, mktorrent, cgit, git-reflector's own commands and the templates
-  `gitreflector-admin config` uses
+  nginx, mktorrent, cgit (and, when a mirror is a SHA-256 repository, that this cgit can
+  show it), git-reflector's own commands and the templates `gitreflector-admin config` uses
 - **User and folders:** the `gitreflector` user can write every folder, and mirrors and
   snapshots share a filesystem
 - **Disk:** free space against `DISK_ALERT_PERCENT`, `MIN_FREE_PERCENT` and
   `MIN_FREE_MB`, half-built or set-aside repos, stray copies such as `mirrors.partial`,
   copies `trim` retired to `.attic/` (folder sizes give up after 30 seconds)
-- **Service:** the unit has every step `update.sh` adds (`REPO_SOURCES`, the repo
-  archive, the tree view, `AUTO_TRIM`, the self-update), the timer is on, how the last
-  run and the last self-update went, a run stuck for hours, error lines in the last day's log
+- **Service:** the units have every step `update.sh` adds (`REPO_SOURCES`, the repo
+  archive, the tree view, `AUTO_TRIM`, the self-update, `gitreflector-publish.service`),
+  the timer is on, how the last sync, publish run and self-update went, a run stuck for hours, error lines in the last day's log
 - **Last sync:** how long ago it finished and how many repos failed, the homepage's sync
   panel (`status.json`), the tree view and the latest torrent
 - **Lists:** `gitreflector-admin check` (bad lines, repos listed twice, blocked repos
