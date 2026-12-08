@@ -45,6 +45,7 @@ import time
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 
 ENV = {**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0", "GIT_NO_LAZY_FETCH": "1",
        "GIT_CONFIG_NOSYSTEM": "1", "LC_ALL": "C"}
@@ -113,13 +114,38 @@ def config():
         "events": state / "events.tsv",
         "out": Path(c.get("TREE_ROOT") or "/srv/www/tree"),
         "assets": Path(c.get("TREE_ASSETS") or "/usr/local/share/gitreflector/tree"),
-        "cgit": c.get("CGIT_URL") or "/repos/",
+        "cgit": site_cgit(c.get("CGIT_URL") or "/repos/", c.get("DOMAIN", "")),
         "categories": Path(c.get("CATEGORIES") or etc / "categories.txt"),
         "milestones": Path(c.get("MILESTONES") or etc / "milestones.txt"),
         "news": Path(c.get("NEWS") or etc / "news.txt"),
         "moved": etc / "moved.txt",
         "archive": Path(c.get("ARCHIVE_ROOT") or "/srv/archive"),
     }
+
+
+def site_cgit(url, domain):
+    """CGIT_URL as the pages link it. These pages are the same files on every domain, so
+    when CGIT_URL is this server's own cgit the link is a path, and stays on the domain the
+    visitor is on: /repos/ is cgit on a one-site install, and with several domains
+    (tools/split-domains.sh) <domain>/repos/... goes on to git.<domain>/... and
+    git.<domain>/repos/... to git.<domain>/... A cgit on another server keeps its address."""
+    u = urlsplit(url)
+    if not u.netloc or u.netloc.lower() != (u.hostname or "").lower():   # a path already, or a port
+        return url
+    names = {domain.lower()} if domain else set()
+    if Path("/etc/nginx/gitreflector-common.inc").exists():   # several domains: every name served
+        try:
+            conf = Path("/etc/nginx/conf.d/gitreflector.conf").read_text("utf-8", "replace")
+            for m in re.finditer(r"^[ \t]*server_name[ \t]+([^;]*);", conf, re.M):
+                names.update(n.lower() for n in m.group(1).split())
+        except OSError:
+            pass
+    if u.hostname.lower() not in names:
+        return url
+    path = u.path or "/"
+    if not path.endswith("/"):
+        path += "/"
+    return path if path.startswith("/repos/") else "/repos" + path
 
 
 def read_moved(path):

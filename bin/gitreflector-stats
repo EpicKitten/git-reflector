@@ -64,7 +64,7 @@ def clean(text):
 def config():
     """Settings from config.env, read the way the shell scripts read it."""
     path = os.environ.get("GITREFLECTOR_CONFIG", "/etc/gitreflector/config.env")
-    names = ["MIRROR_ROOT", "STATE_DIR", "TREE_ROOT", "TORRENT_ROOT", "ARCHIVE_ROOT", "REPO_LIST", "CGIT_URL"]
+    names = ["MIRROR_ROOT", "STATE_DIR", "TREE_ROOT", "TORRENT_ROOT", "ARCHIVE_ROOT", "REPO_LIST", "CGIT_URL", "DOMAIN"]
     script = 'set -a; . "$1" >/dev/null; shift; for n; do printf "%s=%s\\0" "$n" "${!n}"; done'
     bash = shutil.which("bash") or "bash"
     out = subprocess.run([bash, "-c", script, "config", path, *names], capture_output=True, check=True).stdout
@@ -81,10 +81,35 @@ def config():
         "torrents": Path(c.get("TORRENT_ROOT") or "/srv/www/torrents"),
         "archive": Path(c.get("ARCHIVE_ROOT") or "/srv/archive"),
         "repos": Path(c.get("REPO_LIST") or etc / "repos.txt"),
-        "cgit": c.get("CGIT_URL") or "/repos/",
+        "cgit": site_cgit(c.get("CGIT_URL") or "/repos/", c.get("DOMAIN", "")),
         "moved": etc / "moved.txt",
         "blocklist": etc / "blocklist.txt",
     }
+
+
+def site_cgit(url, domain):
+    """CGIT_URL as the pages link it. These pages are the same files on every domain, so
+    when CGIT_URL is this server's own cgit the link is a path, and stays on the domain the
+    visitor is on: /repos/ is cgit on a one-site install, and with several domains
+    (tools/split-domains.sh) <domain>/repos/... goes on to git.<domain>/... and
+    git.<domain>/repos/... to git.<domain>/... A cgit on another server keeps its address."""
+    u = urlsplit(url)
+    if not u.netloc or u.netloc.lower() != (u.hostname or "").lower():   # a path already, or a port
+        return url
+    names = {domain.lower()} if domain else set()
+    if Path("/etc/nginx/gitreflector-common.inc").exists():   # several domains: every name served
+        try:
+            conf = Path("/etc/nginx/conf.d/gitreflector.conf").read_text("utf-8", "replace")
+            for m in re.finditer(r"^[ \t]*server_name[ \t]+([^;]*);", conf, re.M):
+                names.update(n.lower() for n in m.group(1).split())
+        except OSError:
+            pass
+    if u.hostname.lower() not in names:
+        return url
+    path = u.path or "/"
+    if not path.endswith("/"):
+        path += "/"
+    return path if path.startswith("/repos/") else "/repos" + path
 
 
 def read_json(path):

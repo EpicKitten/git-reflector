@@ -622,8 +622,49 @@ if [ -r /etc/cgitrc ]; then
     cache=$(sed -n 's/^cache-root=//p' /etc/cgitrc | tail -1); cache=${cache%/\$HTTP_HOST}
     [ -n "$cache" ] && [ ! -d "$cache" ] && warn "cgit's cache folder $cache is missing, so every page is rendered again" "install -d -o <web user> $cache"
     grep -q '\.cgit-count\.conf' /etc/cgitrc || warn "cgit's subtitle doesn't show the number of repos" "run update.sh"
+    # Several domains: each git.<domain> has its own title, Home link and logo link from
+    # cgit-sites/<host>.conf; with the one-site /etc/cgitrc they lead back to cgit itself
+    if [ -f /etc/nginx/gitreflector-common.inc ] && [ -f /etc/nginx/conf.d/gitreflector.conf ]; then
+        if ! grep -qxF 'include=/etc/gitreflector/cgit-sites/$HTTP_HOST.conf' /etc/cgitrc ||
+           grep -q '^logo-link=\|^header=' /etc/cgitrc || ! grep -qx 'virtual-root=/' /etc/cgitrc; then
+            bad "cgit is set up for one site: on every git.<domain> its Home link and logo lead back to cgit, not the homepage" \
+                "run update.sh (it puts back each domain's cgit settings), or sudo tools/cgit-sites.sh <every domain, the main one first>"
+        else
+            missing=""
+            for g in $(sed -n 's/^[[:space:]]*server_name[[:space:]]\+\([^;]*\);.*/\1/p' /etc/nginx/conf.d/gitreflector.conf | tr ' ' '\n' | grep '^git\.' | sort -u); do
+                [ -f "/etc/gitreflector/cgit-sites/$g.conf" ] || missing+=" $g"
+            done
+            if [ -n "$missing" ]; then warn "no cgit settings for$missing, so its Home link and logo don't lead to its homepage" "run update.sh"
+            else ok "cgit: every git.<domain> links back to its own homepage"; fi
+        fi
+    fi
 else
     bad "/etc/cgitrc is missing" "re-run setup"
+fi
+# Every name the site is served on, as "name scheme": DOMAIN alone on one site; with
+# several domains (tools/split-domains.sh) each <domain> and git.<domain> in the nginx
+# config, over https when its server block has a certificate and http when it was set up
+# with --no-cert
+MULTI_CONF=/etc/nginx/conf.d/gitreflector.conf
+site_names=()
+if [ -n "${DOMAIN:-}" ]; then
+    site_names=("$DOMAIN ${SCHEME:-https}")
+    if [ "$in_docker" = 0 ] && [ -f /etc/nginx/gitreflector-common.inc ] && [ -r "$MULTI_CONF" ]; then
+        mapfile -t site_names < <(python3 -I - "$MULTI_CONF" "$DOMAIN" "${SCHEME:-https}" <<'PY'
+import re, sys
+conf, domain, scheme = sys.argv[1], sys.argv[2], sys.argv[3]
+tls, order = {}, [domain]
+for block in re.split(r"(?m)^server\s*\{", open(conf, encoding="utf-8", errors="replace").read())[1:]:
+    for m in re.finditer(r"(?m)^[ \t]*server_name[ \t]+([^;]*);", block):
+        for n in m.group(1).split():
+            if re.fullmatch(r"[A-Za-z0-9.-]+", n):
+                order.append(n)
+                tls[n] = tls.get(n, False) or bool(re.search(r"(?m)^[ \t]*listen[ \t]+(\[::\]:)?443\b", block))
+for n in dict.fromkeys(order):
+    print(n, ("https" if tls[n] else "http") if n in tls else scheme)
+PY
+)
+    fi
 fi
 # What a visitor gets, asked of this machine (so DNS and the firewall don't matter)
 if have curl && have nginx && [ -n "${DOMAIN:-}" ]; then
@@ -652,6 +693,32 @@ if have curl && have nginx && [ -n "${DOMAIN:-}" ]; then
             warn "could not read the TLS certificate" "certbot --nginx --redirect -d $DOMAIN"
         fi
     fi
+    # Several domains: every other name answers too, and each has a certificate of its own
+    # (one per domain, tools/split-domains.sh) that must cover it and be in date
+    for ns in "${site_names[@]}"; do
+        n=${ns% *} nweb=${ns#* }
+        [ "$n" = "$DOMAIN" ] && continue
+        nport=443; [ "$nweb" = http ] && nport=80
+        code=$(curl -sk -o /dev/null -w '%{http_code}' --max-time 15 --resolve "$n:$nport:127.0.0.1" "$nweb://$n/" 2>/dev/null)
+        case "$code" in
+            200|301|302|304) ok "$n answers $code$([ "$nweb" = http ] && echo " (plain HTTP: split-domains.sh --no-cert)")" ;;
+            000) bad "$n: no answer from nginx on port $nport" "systemctl status nginx" ;;
+            *) bad "$n answers $code" "tail /var/log/nginx/error.log" ;;
+        esac
+        [ "$nweb" = https ] && have openssl || continue
+        cert=$(echo | timeout 10 openssl s_client -connect 127.0.0.1:443 -servername "$n" 2>/dev/null | openssl x509 -noout -enddate -ext subjectAltName 2>/dev/null)
+        end=$(sed -n 's/^notAfter=//p' <<<"$cert")
+        if [ -z "$end" ]; then
+            warn "$n: could not read its TLS certificate" "check ssl_certificate in its server block in $MULTI_CONF"
+            continue
+        fi
+        days=$(( ($(date -d "$end" +%s) - $(date +%s)) / 86400 ))
+        if [ "$days" -lt 0 ]; then bad "$n: the TLS certificate expired $((-days)) days ago" "a new certificate for ${n#git.}, then sudo tools/split-domains.sh with every domain"
+        elif [ "$days" -lt 14 ]; then warn "$n: the TLS certificate expires in $days days" "a new certificate for ${n#git.}, then sudo tools/split-domains.sh with every domain"
+        elif ! grep -qiE "DNS:($(sed 's/\./\\./g' <<<"$n")|\*\.$(sed 's/\./\\./g' <<<"${n#*.}"))(,|$| )" <<<"$cert"; then
+            warn "$n: its TLS certificate doesn't name $n" "a certificate covering ${n#git.} and git.${n#git.}, then sudo tools/split-domains.sh with every domain"
+        else ok "$n: TLS certificate valid for $days more days"; fi
+    done
     # IP hiding: a request for a name this server doesn't serve (a scan of the bare IP
     # address) must get no answer, and on TLS no certificate, or a scanner can tie this
     # address to the domain even behind Cloudflare. tools/install-default-server.sh sets
@@ -667,10 +734,13 @@ if have curl && have nginx && [ -n "${DOMAIN:-}" ]; then
             for sni in "-servername doctor-check.invalid|for an unknown name" "-noservername|with no name (the bare IP)"; do
                 # shellcheck disable=SC2086
                 subj=$(echo | timeout 10 openssl s_client -connect 127.0.0.1:443 ${sni%%|*} 2>/dev/null | openssl x509 -noout -subject -ext subjectAltName 2>/dev/null | tr '\n' ' ')
-                if [ -n "$subj" ] && grep -qiF "$DOMAIN" <<<"$subj"; then
-                    leaks="${leaks:+$leaks; }port 443 sends the site's certificate, which names $DOMAIN, ${sni#*|}"
-                    break
-                fi
+                for ns in "${site_names[@]}"; do
+                    n=${ns% *}
+                    if [ -n "$subj" ] && grep -qiF "$n" <<<"$subj"; then
+                        leaks="${leaks:+$leaks; }port 443 sends the site's certificate, which names $n, ${sni#*|}"
+                        break 2
+                    fi
+                done
             done
         fi
         if [ -n "$leaks" ]; then
@@ -691,7 +761,8 @@ fi
 # <meta name="gitreflector-page"> tag, so the copies can be compared.
 head_ "Homepage"
 page_ver() { sed -n 's/.*<meta name="gitreflector-page" content="\([0-9a-f]*\)">.*/\1/p' | head -n 1; }
-MULTI_CONF=/etc/nginx/conf.d/gitreflector.conf
+# The scheme a name is served with (site_names, above)
+scheme_of() { local ns; for ns in "${site_names[@]}"; do [ "${ns% *}" = "$1" ] && { echo "${ns#* }"; return; }; done; echo "${SCHEME:-https}"; }
 home_sites=() multi=0
 if [ -f /etc/nginx/gitreflector-common.inc ] && [ -f "$MULTI_CONF" ]; then
     multi=1
@@ -719,7 +790,7 @@ for d in "${home_sites[@]}"; do
     want=$(page_ver < "$f")
     have curl || continue
     # What nginx here serves for this name
-    port=443 web=${SCHEME:-https}
+    port=443 web=$(scheme_of "$d")
     [ "$web" = http ] || [ "$in_docker" = 1 ] && port=80 web=http
     resp=$(curl -sk -D - --max-time 15 --resolve "$d:$port:127.0.0.1" "$web://$d/" 2>/dev/null | tr -d '\r')
     if [ -z "$resp" ]; then
@@ -790,10 +861,49 @@ if have curl && [ -n "${DOMAIN:-}" ]; then
             info "HSTS off (HSTS_MAX_AGE=0, the default)"
         fi
     fi
-    if [ -f "$HOME_ROOT/index.html" ]; then
-        if grep -q 'http-equiv="Content-Security-Policy"' "$HOME_ROOT/index.html"; then ok "the homepage has a Content-Security-Policy"
-        else warn "the homepage has no Content-Security-Policy" "run update.sh, which writes the page again"; fi
-    fi
+    # Several domains: every other name has the same headers, and its plain HTTP goes on to
+    # HTTPS (each name is a server block of its own, so one can miss what another has)
+    others=0 checked=""
+    for ns in "${site_names[@]}"; do
+        n=${ns% *} nweb=${ns#* }
+        [ "$n" = "$DOMAIN" ] && continue
+        others=$((others + 1))
+        nport=443; [ "$nweb" = http ] && nport=80
+        nh=$(curl -sk -o /dev/null -D - --max-time 15 --resolve "$n:$nport:127.0.0.1" "$nweb://$n/" 2>/dev/null | tr -d '\r')
+        [ -n "$nh" ] || continue   # no answer: said under Web
+        nmiss=""
+        grep -qi '^server: nginx/' <<<"$nh" && nmiss+=" (nginx's version is shown)"
+        for h in X-Content-Type-Options X-Frame-Options Referrer-Policy; do
+            grep -qi "^$h:" <<<"$nh" || nmiss+=" $h"
+        done
+        if [ "$nweb" = https ] && [[ "$HSTS_MAX_AGE" =~ ^[0-9]+$ ]] && [ "$HSTS_MAX_AGE" -gt 0 ]; then
+            grep -qi '^strict-transport-security:' <<<"$nh" || nmiss+=" Strict-Transport-Security"
+        fi
+        if [ -n "$nmiss" ]; then
+            warn "$n: pages are sent without$nmiss" "run update.sh (it adds /etc/nginx/gitreflector-security.inc to every server block in $MULTI_CONF)"
+        else
+            checked+=" $n"
+        fi
+        if [ "$nweb" = https ] && [ "$in_docker" = 0 ]; then
+            r=$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' --max-time 10 --resolve "$n:80:127.0.0.1" "http://$n/" 2>/dev/null)
+            case "$r" in
+                30[1278]\ https://*|000*|"") ;;
+                *) [ "$BEHIND_CLOUDFLARE" = 1 ] ||
+                       warn "$n: plain HTTP serves the site (${r%% *}) instead of sending visitors on to HTTPS" "sudo tools/split-domains.sh with every domain (it writes the port 80 server block)" ;;
+            esac
+        fi
+    done
+    [ "$others" -gt 0 ] && [ -n "$checked" ] && ok "the same headers on$checked"
+    # Each domain's homepage (index-<domain>.html with several domains) is a page of its own
+    pages=0 nocsp=""
+    for f in "$HOME_ROOT"/index.html "$HOME_ROOT"/index-*.html; do
+        [ -f "$f" ] || continue
+        pages=$((pages + 1))
+        grep -q 'http-equiv="Content-Security-Policy"' "$f" || nocsp+=" $(basename "$f")"
+    done
+    if [ -n "$nocsp" ]; then warn "the homepage has no Content-Security-Policy:$nocsp" "run update.sh, which writes the page again"
+    elif [ "$pages" -gt 1 ]; then ok "every homepage ($pages pages) has a Content-Security-Policy"
+    elif [ "$pages" = 1 ]; then ok "the homepage has a Content-Security-Policy"; fi
     if [ "$in_docker" = 0 ] && [ "$web" = https ]; then
         # Plain HTTP should send visitors on to HTTPS
         r=$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' --max-time 10 --resolve "$DOMAIN:80:127.0.0.1" "http://$DOMAIN/" 2>/dev/null)
