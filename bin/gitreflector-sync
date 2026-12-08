@@ -281,7 +281,7 @@ sync_repo() {
         if lsr=$(timeout -k 10 "${CHECK_TIMEOUT:-60}" git --git-dir="$dir" ls-remote --symref origin 2>/dev/null); then
             if unchanged "$dir" "$lsr"; then
                 [ "${SAVE_WIKIS:-1}" = 1 ] && sync_wiki "$owner" "$repo" "$u"
-                result ok; return
+                result "ok unchanged"; return
             fi
         else
             lsr=""   # the fetch below finds out why (gone, taken down, or a network problem)
@@ -367,7 +367,7 @@ sync_repo() {
             event back "$owner/$repo" "$owner/$repo is available on its git host again" "Backups resume from $url"
         fi
         [ "${SAVE_WIKIS:-1}" = 1 ] && sync_wiki "$owner" "$repo" "$u"
-        result ok
+        if [ "$new" = 1 ]; then result "ok new"; else result "ok fetched"; fi
     else
         [ "$new" = 1 ] && rm -rf "$work"
         # Was it deleted, made private or taken down? For a public repo, GitHub
@@ -441,6 +441,8 @@ while [ "$(running)" -gt 0 ]; do
 done
 wait
 tally
+# For the summary: how many were unchanged (not fetched), fetched, and new
+read -r n_unchanged n_fetched n_new < <(awk '$1 == "ok" {c[$2]++} END {printf "%d %d %d\n", c["unchanged"], c["fetched"], c["new"]}' "$RESULTS")
 rm -f "$RESULTS"
 
 # Descriptions in an older form ("Mirror of github.com/...", or without the size, as an
@@ -465,6 +467,30 @@ shopt -u nullglob
 
 log "sync done in $(dur $((SECONDS - started))): $ok ok, $gone gone upstream, $failed failed" \
     "$([ "$low_space" = 1 ] && echo "(stopped early: under MIN_FREE_PERCENT=$MIN_PCT free)")"
+# A banner that is easy to spot in the journal, and the run's numbers under it
+banner() {
+    local took=$(( SECONDS - started )) rate=""
+    [ "$took" -gt 0 ] && rate=" ($(( st_done * 60 / took )) a minute)"
+    printf '%s\n' \
+        '' \
+        '  ####  #   #  #   #   ####       ####    ###   #   #  #####' \
+        ' #       # #   ##  #  #           #   #  #   #  ##  #  #' \
+        '  ###     #    # # #  #           #   #  #   #  # # #  ####' \
+        '     #    #    #  ##  #           #   #  #   #  #  ##  #' \
+        ' ####     #    #   #   ####       ####    ###   #   #  #####' \
+        ''
+    printf '  %-12s %s\n' \
+        "finished" "$(date -u '+%Y-%m-%d %H:%M:%S UTC') after $(dur "$took")" \
+        "repos" "$st_done of $total checked${rate}, $JOBS at a time" \
+        "unchanged" "$n_unchanged (nothing new upstream, not fetched)" \
+        "updated" "$n_fetched (fetched new work)" \
+        "new" "$n_new (first backup)" \
+        "gone" "$gone (deleted or taken down upstream; the copy here is kept)" \
+        "failed" "$failed$([ "$failed" -gt 0 ] && echo " (each one is logged above, with the reason)")"
+    [ "$low_space" = 1 ] && printf '  %-12s %s\n' "stopped" "$st_skipped not checked: under MIN_FREE_PERCENT=$MIN_PCT% free disk"
+    printf '\n'
+}
+banner
 if [ "$low_space" = 1 ]; then state=stopped
 elif [ "$failed" -gt 0 ]; then state=problems
 else state=ok; fi
