@@ -1,5 +1,5 @@
 [Unit]
-Description=Sync Git mirrors (then start gitreflector-publish.service for the archive, tree view, stats and torrent)
+Description=git-reflector sync: fetch the mirrors, then start the publish run
 Wants=network-online.target gitreflector-update.service
 After=network-online.target gitreflector-update.service
 
@@ -25,9 +25,10 @@ ExecStart=-/usr/local/bin/gitreflector-sync
 # and reloads nginx. Here, not in the publish run, so it never moves a repo mid-fetch.
 ExecStart=+-/usr/local/bin/gitreflector-admin trim --auto
 # The slower steps (repo archive, tree view, stats, torrent) run in their own service, so
-# they never hold up the next hourly sync. --no-block: this run ends now. If the last
-# publish run is still going, this asks for nothing new; the next sync starts another.
-ExecStartPost=+-@SYSTEMCTL@ start --no-block gitreflector-publish.service
+# they never hold up the next hourly sync. --start doesn't wait: this run ends now. If the
+# last publish run is still going, it starts nothing new (the next sync starts another).
+# Either way it logs which, as the last line of this run.
+ExecStartPost=+-/usr/local/bin/gitreflector-publish --start
 
 NoNewPrivileges=yes
 PrivateTmp=yes

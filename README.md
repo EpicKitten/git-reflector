@@ -432,9 +432,13 @@ time, and Ctrl+C stops following the log, not the run.
 
 The log shows `NEW`, `GONE`, `EMPTY` and `FAIL` lines per repo, progress every
 `PROGRESS_EVERY` repos, and ends each sync with a **SYNC DONE** banner, after the stats
-and feed are written: how long it took, repos checked per minute, and how many were
-unchanged, updated, new, gone and failed. Repo sizes for the homepage are cached and only
-changed repos are measured again, so the end of a sync is quick.
+and feed are written: how long it took, repos checked per minute, how many were
+unchanged, updated, new, gone and failed, how much the fetches downloaded, the mirrors'
+size on disk, and what runs next. Under it is one `sync done in ...` line with the same
+numbers, easy to grep. The last line of the run says whether the publish run was started,
+or not because the last one is still going (`gitreflector-publish --start`). Repo sizes for
+the homepage are cached and only changed repos are measured again, so the end of a sync is
+quick.
 
 The publish run (`bin/gitreflector-publish`) logs a line as each of its four steps starts
 and ends (`[2/4] tree: building the tree view...`, `[2/4] tree: done in 41s`), and ends

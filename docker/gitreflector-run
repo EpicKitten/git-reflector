@@ -59,5 +59,6 @@ esac
 /usr/local/bin/gitreflector-admin trim --auto || log "gitreflector-admin trim --auto failed (going on)"
 # The rest in the background, apart from this run: setsid so the 3-hour limit above does not
 # reach it, and without this run's lock (fd 9), so the next run can start while it goes on
+log "starting the publish run in the background: archive, tree view, stats, torrent (skipped if the last one is still going)"
 setsid "$0" --publish 9>&- </dev/null &
 exit 0
