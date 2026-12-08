@@ -1022,7 +1022,7 @@ It looks at:
   snapshots share a filesystem
 - **Disk:** free space against `DISK_ALERT_PERCENT`, `MIN_FREE_PERCENT` and
   `MIN_FREE_MB`, half-built or set-aside repos, stray copies such as `mirrors.partial`,
-  copies `trim` retired to `.attic/` (folder sizes give up after 30 seconds)
+  copies `trim` retired to `.attic/` (folder sizes show their progress in a terminal and give up after 2 minutes there, 10 seconds elsewhere; `DOCTOR_DU_SECONDS` sets the limit)
 - **Service:** the units have every step `update.sh` adds (`REPO_SOURCES`, the repo
   archive, the tree view, `AUTO_TRIM`, the self-update, `gitreflector-publish.service`),
   the timer is on, how the last sync, publish run and self-update went, a run stuck for hours, error lines in the last day's log
