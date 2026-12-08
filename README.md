@@ -284,8 +284,9 @@ rejects the new config. At the end it prints the commands to undo it.
 **Afterwards:**
 
 - In `/etc/gitreflector/config.env`, set `DOMAIN` to the main domain and
-  `CGIT_URL=https://git.<main domain>/`, so feeds, clone URLs, web seeds and the tree
-  view's commit links point at the right place.
+  `CGIT_URL=https://git.<main domain>/`, so feeds and the torrent's own address point at
+  the right place. Every domain is a web seed in the torrents, and the tree view's and
+  stats page's links to cgit stay on the domain the visitor is on.
 - Each homepage links to all the domains at the top, with its own marked. The list
   comes from the domains you gave, so there is nothing to edit.
 - **Adding or removing a domain later:** run the script again with the whole new list.
@@ -533,7 +534,9 @@ write access to `/srv` as a whole for that reason.
 **Torrents** contain a folder with the same name every time (`git-mirrors`). A
 client that saves each new snapshot (from the RSS feed) to the same folder rechecks
 what it has and downloads only what changed. Each torrent's web seed points at its
-own snapshot, so nginx alone can serve it; transmission seeding is optional.
+own snapshot, so nginx alone can serve it; transmission seeding is optional. With
+several domains every domain is a web seed (`DOMAIN` first), so the torrent still
+downloads when one of them stops answering.
 
 ## Repo archive
 
@@ -591,7 +594,8 @@ run as a page on your site.
 - **Timeline** (`/timeline/`, its own site): commits played back over time, per project
 - **Contributors** (`/contributors/`, its own site): lines added and removed per person
 
-Commit links open in cgit (`CGIT_URL`). Projects gone upstream are marked with when
+Commit links open in cgit (`CGIT_URL`). When that is this server's own cgit, the
+pages link it by path, so they stay on whichever domain the visitor is on. Projects gone upstream are marked with when
 they went; work that upstream force-pushed over or deleted shows as archived (tick
 **Archived**), and a branch whose whole history was replaced is joined to its old
 version by a dashed line. Author emails are left out of everything published.
@@ -1046,14 +1050,17 @@ It looks at:
   pages answer, `/archive/` and the canary among them (asked of this machine, so DNS
   doesn't matter; port 80 in the Docker image), the TLS certificate's expiry, and that a
   request for an unknown name or the bare IP address gets no answer and no certificate
-  naming the site (the catch-all from `tools/install-default-server.sh`)
+  naming the site (the catch-all from `tools/install-default-server.sh`). With several
+  domains, every `<domain>` and `git.<domain>` answers, and each has a TLS certificate
+  that names it and is in date (a `--no-cert` domain is asked over plain HTTP)
 - **Homepage:** every domain has its own page, written since the last update; nginx
   serves it with `Cache-Control: no-cache`; and what visitors get through DNS and
   Cloudflare is that same page (each page names its version in a
   `<meta name="gitreflector-page">` tag), with a hint to purge Cloudflare's cache if not;
   and that Cloudflare's Rocket Loader isn't rewriting the page's script
-- **Security:** nginx's version hidden, the security headers and HSTS, the homepage's
-  Content-Security-Policy, plain HTTP sending visitors on to HTTPS, TLS 1.0 and 1.1
+- **Security:** nginx's version hidden, the security headers and HSTS (on every name,
+  with several domains), every homepage's Content-Security-Policy, plain HTTP sending
+  visitors on to HTTPS (on every name with a certificate), TLS 1.0 and 1.1
   refused; behind Cloudflare, visitors' own addresses, the firewall loaded and how old
   Cloudflare's address list is; the sandboxes for the hourly job and fcgiwrap
 - **Warrant canary:** signed, due within a week or overdue, its key beside it, copies
