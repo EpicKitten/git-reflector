@@ -370,7 +370,9 @@ comment. Changes apply at the next hourly run, with these exceptions:
 | `DONATIONS` | `0` | `1` = list donation addresses in the homepage's bottom-left corner |
 | `DONATE_BTC`, `DONATE_ETH`, `DONATE_USDT`, `DONATE_XRP`, `DONATE_BNB`, `DONATE_SOL`, `DONATE_USDC`, `DONATE_DOGE`, `DONATE_TRX`, `DONATE_ADA`, `DONATE_XMR` | | an address per coin (empty = not listed); `"address note"` shows a note beside it, such as the network or a memo |
 | **Repos** | | |
-| `REPO_SOURCES` | | pages or JSON files (space-separated) whose repos are added to `repos.txt` before each sync; `URL#key,key` takes only those lists of a JSON file; `https://github.com/NAME` takes every repo of that GitHub user or organization |
+| `REPO_SOURCES` | | pages or JSON files (space-separated) whose repos are added to `repos.txt` before each sync; `URL#key,key` takes only those lists of a JSON file; `https://github.com/NAME` or `https://gitlab.com/NAME` takes every repo of that user, organization or group |
+| `GITLAB_HOSTS` | | self-hosted GitLab sites (host names, space-separated) whose user and group pages `gitreflector-add` reads like gitlab.com's |
+| `GITLAB_TOKEN_FILE` | `/etc/gitreflector/gitlab-token` | file holding a GitLab token for `gitreflector-add` (optional) |
 | `SOURCE_MAX_NEW` | `50` | most new repos `REPO_SOURCES` adds in one run |
 | `AUTO_TRIM` | `0` | `1` = `REPO_SOURCES` doesn't clone copies of repos already here, and new repos that turn out to be copies are retired after the next sync (see [trim](#gitreflector-admin)) |
 | **Sync** | | |
@@ -456,6 +458,7 @@ sudo gitreflector-add --now URL                       # and fetch it right away
 sudo gitreflector-add --all                           # start a full run now
 sudo gitreflector-add -n --from https://example.com/tracker.json   # the repos a page names (dry run)
 sudo gitreflector-add --user octocat                  # every repo of a GitHub user or organization
+sudo gitreflector-add --gitlab gitlab-org            # every repo of a GitLab group (or user)
 sudo gitreflector-add --trim URL                      # don't clone copies of repos already here
 ```
 
@@ -478,6 +481,13 @@ asks the host first and skips unknown repos; `-n` only shows what would happen.
   `--from https://github.com/NAME`: put that in `REPO_SOURCES` to pick up their new repos
   before every sync, with `?forks=1` or `?archived=0` on it for the same choices. Empty
   repos are listed but not cloned until they have something in them (`SKIP_EMPTY`).
+- **`--gitlab NAME`** does the same for a GitLab group, with its subgroups (`a/b` names a
+  subgroup), or user on gitlab.com. `--user` takes GitLab links too, including ones on a
+  self-hosted GitLab named in `GITLAB_HOSTS`. Only public repos are added, with the same
+  `--forks` and `--no-archived` choices. A token in `GITLAB_TOKEN_FILE` (`read_api`
+  scope) raises the API's limits; a line with just the token is for every GitLab host,
+  `host token` lines set one per host. In `REPO_SOURCES`, `https://gitlab.com/NAME` works
+  like a GitHub page, and `?subgroups=0` leaves subgroups out.
 - **`--trim`** asks a new repo's host for its branches first. If its default branch is
   already in a mirror here that is still fetched, its branches go into that mirror under
   `refs/forks/<owner>/<repo>/` instead of a new clone, and it is recorded as retired, as

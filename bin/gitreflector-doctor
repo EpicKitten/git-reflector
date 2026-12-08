@@ -508,6 +508,27 @@ if [ "$gh_owners" -gt 0 ]; then
              "see 'A GitHub token is strongly recommended' in the README"
     fi
 fi
+# GitLab (gitreflector-add --gitlab): gitlab.com and the self-hosted sites in GITLAB_HOSTS,
+# and their token. Only gitreflector-add reads it, as root (in Docker, as the container's
+# user), so outside Docker root alone needs to read the file.
+glf=${GITLAB_TOKEN_FILE:-/etc/gitreflector/gitlab-token}
+gl_hosts="gitlab.com ${GITLAB_HOSTS:-}"
+gl_src=0
+for src in ${REPO_SOURCES:-}; do
+    h=${src#*://}; h=${h%%/*}
+    [[ " ${gl_hosts,,} " == *" ${h,,} "* ]] && gl_src=$((gl_src + 1))
+done
+if [ -e "$glf" ]; then
+    if [ ! -s "$glf" ]; then
+        bad "$glf is empty" "paste the GitLab token into it (or \"host token\" lines for self-hosted sites), or delete the file"
+    elif [ "$in_docker" = 0 ] && [[ $(stat -c %A "$glf") == ???????r* ]]; then
+        warn "$glf can be read by every user on the server" "chmod 600 $glf (only gitreflector-add, run as root, reads it)"
+    else
+        ok "GitLab token in $glf$( [ "$gl_src" -gt 0 ] && echo ", for $(plural "$gl_src" "GitLab address" "GitLab addresses") in REPO_SOURCES")"
+    fi
+elif [ "$gl_src" -gt 0 ]; then
+    info "$(plural "$gl_src" "GitLab address" "GitLab addresses") in REPO_SOURCES, read without a token ($glf): fine for public groups, but the API's limits are lower"
+fi
 if [ -r "$etc/blocklist.txt" ]; then
     # Lines with fields (site | owner | repo | address | category | time | comment), by
     # category; older lines that are only an entry count as "no category"
