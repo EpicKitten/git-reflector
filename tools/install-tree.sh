@@ -361,8 +361,10 @@ for need in "$TREE_ROOT" "$ARCHIVE_ROOT"; do
         echo "    $need added to ReadWritePaths"
     fi
 done
+systemctl daemon-reload
 # The publish service gets the same ReadWritePaths= as the sync (one mount for mirrors
-# and snapshots, so hard links work), whatever they are here. Rewritten on every update.
+# and snapshots, so hard links work), whatever they are here. Rewritten on every update,
+# after every change to the sync unit above.
 rw=$(sed -n 's/^ReadWritePaths=//p' "$UNIT" | head -n 1)
 sed "s|^ReadWritePaths=.*|ReadWritePaths=$rw|" systemd/gitreflector-publish.service > /etc/systemd/system/gitreflector-publish.service
 systemctl daemon-reload
