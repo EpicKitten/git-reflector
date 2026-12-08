@@ -370,7 +370,7 @@ comment. Changes apply at the next hourly run, with these exceptions:
 | `DONATIONS` | `0` | `1` = list donation addresses in the homepage's bottom-left corner |
 | `DONATE_BTC`, `DONATE_ETH`, `DONATE_USDT`, `DONATE_XRP`, `DONATE_BNB`, `DONATE_SOL`, `DONATE_USDC`, `DONATE_DOGE`, `DONATE_TRX`, `DONATE_ADA`, `DONATE_XMR` | | an address per coin (empty = not listed); `"address note"` shows a note beside it, such as the network or a memo |
 | **Repos** | | |
-| `REPO_SOURCES` | | pages or JSON files (space-separated) whose repos are added to `repos.txt` before each sync; `URL#key,key` takes only those lists of a JSON file |
+| `REPO_SOURCES` | | pages or JSON files (space-separated) whose repos are added to `repos.txt` before each sync; `URL#key,key` takes only those lists of a JSON file; `https://github.com/NAME` takes every repo of that GitHub user or organization |
 | `SOURCE_MAX_NEW` | `50` | most new repos `REPO_SOURCES` adds in one run |
 | `AUTO_TRIM` | `0` | `1` = `REPO_SOURCES` doesn't clone copies of repos already here, and new repos that turn out to be copies are retired after the next sync (see [trim](#gitreflector-admin)) |
 | **Sync** | | |
@@ -455,6 +455,7 @@ sudo gitreflector-add -c tools URL                    # and put it in category [
 sudo gitreflector-add --now URL                       # and fetch it right away
 sudo gitreflector-add --all                           # start a full run now
 sudo gitreflector-add -n --from https://example.com/tracker.json   # the repos a page names (dry run)
+sudo gitreflector-add --user octocat                  # every repo of a GitHub user or organization
 sudo gitreflector-add --trim URL                      # don't clone copies of repos already here
 ```
 
@@ -469,6 +470,14 @@ asks the host first and skips unknown repos; `-n` only shows what would happen.
   Forgejo site's front page, `/explore/repos` or `/<owner>` takes every public repo there,
   from its API. Put the address in `REPO_SOURCES` to do this before every sync (at most
   `SOURCE_MAX_NEW` a run). The page decides what you mirror: only use sources you trust.
+- **`--user NAME`** (or `--org NAME`, or a link to their page) takes every public repo of
+  a GitHub user or organization, every page of the list, from GitHub's API with the token
+  in `GITHUB_TOKEN_FILE` if there is one (without it: 60 requests an hour, 100 repos
+  each). Forks are left out, since they are mostly copies (`--forks` takes them), and
+  archived repos are taken (`--no-archived` leaves them out). It is the same as
+  `--from https://github.com/NAME`: put that in `REPO_SOURCES` to pick up their new repos
+  before every sync, with `?forks=1` or `?archived=0` on it for the same choices. Empty
+  repos are listed but not cloned until they have something in them (`SKIP_EMPTY`).
 - **`--trim`** asks a new repo's host for its branches first. If its default branch is
   already in a mirror here that is still fetched, its branches go into that mirror under
   `refs/forks/<owner>/<repo>/` instead of a new clone, and it is recorded as retired, as

@@ -9,6 +9,7 @@
   sudo gitreflector-add --now URL ...          add them and fetch them right away
   sudo gitreflector-add --all                  start a full sync of every repo now
   sudo gitreflector-add --from URL             the repos a web page or JSON file names
+  sudo gitreflector-add --user NAME            every repo of a GitHub user or organization
   sudo gitreflector-add --trim URL ...         don't clone copies of repos already here
   sudo gitreflector-add --sources              the repos the pages in REPO_SOURCES name
                                                (run by the hourly service before each sync)
@@ -23,6 +24,14 @@ Options:
               that user's or organization's, read from its API. Lists named like ignored, flagged,
               blocked, spam or malware are never taken. URL#key,key takes repos only from
               those top-level keys of a JSON file. Implies --check.
+  --user NAME every public repo of the GitHub user or organization NAME (or a link to
+              their page), read from GitHub's API with the token in GITHUB_TOKEN_FILE if
+              there is one; can be given twice. The same as --from https://github.com/NAME,
+              which also works in REPO_SOURCES. Forks are left out and archived repos are
+              taken, unless --forks or --no-archived (in REPO_SOURCES: ?forks=1, ?archived=0
+              on the address). Implies --check.
+  --forks     with --user (or a GitHub user's page in --from), take their forks too
+  --no-archived  with --user, leave out repos the owner has archived (read-only)
   --sources   --from each address in REPO_SOURCES (config.env), adding at most
               SOURCE_MAX_NEW repos (50) a run, and printing only what's added; with
               AUTO_TRIM=1 in config.env, also --trim
@@ -56,6 +65,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -450,6 +460,102 @@ def forge_repos(address):
     return list(dict.fromkeys(found[:cap]))
 
 
+def github_settings():
+    """(API base, web host, token) for GitHub, from GITHUB_API, GITHUB_WEB and
+    GITHUB_TOKEN_FILE in config.env (the same settings the repo archive uses)."""
+    path = os.environ.get("GITREFLECTOR_CONFIG", "/etc/gitreflector/config.env")
+    script = 'set -a; . "$1" >/dev/null; shift; for n; do printf "%s=%s\\0" "$n" "${!n}"; done'
+    try:
+        out = subprocess.run([shutil.which("bash") or "bash", "-c", script, "config", path, "GITHUB_API", "GITHUB_WEB",
+                              "GITHUB_TOKEN_FILE"], capture_output=True, check=True).stdout
+    except (OSError, subprocess.CalledProcessError):
+        out = b""
+    c = dict(kv.split("=", 1) for kv in out.decode("utf-8", "replace").split("\0") if "=" in kv)
+    token = ""
+    try:
+        token = Path(c.get("GITHUB_TOKEN_FILE") or "/etc/gitreflector/github-token").read_text().strip()
+    except OSError:
+        pass
+    web = urlsplit(c.get("GITHUB_WEB") or "https://github.com").netloc.lower() or "github.com"
+    return (c.get("GITHUB_API") or "https://api.github.com").rstrip("/"), web, token
+
+
+def github_owner(text):
+    """The GitHub user or organization a --user value names: NAME, @NAME, github.com/NAME,
+    or a link to their page. None when it doesn't name one."""
+    t = text.strip().strip("<>\"'").lstrip("@")
+    if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}", t):
+        return t
+    if not re.match(r"https?://", t):
+        t = "https://" + t
+    u = urlsplit(t)
+    parts = [p for p in u.path.split("/") if p]
+    if parts[:1] in (["orgs"], ["users"]):
+        parts = parts[1:2]
+    if len(parts) == 1 and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}", parts[0]) and parts[0].lower() not in NOT_OWNERS:
+        return parts[0]
+    return None
+
+
+GITHUB_CAP = 10000
+
+
+def github_repos(address, forks=False, archived=True):
+    """Every public repo of one GitHub user or organization, read from GitHub's API so every
+    page of the list counts, for their page: https://github.com/<owner> (also with
+    ?tab=repositories, or /orgs/<owner>/repositories). Forks are left out unless forks
+    (or ?forks=1 in the address); archived repos are taken unless archived is False (or
+    ?archived=0). Returns (repos, what was left out), or None when the address isn't such a
+    page. Uses the GitHub token, if there is one."""
+    u = urlsplit(address)
+    api, web, token = github_settings()
+    if u.scheme not in ("http", "https") or u.netloc.lower() not in {"github.com", "www.github.com", web}:
+        return None
+    parts = [p for p in u.path.split("/") if p]
+    if len(parts) == 3 and parts[0] == "orgs" and parts[2] == "repositories":
+        parts = parts[1:2]
+    if len(parts) != 1 or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}", parts[0]) or parts[0].lower() in NOT_OWNERS:
+        return None
+    owner = parts[0]
+    query = dict(kv.partition("=")[::2] for kv in u.query.split("&") if kv)
+    forks = query["forks"] in ("1", "true", "yes") if "forks" in query else forks
+    archived = query["archived"] not in ("0", "false", "no") if "archived" in query else archived
+    headers = {"User-Agent": "git-reflector (repo list import)", "Accept": "application/vnd.github+json",
+               "X-GitHub-Api-Version": "2022-11-28"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    found, left = [], {"forks": 0, "archived": 0}
+    for page in range(1, GITHUB_CAP // 100 + 1):
+        req = urllib.request.Request(f"{api}/users/{owner}/repos?per_page=100&page={page}&sort=full_name", headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=60) as r:
+                batch = json.loads(r.read(32 * 1024 * 1024).decode("utf-8", "replace"))
+                more = 'rel="next"' in (r.headers.get("Link") or "")
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                raise OSError(f"GitHub has no user or organization named {owner}")
+            if e.code in (403, 429) and e.headers.get("X-RateLimit-Remaining") == "0":
+                raise OSError("GitHub's API limit is used up for this hour"
+                              + ("" if token else " (60 requests an hour without a token: set GITHUB_TOKEN_FILE)"))
+            raise OSError(f"GitHub's API answered {e.code}")
+        if not isinstance(batch, list):
+            raise OSError("GitHub's API sent something other than a list of repos")
+        for r in batch:
+            if not isinstance(r, dict) or r.get("private") or not isinstance(r.get("html_url"), str):
+                continue
+            if r.get("fork") and not forks:
+                left["forks"] += 1
+            elif r.get("archived") and not archived:
+                left["archived"] += 1
+            else:
+                found.append(r["html_url"])
+        if not batch or not more:
+            break
+    else:
+        print(f"{address}: stopped at {GITHUB_CAP} repos", file=sys.stderr)
+    return list(dict.fromkeys(found)), left
+
+
 def listed(path):
     """{owner/repo lowered: (line number, url, still active)} for every address in the list,
     including commented-out ones (repos gone upstream are kept as comments)."""
@@ -541,21 +647,33 @@ def main(argv):
         return 0
     items, files, category, check, dry, now, everything = [], [], None, False, False, False, False
     sources, quiet, limit, origin, trim = [], False, 0, {}, False
+    forks, archived = False, True
     args = iter(argv)
     for a in args:
-        if a in ("-f", "--file", "-c", "--category", "--from"):
+        if a in ("-f", "--file", "-c", "--category", "--from", "-u", "--user", "--org"):
             value = next(args, None)
             if value is None:
                 print(f"{a} needs a value (see --help)", file=sys.stderr)
                 return 2
             if a == "--from":
                 sources.append(value)
+            elif a in ("-u", "--user", "--org"):
+                owner = github_owner(value)
+                if not owner:
+                    print(f"{a} {value}: give a GitHub user or organization, like octocat or https://github.com/octocat",
+                          file=sys.stderr)
+                    return 2
+                sources.append(f"https://github.com/{owner}")
             elif a in ("-f", "--file"):
                 files.append(value)
             else:
                 category = value
         elif a == "--trim":
             trim = True
+        elif a == "--forks":
+            forks = True
+        elif a == "--no-archived":
+            archived = False
         elif a == "--check":
             check = True
         elif a == "--sources":
@@ -589,14 +707,23 @@ def main(argv):
     for src in sources:
         address, _, keys_wanted = src.partition("#")
         try:
-            got = forge_repos(address)
+            left = None
+            got = github_repos(address, forks, archived)
+            if got is not None:
+                got, left = got
+            else:
+                got = forge_repos(address)
             if got is None:
                 got = repos_in(fetch_source(address), [k for k in keys_wanted.split(",") if k] or None)
         except (OSError, ValueError) as e:
             print(f"cannot read {src}: {getattr(e, 'reason', None) or e}", file=sys.stderr)
             failed_sources += 1
             continue
-        print(f"{src}: {len(got)} repos named")
+        left = left or {}
+        skipped = [f"{n} fork{'s' * (n != 1)}" for n in [left.get("forks", 0)] if n]
+        skipped += [f"{n} archived" for n in [left.get("archived", 0)] if n]
+        print(f"{src}: {len(got)} repos named" + (f" ({' and '.join(skipped)} left out"
+              + ("; --forks takes forks" if left.get("forks") else "") + ")" if skipped and not quiet else ""))
         for u in got:
             origin.setdefault(u, src)
         items.extend(got)
