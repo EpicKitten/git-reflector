@@ -32,7 +32,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."   # repo root
 [ "$(id -u)" -eq 0 ] || { echo "run as root"; exit 1; }
-for f in systemd/gitreflector-update.service tools/install-security.sh nginx/security.inc bin/gitreflector-tree bin/gitreflector-github nginx/tree.inc nginx/download.inc tools/nginx-well-known.py tools/install-default-server.sh nginx/home.inc archive/index.html stats/index.html stats/stats.js stats/stats.css bin/gitreflector-stats web/index.html tools/render-homepage.sh; do
+for f in systemd/gitreflector-update.service tools/install-security.sh nginx/security.inc bin/gitreflector-tree bin/gitreflector-github nginx/tree.inc nginx/download.inc tools/nginx-well-known.py tools/install-default-server.sh tools/cgit-sites.sh nginx/home.inc archive/index.html stats/index.html stats/stats.js stats/stats.css bin/gitreflector-stats web/index.html tools/render-homepage.sh; do
     [ -f "$f" ] || { echo "ERROR: $f missing (run from the repo)"; exit 1; }
 done
 [ -f systemd/gitreflector-publish.service ] || { echo "ERROR: systemd/gitreflector-publish.service missing (run from the repo)"; exit 1; }
@@ -221,6 +221,14 @@ for f in canary.txt canary-key.asc; do
     fi
 done
 systemctl reload nginx
+# The blocklist: older lines (only an entry) get all the fields (site, owner, repo, address,
+# category, time, comment; the old file is kept as blocklist.txt.bak), and its public copy
+# is written for /blocklist.txt
+if out=$(/usr/local/bin/gitreflector-admin block --migrate 2>&1); then
+    [ -n "$out" ] && printf '    %s\n' "$out"
+else
+    echo "!!  could not update the blocklist: $(tail -n 1 <<<"$out")"
+fi
 # Unknown names and the bare IP address get no answer, so scans can't find the site here
 tools/install-default-server.sh || echo "!!  could not add the default server (above); the site still works"
 
@@ -228,6 +236,7 @@ echo "==> Homepage"
 # The site's address is written into the page (archive.org copies keep naming this site)
 cp -p /srv/www/home/index.html "/srv/www/home/index.html.bak-$stamp" 2>/dev/null || true
 MULTI_CONF=/etc/nginx/conf.d/gitreflector.conf
+sites=()   # several domains: the main ones, from the nginx config (cgit uses them too)
 if [ -f /etc/nginx/gitreflector-common.inc ] && [ -f "$MULTI_CONF" ]; then
     # Several domains: one page per domain named in the nginx config (not git.<domain>)
     mapfile -t sites < <(sed -n 's/^[[:space:]]*server_name[[:space:]]\+\([^;]*\);.*/\1/p' "$MULTI_CONF" |
@@ -295,6 +304,12 @@ if [ -f "$CGITRC" ]; then
         if grep -q '^root-desc=' "$CGITRC"; then sed -i "/^root-desc=/a $count_inc" "$CGITRC"
         else sed -i "1i $count_inc" "$CGITRC"; fi
         changed=1; echo "    subtitle: number of repos added (after the next sync)"
+    fi
+    # Several domains: each git.<domain> keeps its own title, Home link and logo link
+    # (tools/cgit-sites.sh, as split-domains.sh set it up), also when something wrote the
+    # one-site /etc/cgitrc again, whose Home link and logo go to cgit itself
+    if [ -f /etc/nginx/gitreflector-common.inc ] && [ -f "$MULTI_CONF" ] && [ ${#sites[@]} -gt 0 ]; then
+        tools/cgit-sites.sh "${sites[@]}" || echo "!!  could not set up cgit for each domain (above)"
     fi
     if [ "$changed" = 1 ]; then
         # Pages cached before the change would linger until they expire. With several

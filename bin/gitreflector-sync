@@ -396,6 +396,45 @@ sync_repo() {
     fi
 }
 
+# Blocked repos (blocklist.txt, gitreflector-admin block) are never fetched, even when a
+# line for one is put back in repos.txt by hand. Each block becomes a pattern host/owner/repo
+# (lower case, * for any). Older lines that are only an entry are read the same way.
+BLOCKLIST=$(dirname "$CONFIG")/blocklist.txt
+BLOCKED=()
+if [ -r "$BLOCKLIST" ]; then
+    while IFS= read -r pat; do [ -n "$pat" ] && BLOCKED+=("$pat"); done < <(awk '
+        /^[[:space:]]*(#|$)/ { next }
+        {
+            line = tolower($0)
+            if (index(line, "|")) {
+                n = split(line, f, "|")
+                for (i = 1; i <= 3; i++) { gsub(/^[[:space:]]+|[[:space:]]+$/, "", f[i]) }
+                host = f[1]; owner = f[2]; repo = f[3]
+                if (host == "" || host == "-") host = "*"
+            } else {
+                sub(/#.*/, "", line); gsub(/[[:space:]<>"]/, "", line)
+                if (line ~ /^(ssh:\/\/)?git@/) { sub(/^(ssh:\/\/)?git@/, "", line); sub(/:/, "/", line); line = "https://" line }
+                host = "*"
+                if (line ~ /^https?:\/\//) { sub(/^https?:\/\//, "", line); split(line, p, "/"); host = p[1]; owner = p[2]; repo = p[3] }
+                else { n = split(line, p, "/"); if (n == 3) { host = p[1]; owner = p[2]; repo = p[3] } else if (n == 2) { owner = p[1]; repo = p[2] } else next }
+                if (owner == "") owner = "*"
+                if (repo == "") repo = "*"
+            }
+            sub(/\.git$/, "", repo)
+            if (owner != "" && repo != "" && host owner repo !~ /[^a-z0-9.:*_-]/) print host "/" owner "/" repo
+        }' "$BLOCKLIST")
+fi
+# is_blocked <host/owner/repo>: true when a block covers it (bash patterns: * matches anything;
+# the names can't hold [ or ?)
+is_blocked() {
+    local key=${1,,} pat
+    for pat in "${BLOCKED[@]}"; do
+        # shellcheck disable=SC2053
+        [[ $key == $pat ]] && return 0
+    done
+    return 1
+}
+
 started=$SECONDS
 while IFS= read -r line || [ -n "$line" ]; do
     url=${line%%#*}
@@ -408,6 +447,13 @@ while IFS= read -r line || [ -n "$line" ]; do
     repo=${u##*/}; rest=${u%/*}; owner=${rest##*/}
     if [ -z "$owner" ] || [ -z "$repo" ] || [ "$owner" = "$rest" ]; then
         log "SKIP unparseable URL: $url"; result failed; continue
+    fi
+    if [ "${#BLOCKED[@]}" -gt 0 ]; then
+        host=${u#*://}; host=${host#*@}; host=${host%%[/:]*}
+        if is_blocked "$host/$owner/$repo"; then
+            log "SKIP $owner/$repo: blocked in $BLOCKLIST (gitreflector-admin block lists why); not fetched"
+            result blocked; continue
+        fi
     fi
     # Wait for a free slot
     while [ "$(running)" -ge "$JOBS" ]; do wait -n 2>/dev/null || sleep 0.2; done
@@ -490,12 +536,34 @@ banner() {
     [ "$low_space" = 1 ] && printf '  %-12s %s\n' "stopped" "$st_skipped not checked: under MIN_FREE_PERCENT=$MIN_PCT% free disk"
     printf '\n'
 }
-banner
 if [ "$low_space" = 1 ]; then state=stopped
 elif [ "$failed" -gt 0 ]; then state=problems
 else state=ok; fi
 st_finished=$(date -u +%FT%TZ) current=""
 write_status
+
+# repo_bytes <cache file> <repo folder>...: their total size in bytes. du over every
+# mirror reads every file and took minutes on a big site, every hour. A repo's size only
+# changes when a pack is added or removed (every fetch, repack and fold does that, and
+# fetches keep no loose objects), which changes the mtime of its objects/pack folder.
+# So sizes are kept in <cache file> with that mtime, and only repos whose folder changed
+# are measured again.
+repo_bytes() {
+    local cache=$1; shift
+    [ $# -gt 0 ] || { echo 0; return; }
+    local now_list stale new
+    now_list=$(for d in "$@"; do printf '%s %s\n' "$(stat -c %Y "$d/objects/pack" 2>/dev/null || echo 0)" "$d"; done)
+    # Cached "mtime bytes path" lines whose mtime still matches are reused
+    new=$(awk 'NR == FNR {c[$3] = $1 " " $2; next} ($2 in c) && split(c[$2], v, " ") && v[1] == $1 {print $1, v[2], $2}' \
+        "$cache" - 2>/dev/null <<<"$now_list")
+    stale=$(awk 'NR == FNR {have[$3] = 1; next} !($2 in have) {print $1, $2}' <(printf '%s\n' "$new") - <<<"$now_list")
+    if [ -n "$stale" ]; then
+        new+=$'\n'$(while read -r m d; do printf '%s %s %s\n' "$m" "$(du -sb "$d" 2>/dev/null | cut -f1)" "$d"; done <<<"$stale")
+    fi
+    new=$(grep -E '^[0-9]+ [0-9]+ ' <<<"$new")
+    printf '%s\n' "$new" > "$cache.tmp" 2>/dev/null && mv "$cache.tmp" "$cache" 2>/dev/null
+    awk '{s += $2} END {printf "%d\n", s}' <<<"$new"
+}
 
 # Public stats for the homepage (served at /torrents/stats.json)
 STATS_FILE=${STATS_FILE:-$TORRENT_ROOT/stats.json}
@@ -508,10 +576,11 @@ if [ -n "${TORRENT_ROOT:-}" ] && [ -d "$(dirname "$STATS_FILE")" ]; then
         [ -d "$MIRROR_ROOT/${m%%@*}/${m#*@}.git" ] && preserved=$((preserved+1))
     done
     # Retired copies waiting in .attic for the operator to delete aren't mirrored any more
-    size_bytes=$(du -sb --exclude=.attic "$MIRROR_ROOT" | cut -f1)
+    shopt -s nullglob
+    size_bytes=$(repo_bytes "${STATE_DIR:-/var/lib/gitreflector}/sizes.tsv" "$MIRROR_ROOT"/*/*.git)
     # ...but the homepage shows their size apart, so the operator sees what deleting them frees
-    attic_bytes=0
-    [ -d "$MIRROR_ROOT/.attic" ] && attic_bytes=$(du -sb "$MIRROR_ROOT/.attic" | cut -f1)
+    attic_bytes=$(repo_bytes "${STATE_DIR:-/var/lib/gitreflector}/attic-sizes.tsv" "$MIRROR_ROOT"/.attic/*/*.git*)
+    shopt -u nullglob
     # When the timer runs next (it is set as soon as this run started); else the next hour
     now=$(date +%s) next_sync=""
     t=$(systemctl show -p NextElapseUSecRealtime --value gitreflector.timer 2>/dev/null || true)
@@ -582,4 +651,7 @@ fi
 if [ "$gone" -gt 0 ]; then
     log "gone repos are re-checked every ${GONE_RECHECK_HOURS:-24}h; list them with: ls $GONE_DIR"
 fi
+# Last, so it is the final thing in the log when the sync is done
+banner
+# The exit status: non-zero when a repo failed
 [ "$failed" -eq 0 ]

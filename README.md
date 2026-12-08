@@ -258,9 +258,14 @@ sudo tools/split-domains.sh example.com example.org
 
 It backs up the nginx config and `/etc/cgitrc`, restores them if `nginx -t` fails, and
 prints the commands to undo it. Afterwards set `DOMAIN` to the main domain and
-`CGIT_URL=https://git.<main domain>/` in `/etc/gitreflector/config.env`. To add or drop
-a domain, run it again with the whole new list. Updates keep the layout and write one
-homepage per domain.
+`CGIT_URL=https://git.<main domain>/` in `/etc/gitreflector/config.env`, for the feeds
+and the torrent's own address. Every domain is a web seed in the torrents, and the tree
+view's and stats page's cgit links stay on the domain the visitor is on. To add or drop
+a domain, run the script again with the whole new list.
+
+Updates and re-running `setup.sh` keep the layout: they write one homepage per domain,
+leave the nginx config alone, and put back each `git.<domain>`'s cgit title, Home link
+and logo link (`tools/cgit-sites.sh`) if `/etc/cgitrc` was written for one site.
 
 ### Moving to a new computer
 
@@ -312,6 +317,7 @@ the first tree build, copy another tool's `linestats.json` to
 | `/torrents/feed.xml` | RSS of snapshot torrents |
 | `/torrents/updates.xml` | RSS of repo updates (new backups, commits, removals, releases) |
 | `/torrents/stats.json`, `status.json`, `schedule.json` | homepage data: stats with last and next sync, the live sync panel, the snapshot schedule |
+| `/blocklist.txt` | what this mirror refuses to mirror, and why (a public copy of the blocklist) |
 | `/.well-known/` | files in `/srv/www/home/.well-known/`, the warrant canary among them |
 
 The homepage's **sync panel** shows a running sync's progress, or how the last one ended
@@ -421,8 +427,10 @@ last one is still going, the next sync doesn't start another. Only one sync runs
 time, and Ctrl+C stops following the log, not the run.
 
 The log shows `NEW`, `GONE`, `EMPTY` and `FAIL` lines per repo, progress every
-`PROGRESS_EVERY` repos, and ends each sync with a **SYNC DONE** banner: how long it took,
-repos checked per minute, and how many were unchanged, updated, new, gone and failed.
+`PROGRESS_EVERY` repos, and ends each sync with a **SYNC DONE** banner, after the stats
+and feed are written: how long it took, repos checked per minute, and how many were
+unchanged, updated, new, gone and failed. Repo sizes for the homepage are cached and only
+changed repos are measured again, so the end of a sync is quick.
 
 To run the parts that usually skip:
 
@@ -481,7 +489,9 @@ sudo gitreflector-admin check [--online]                  # problems in the list
 sudo gitreflector-admin banner "Maintenance at 22:00 UTC" --warning --link https://example.com/status
 sudo gitreflector-admin banner --clear
 sudo gitreflector-admin trim [--apply|--pick]             # copies of other repos
-sudo gitreflector-admin block [-n] owner/repo https://host/owner   # never mirror these
+sudo gitreflector-admin block [-c malware]                # what is blocked, when and why
+sudo gitreflector-admin block [-n] owner/repo https://host/owner -c spam -m "SEO pages"   # never mirror these
+sudo gitreflector-admin block [-n] -f ~/bad-repos.txt     # every repo in a file (- for stdin)
 sudo gitreflector-admin block --remove [-n] owner/repo    # ... and delete them from disk
 sudo gitreflector-admin unblock owner/repo
 sudo gitreflector-admin config KEY VALUE                  # see Settings
@@ -515,8 +525,22 @@ sudo gitreflector-admin config KEY VALUE                  # see Settings
   was here before; where it can't tell, it logs it for `trim --pick`.
 - **Block** keeps repos out for good (`/etc/gitreflector/blocklist.txt`): `owner/repo`
   (on any host), `owner/*`, `https://host/owner/repo`, `https://host/owner` or
-  `https://host`. Listed repos it covers are commented out and stop being fetched; their
-  mirrors stay. `unblock` removes the entry (a frozen repo stays commented out).
+  `https://host`. `gitreflector-add` refuses them from anywhere, and the sync skips any
+  still in `repos.txt`. Listed repos it covers are commented out and stop being fetched;
+  their mirrors stay. `unblock` removes the entry (a frozen repo stays commented out).
+  - Each line records site, owner, repo, address, category, time (UTC) and comment:
+    `* | ArcherEsteem | * | - | malware | 2026-12-08T05:10Z | GTA 6 "PC port" lure`.
+    `-c` is one of `malware`, `empty`, `placeholder`, `spam`, `duplicate`, `off-topic`,
+    `legal` or `other` (the default; `block --categories` lists them), and `-m` the
+    comment. You can edit the file by hand; `check` names lines it can't read.
+  - `-f FILE` takes one or more entries per line, optionally followed by a category word
+    and `# why` (`ArcherEsteem/* malware # GTA 6 lure`), which win over `-c` and `-m`.
+    Lines split by `|` are read like `blocklist.txt`, so another server's list can be
+    read in. A bad line stops it before anything changes.
+  - **The list is public:** every change copies it to `/blocklist.txt` on the site, so
+    don't write in a comment what shouldn't be seen.
+  - Older lines that are only an entry still work; `update.sh` runs `block --migrate` to
+    give them all the fields (keeping `blocklist.txt.bak`).
 - **Block and delete** (`block --remove`) is for what must not stay on the server at all.
   It deletes each covered repo for good: its mirror and wiki, leftovers and attic copies,
   its repo archive, branches `trim` kept of it in other mirrors (and the objects only they
@@ -533,10 +557,13 @@ fix under each warning or problem (`-q` shows only those). It never changes anyt
 exits 1 when something is wrong. It covers settings, programs and versions, folders and
 permissions, disk space and leftovers (counting folder sizes with live progress in a
 terminal; `DOCTOR_DU_SECONDS` sets how long it may take), the services and their last
-runs, the last sync and torrent, the lists, the GitHub token, nginx, cgit (including
-whether it can show SHA-256 repos), the main pages and certificate, the homepage on every
-domain and through Cloudflare, the security headers, sandboxes and firewall, the warrant
-canary, and SELinux denials.
+runs, the last sync and torrent, the lists and the blocklist (by category, and whether
+`/blocklist.txt` is current), the GitHub token, nginx, cgit (including whether it can
+show SHA-256 repos, and per-domain settings on a split-domains server), the main pages
+and certificates, the homepage on every domain and through Cloudflare, the security
+headers, sandboxes and firewall, the warrant canary, and SELinux denials. With several
+domains, every `<domain>` and `git.<domain>` is asked for its page, certificate, headers
+and HTTPS redirect.
 
 ## How it works
 
@@ -585,7 +612,8 @@ snapshots must be on the same filesystem and mount. Each repo is locked while it
 linked, so a snapshot never catches a fetch half done. Every torrent holds a folder with
 the same name (`git-mirrors`), so a client that saves each new one to the same place
 downloads only what changed. Each torrent's web seed points at its own snapshot, so
-nginx alone can serve it.
+nginx alone can serve it; with several domains every domain is a web seed (`DOMAIN`
+first), so it still downloads when one stops answering.
 
 ### Repo archive
 
@@ -610,7 +638,8 @@ downloads only, so an uploaded `.html` or `.svg` can never run as a page of the 
 - **Timeline** (`/timeline/`): commits played back over time
 - **Contributors** (`/contributors/`): lines added and removed per person
 
-Gone projects and archived work are marked. Repos carrying the same work are spotted even
+Commit links open in cgit (`CGIT_URL`, linked by path when it is this server's own, so
+visitors stay on their domain). Gone projects and archived work are marked. Repos carrying the same work are spotted even
 under new hashes (same author, time and message) and labelled **same as**, **copy of** or
 **fork**; `trim` uses this. Author emails never reach published files.
 
@@ -677,6 +706,7 @@ systemd/                  gitreflector.service + .timer (sync), gitreflector-pub
 docker/                   Dockerfile, start script, hourly runner, nginx.conf, health check, compose file
 tools/render-homepage.sh  writes the homepage with the site's address, title and donations
 tools/split-domains.sh    homepage on <domain>, cgit on git.<domain>, for several domains
+tools/cgit-sites.sh       each git.<domain>'s cgit title, Home link and logo link (setup, updates run it)
 tools/install-tree.sh     bring an older install up to date (tree view, stats, units)
 tools/install-security.sh security headers, HSTS and sandboxing (setup and updates run it)
 tools/install-default-server.sh  refuse requests for names this server doesn't serve
@@ -692,4 +722,4 @@ tools/selinux-fix.sh      show (and optionally allow) SELinux denials
 ```
 
 Not in the checkout: `/etc/gitreflector/blocklist.txt` (made by `gitreflector-admin
-block`) and `/etc/gitreflector/moved.txt` (made by `trim`).
+block`, published at `/blocklist.txt`) and `/etc/gitreflector/moved.txt` (made by `trim`).

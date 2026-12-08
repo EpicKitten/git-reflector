@@ -276,6 +276,25 @@ def block_rule(text):
     return host, parts[0], parts[1]
 
 
+def field_rule(line):
+    """(entry, rule) for a blocklist.txt line split into fields (site | owner | repo | ...), or
+    raises ValueError. site * (or empty) is any host. The same reading as gitreflector-admin's."""
+    f = [x.strip() for x in line.split("|", 6)]
+    site, owner, repo = f[0].lower(), f[1], f[2].removesuffix(".git")
+    host = None if site in ("", "*", "-") else site
+    if host and not re.fullmatch(r"[a-z0-9.*-]+(:[0-9]{1,5})?", host):
+        raise ValueError("no host name in it")
+    if not all(re.fullmatch(r"[A-Za-z0-9._*-]{1,100}", p) for p in (owner, repo)):
+        raise ValueError("a name has characters a repo can't have")
+    if host is None:
+        text = f"{owner}/{repo}"
+    elif owner == "*" and repo == "*":
+        text = f"https://{host}"
+    else:
+        text = "https://" + "/".join(p for p in (host, owner, repo) if p != "*")
+    return text, (host, owner.lower(), repo.lower())
+
+
 def blocklist():
     """[(line number, entry, rule)] from blocklist.txt beside config.env. Lines it can't read
     are left out here; gitreflector-admin check names them."""
@@ -283,11 +302,15 @@ def blocklist():
     out = []
     if path.is_file():
         for n, line in enumerate(path.read_text("utf-8").splitlines(), 1):
-            text = line.split("#", 1)[0].strip()
-            if not text:
+            if line.lstrip().startswith("#"):
                 continue
             try:
-                out.append((n, text, block_rule(text)))
+                if line.count("|") >= 2:
+                    out.append((n, *field_rule(line)))
+                    continue
+                text = line.split("#", 1)[0].strip()   # an older line: only the entry
+                if text:
+                    out.append((n, text, block_rule(text)))
             except ValueError:
                 pass
     return path, out
