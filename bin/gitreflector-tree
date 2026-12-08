@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Hourly: builds the tree view (/tree/) from the mirrors.
 
-  gitreflector-tree            # run by gitreflector.service after the sync
+  gitreflector-tree            # run by gitreflector-publish.service after the sync
   gitreflector-tree --force    # rebuild every file, even when nothing changed
                                # (also when $STATE_DIR/tree/force exists: update.sh --refresh)
   gitreflector-tree --pages    # only refresh the pages and scripts (after an update)

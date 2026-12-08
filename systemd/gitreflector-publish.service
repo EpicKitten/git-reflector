@@ -1,0 +1,29 @@
+[Unit]
+Description=Save GitHub releases and issues, build the tree view and stats, and publish the snapshot torrent
+# Started by gitreflector.service when its sync ends. It runs beside the next sync rather
+# than in front of it: the torrent takes each repo's lock while it hard-links it.
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=gitreflector
+Group=gitreflector
+UMask=0002
+Nice=10
+IOSchedulingClass=idle
+# A first torrent of a big mirror can checksum for hours; nothing waits on it
+TimeoutStartSec=6h
+TimeoutStopSec=30s
+# Leading "-": go on even if one step fails
+ExecStart=-/usr/local/bin/gitreflector-github
+ExecStart=-/usr/local/bin/gitreflector-tree
+# The stats page's data (/stats/), from what the steps above left
+ExecStart=-/usr/local/bin/gitreflector-stats
+ExecStart=/usr/local/bin/gitreflector-torrent
+
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+# The same folders as gitreflector.service (update.sh copies its line here)
+ReadWritePaths=@RW_PATHS@ @STATE_DIR@

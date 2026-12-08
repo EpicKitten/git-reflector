@@ -4,7 +4,7 @@ pull request discussions, repo details and forks. Runs after each sync for at mo
 GITHUB_MAX_MINUTES and carries on where it stopped next time, so a first pass over
 hundreds of repos is spread over several runs instead of holding up the hourly job.
 
-  gitreflector-github                # run by gitreflector.service after the sync
+  gitreflector-github                # run by gitreflector-publish.service after the sync
   gitreflector-github owner/repo ... # just these repos, now, whatever their schedule
 
 Writes to ARCHIVE_ROOT (default /srv/archive), served at /archive/:

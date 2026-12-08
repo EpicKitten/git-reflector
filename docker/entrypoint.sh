@@ -26,7 +26,7 @@ for d in "$ETC" /srv /var/lib/gitreflector; do
 done
 [ -w /run ] && [ -w /tmp ] || die "/run and /tmp must be writable: give them a tmpfs (--tmpfs /run --tmpfs /tmp)"
 mkdir -p "$RUN/nginx/tmp" "$MOVED_DIR"
-rm -f "$RUN/run-now" "$RUN/run.result" "$RUN/run.started"
+rm -f "$RUN/run-now" "$RUN/run.result" "$RUN/run.started" "$RUN/publish.result"
 
 # --- Settings ---------------------------------------------------------------------
 # Names that config.env knows (commented-out ones too) can be given as environment variables

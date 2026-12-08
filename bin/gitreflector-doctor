@@ -237,9 +237,18 @@ elif have systemctl; then
     if [ "$in_docker" = 0 ] && [ -r "$unit" ]; then
         lacks=""
         grep -q 'gitreflector-add --sources' "$unit" || lacks="$lacks, REPO_SOURCES (gitreflector-add --sources)"
-        grep -q 'gitreflector-github' "$unit" || lacks="$lacks, the repo archive (gitreflector-github)"
-        grep -q 'gitreflector-tree' "$unit" || lacks="$lacks, the tree view (gitreflector-tree)"
-        grep -q 'gitreflector-stats' "$unit" || lacks="$lacks, the stats page (gitreflector-stats)"
+        # The archive, tree view, stats and torrent run in gitreflector-publish.service,
+        # which the sync starts when it ends (older units ran them in this one)
+        pub=/etc/systemd/system/gitreflector-publish.service steps=$unit
+        if grep -q 'gitreflector-publish' "$unit"; then
+            if [ -r "$pub" ]; then steps=$pub
+            else lacks="$lacks, gitreflector-publish.service (the archive, tree view, stats and torrent)"; fi
+        else
+            lacks="$lacks, gitreflector-publish.service (without it a slow torrent holds up the next sync)"
+        fi
+        grep -q 'gitreflector-github' "$steps" || lacks="$lacks, the repo archive (gitreflector-github)"
+        grep -q 'gitreflector-tree' "$steps" || lacks="$lacks, the tree view (gitreflector-tree)"
+        grep -q 'gitreflector-stats' "$steps" || lacks="$lacks, the stats page (gitreflector-stats)"
         grep -q 'gitreflector-admin trim --auto' "$unit" || lacks="$lacks, AUTO_TRIM (gitreflector-admin trim --auto)"
         grep -q 'gitreflector-update.service' "$unit" || lacks="$lacks, the self-update before each run"
         for need in "$TREE_ROOT" "$ARCHIVE_ROOT"; do
@@ -272,11 +281,23 @@ elif have systemctl; then
     else
         bad "the last run failed ($result)" "journalctl -u gitreflector -n 50"
     fi
+    # The archive, tree view, stats and torrent, after each sync
+    if [ "$(systemctl show -p LoadState --value gitreflector-publish.service 2>/dev/null)" = loaded ]; then
+        pstate=$(systemctl show -p ActiveState --value gitreflector-publish.service 2>/dev/null)
+        presult=$(systemctl show -p Result --value gitreflector-publish.service 2>/dev/null)
+        if [ "$pstate" = activating ]; then
+            ok "the archive, tree view, stats and torrent are being made now (beside the sync)"
+        elif [ "$presult" = success ] || [ -z "$presult" ]; then
+            ok "the last archive, tree view, stats and torrent run finished without errors"
+        else
+            bad "the last archive, tree view, stats and torrent run failed ($presult)" "journalctl -u gitreflector-publish -n 50"
+        fi
+    fi
     # The steps marked "-" in the unit may fail without failing the run: their errors are in the log
     if [ "$(id -u)" = 0 ] && have journalctl; then
-        fails=$(journalctl -u gitreflector --since "-25h" -o cat 2>/dev/null | grep -cE '(^| )FAIL |Traceback|ERROR' || true)
+        fails=$(journalctl -u gitreflector -u gitreflector-publish --since "-25h" -o cat 2>/dev/null | grep -cE '(^| )FAIL |Traceback|ERROR' || true)
         if [ "$fails" -gt 0 ]; then
-            warn "$fails error line(s) in the last day's log" "journalctl -u gitreflector --since -25h | grep -E 'FAIL|Traceback|ERROR'"
+            warn "$fails error line(s) in the last day's log" "journalctl -u gitreflector -u gitreflector-publish --since -25h | grep -E 'FAIL|Traceback|ERROR'"
         fi
     fi
     if [ "$in_docker" = 1 ]; then
@@ -475,7 +496,7 @@ else
     sa=$(age_of "$STATS_DIR/data.json")
     if [ "$sa" -gt 10800 ]; then
         warn "the stats are $(ago "$sa") old: they are made after every hourly sync" \
-             "journalctl -u gitreflector | grep 'stats:' shows why; sudo -u $USER_ /usr/local/bin/gitreflector-stats makes them now"
+             "journalctl -u gitreflector-publish | grep 'stats:' shows why; sudo -u $USER_ /usr/local/bin/gitreflector-stats makes them now"
     else
         ok "stats made $(ago "$sa") ago ($STATS_DIR/data.json)"
     fi
