@@ -9,6 +9,8 @@
   sudo gitreflector-add --now URL ...          add them and fetch them right away
   sudo gitreflector-add --all                  start a full sync of every repo now
   sudo gitreflector-add --from URL             the repos a web page or JSON file names
+  sudo gitreflector-add --user NAME            every repo of a GitHub user or organization
+  sudo gitreflector-add --gitlab NAME          every repo of a GitLab user or group
   sudo gitreflector-add --trim URL ...         don't clone copies of repos already here
   sudo gitreflector-add --sources              the repos the pages in REPO_SOURCES name
                                                (run by the hourly service before each sync)
@@ -23,6 +25,19 @@ Options:
               that user's or organization's, read from its API. Lists named like ignored, flagged,
               blocked, spam or malware are never taken. URL#key,key takes repos only from
               those top-level keys of a JSON file. Implies --check.
+  --user NAME every public repo of the GitHub user or organization NAME (or a link to
+              their page), read from GitHub's API with the token in GITHUB_TOKEN_FILE if
+              there is one; can be given twice. The same as --from https://github.com/NAME,
+              which also works in REPO_SOURCES. Forks are left out and archived repos are
+              taken, unless --forks or --no-archived (in REPO_SOURCES: ?forks=1, ?archived=0
+              on the address). Implies --check.
+  --gitlab NAME  every public repo of the GitLab group NAME (subgroups too: a/b is a
+              subgroup) or user NAME on gitlab.com, or a link to their page there or on a
+              self-hosted GitLab in GITLAB_HOSTS; with the token in GITLAB_TOKEN_FILE if
+              there is one. --user takes GitLab links too. The same as --from
+              https://gitlab.com/NAME (?subgroups=0 leaves subgroups out). Implies --check.
+  --forks     with --user or --gitlab (or such a page in --from), take their forks too
+  --no-archived  with --user or --gitlab, leave out repos the owner has archived (read-only)
   --sources   --from each address in REPO_SOURCES (config.env), adding at most
               SOURCE_MAX_NEW repos (50) a run, and printing only what's added; with
               AUTO_TRIM=1 in config.env, also --trim
@@ -56,6 +71,8 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
+import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -450,6 +467,225 @@ def forge_repos(address):
     return list(dict.fromkeys(found[:cap]))
 
 
+def github_settings():
+    """(API base, web host, token) for GitHub, from GITHUB_API, GITHUB_WEB and
+    GITHUB_TOKEN_FILE in config.env (the same settings the repo archive uses)."""
+    path = os.environ.get("GITREFLECTOR_CONFIG", "/etc/gitreflector/config.env")
+    script = 'set -a; . "$1" >/dev/null; shift; for n; do printf "%s=%s\\0" "$n" "${!n}"; done'
+    try:
+        out = subprocess.run([shutil.which("bash") or "bash", "-c", script, "config", path, "GITHUB_API", "GITHUB_WEB",
+                              "GITHUB_TOKEN_FILE"], capture_output=True, check=True).stdout
+    except (OSError, subprocess.CalledProcessError):
+        out = b""
+    c = dict(kv.split("=", 1) for kv in out.decode("utf-8", "replace").split("\0") if "=" in kv)
+    token = ""
+    try:
+        token = Path(c.get("GITHUB_TOKEN_FILE") or "/etc/gitreflector/github-token").read_text().strip()
+    except OSError:
+        pass
+    web = urlsplit(c.get("GITHUB_WEB") or "https://github.com").netloc.lower() or "github.com"
+    return (c.get("GITHUB_API") or "https://api.github.com").rstrip("/"), web, token
+
+
+def owner_source(text, gitlab=False):
+    """The --from address for a --user (or --gitlab) value: the page of one GitHub user or
+    organization (NAME, @NAME, github.com/NAME or a link to it), or of a GitLab user or
+    group (gitlab.com/NAME, a link, or a host in GITLAB_HOSTS; with gitlab, NAME or
+    group/subgroup on gitlab.com). None when it doesn't name one."""
+    t = text.strip().strip("<>\"'").lstrip("@")
+    if gitlab and re.fullmatch(r"[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+){0,19}", t) and not ("/" in t and "." in t.split("/")[0]):
+        t = "gitlab.com/" + t
+    elif re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}", t):
+        return f"https://github.com/{t}"
+    if not re.match(r"https?://", t):
+        t = "https://" + t
+    u = urlsplit(t)
+    host = u.netloc.lower()
+    if host in gitlab_settings()[1]:
+        parts = gitlab_path(u.path)
+        return f"https://{host}/{'/'.join(parts)}" if parts else None
+    if host not in {"github.com", "www.github.com", github_settings()[1]}:
+        return None
+    parts = [p for p in u.path.split("/") if p]
+    if parts[:1] in (["orgs"], ["users"]):
+        parts = parts[1:2]
+    if len(parts) == 1 and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}", parts[0]) and parts[0].lower() not in NOT_OWNERS:
+        return f"https://github.com/{parts[0]}"
+    return None
+
+
+GITHUB_CAP = 10000
+
+
+def github_repos(address, forks=False, archived=True):
+    """Every public repo of one GitHub user or organization, read from GitHub's API so every
+    page of the list counts, for their page: https://github.com/<owner> (also with
+    ?tab=repositories, or /orgs/<owner>/repositories). Forks are left out unless forks
+    (or ?forks=1 in the address); archived repos are taken unless archived is False (or
+    ?archived=0). Returns (repos, what was left out), or None when the address isn't such a
+    page. Uses the GitHub token, if there is one."""
+    u = urlsplit(address)
+    api, web, token = github_settings()
+    if u.scheme not in ("http", "https") or u.netloc.lower() not in {"github.com", "www.github.com", web}:
+        return None
+    parts = [p for p in u.path.split("/") if p]
+    if len(parts) == 3 and parts[0] == "orgs" and parts[2] == "repositories":
+        parts = parts[1:2]
+    if len(parts) != 1 or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}", parts[0]) or parts[0].lower() in NOT_OWNERS:
+        return None
+    owner = parts[0]
+    query = dict(kv.partition("=")[::2] for kv in u.query.split("&") if kv)
+    forks = query["forks"] in ("1", "true", "yes") if "forks" in query else forks
+    archived = query["archived"] not in ("0", "false", "no") if "archived" in query else archived
+    headers = {"User-Agent": "git-reflector (repo list import)", "Accept": "application/vnd.github+json",
+               "X-GitHub-Api-Version": "2022-11-28"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    found, left = [], {"forks": 0, "archived": 0}
+    for page in range(1, GITHUB_CAP // 100 + 1):
+        req = urllib.request.Request(f"{api}/users/{owner}/repos?per_page=100&page={page}&sort=full_name", headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=60) as r:
+                batch = json.loads(r.read(32 * 1024 * 1024).decode("utf-8", "replace"))
+                more = 'rel="next"' in (r.headers.get("Link") or "")
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                raise OSError(f"GitHub has no user or organization named {owner}")
+            if e.code in (403, 429) and e.headers.get("X-RateLimit-Remaining") == "0":
+                raise OSError("GitHub's API limit is used up for this hour"
+                              + ("" if token else " (60 requests an hour without a token: set GITHUB_TOKEN_FILE)"))
+            raise OSError(f"GitHub's API answered {e.code}")
+        if not isinstance(batch, list):
+            raise OSError("GitHub's API sent something other than a list of repos")
+        for r in batch:
+            if not isinstance(r, dict) or r.get("private") or not isinstance(r.get("html_url"), str):
+                continue
+            if r.get("fork") and not forks:
+                left["forks"] += 1
+            elif r.get("archived") and not archived:
+                left["archived"] += 1
+            else:
+                found.append(r["html_url"])
+        if not batch or not more:
+            break
+    else:
+        print(f"{address}: stopped at {GITHUB_CAP} repos", file=sys.stderr)
+    return list(dict.fromkeys(found)), left
+
+
+GITLAB_NOT_OWNERS = {"explore", "dashboard", "help", "search", "admin", "api", "projects", "snippets", "assets",
+                     "uploads", "public", "users", "groups", "-"}
+
+
+def gitlab_settings():
+    """({host: token}, set of GitLab hosts) from config.env: gitlab.com and GITLAB_HOSTS
+    (self-hosted GitLab sites, space-separated), and the tokens in GITLAB_TOKEN_FILE: a line
+    with only a token is for every GitLab host, "host token" for that host alone."""
+    path = os.environ.get("GITREFLECTOR_CONFIG", "/etc/gitreflector/config.env")
+    script = 'set -a; . "$1" >/dev/null; shift; for n; do printf "%s=%s\\0" "$n" "${!n}"; done'
+    try:
+        out = subprocess.run([shutil.which("bash") or "bash", "-c", script, "config", path, "GITLAB_HOSTS",
+                              "GITLAB_TOKEN_FILE"], capture_output=True, check=True).stdout
+    except (OSError, subprocess.CalledProcessError):
+        out = b""
+    c = dict(kv.split("=", 1) for kv in out.decode("utf-8", "replace").split("\0") if "=" in kv)
+    hosts = {"gitlab.com"} | {urlsplit(h if "//" in h else "https://" + h).netloc.lower()
+                              for h in (c.get("GITLAB_HOSTS") or "").split()}
+    tokens = {}
+    try:
+        for line in Path(c.get("GITLAB_TOKEN_FILE") or "/etc/gitreflector/gitlab-token").read_text().splitlines():
+            f = line.split("#", 1)[0].split()
+            if len(f) == 1:
+                tokens.setdefault("*", f[0])
+            elif len(f) == 2:
+                tokens[urlsplit(f[0] if "//" in f[0] else "https://" + f[0]).netloc.lower()] = f[1]
+    except OSError:
+        pass
+    return tokens, hosts
+
+
+def gitlab_path(path):
+    """The parts of a GitLab user's or group's page path (groups/ and users/ in front, and
+    /-/... after, left off), or None when it isn't one."""
+    parts = [p for p in path.split("/") if p]
+    if parts[:1] in (["groups"], ["users"]):
+        parts = parts[1:]
+    if "-" in parts:
+        parts = parts[:parts.index("-")]
+    if not 1 <= len(parts) <= 20 or not all(re.fullmatch(r"[A-Za-z0-9_.][A-Za-z0-9_.-]{0,254}", p) for p in parts):
+        return None
+    if parts[0].lower() in GITLAB_NOT_OWNERS:
+        return None
+    return parts
+
+
+def gitlab_repos(address, forks=False, archived=True):
+    """Every public repo of one GitLab group (with its subgroups) or user, read from the
+    GitLab API so every page counts, for their page on gitlab.com or a host in GITLAB_HOSTS:
+    https://gitlab.com/<group>[/<subgroup>...] or https://gitlab.com/<user>. Forks and
+    archived repos as for github_repos (?forks=1, ?archived=0; ?subgroups=0 leaves out
+    subgroups). Returns (repos, what was left out), or None when the address isn't such a
+    page. Uses the GitLab token for the host, if there is one."""
+    u = urlsplit(address)
+    tokens, hosts = gitlab_settings()
+    host = u.netloc.lower()
+    if u.scheme not in ("http", "https") or host not in hosts:
+        return None
+    parts = gitlab_path(u.path)
+    if not parts:
+        return None
+    query = dict(kv.partition("=")[::2] for kv in u.query.split("&") if kv)
+    forks = query["forks"] in ("1", "true", "yes") if "forks" in query else forks
+    archived = query["archived"] not in ("0", "false", "no") if "archived" in query else archived
+    subgroups = query.get("subgroups", "1") not in ("0", "false", "no")
+    token = tokens.get(host) or tokens.get("*")
+    headers = {"User-Agent": "git-reflector (repo list import)", "Accept": "application/json"}
+    if token:
+        headers["PRIVATE-TOKEN"] = token
+    api = f"{u.scheme}://{u.netloc}/api/v4"
+    group = urllib.parse.quote("/".join(parts), safe="")
+    lists = [f"{api}/groups/{group}/projects?include_subgroups={'true' if subgroups else 'false'}&with_shared=false"]
+    if len(parts) == 1:
+        lists.append(f"{api}/users/{group}/projects?")
+    found, left = [], {"forks": 0, "archived": 0}
+    for base in lists:
+        try:
+            for page in range(1, GITHUB_CAP // 100 + 1):
+                req = urllib.request.Request(f"{base}&per_page=100&page={page}&order_by=path&sort=asc"
+                                             + ("" if archived else "&archived=false"), headers=headers)
+                with urllib.request.urlopen(req, timeout=60) as r:
+                    batch = json.loads(r.read(32 * 1024 * 1024).decode("utf-8", "replace"))
+                    more = (r.headers.get("X-Next-Page") or "").strip()
+                if not isinstance(batch, list):
+                    raise OSError("the GitLab API sent something other than a list of repos")
+                for p in batch:
+                    # Public ones only: a token can see private and internal repos too, and the mirror is public
+                    if not isinstance(p, dict) or p.get("visibility", "public") != "public" or not isinstance(p.get("web_url"), str):
+                        continue
+                    if p.get("forked_from_project") and not forks:
+                        left["forks"] += 1
+                    elif p.get("archived") and not archived:
+                        left["archived"] += 1
+                    else:
+                        found.append(p["web_url"])
+                if not batch or not more:
+                    break
+            else:
+                print(f"{address}: stopped at {GITHUB_CAP} repos", file=sys.stderr)
+            return list(dict.fromkeys(found)), left
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                continue   # not a group: try a user, if it can be one
+            if e.code == 401:
+                raise OSError(f"{host} refused the GitLab token (expired or wrong?)" if token else f"{host} wants a GitLab token for its API: set GITLAB_TOKEN_FILE")
+            if e.code in (403, 429):
+                raise OSError(f"{host}'s API limit is used up for now" + ("" if token else " (a GitLab token in GITLAB_TOKEN_FILE raises it)"))
+            raise OSError(f"the GitLab API on {host} answered {e.code}")
+    if len(parts) == 1:
+        raise OSError(f"{host} has no user or group named {parts[0]}")
+    return None   # owner/repo or a page inside one: read as a page, as before
+
+
 def listed(path):
     """{owner/repo lowered: (line number, url, still active)} for every address in the list,
     including commented-out ones (repos gone upstream are kept as comments)."""
@@ -541,21 +777,34 @@ def main(argv):
         return 0
     items, files, category, check, dry, now, everything = [], [], None, False, False, False, False
     sources, quiet, limit, origin, trim = [], False, 0, {}, False
+    forks, archived = False, True
     args = iter(argv)
     for a in args:
-        if a in ("-f", "--file", "-c", "--category", "--from"):
+        if a in ("-f", "--file", "-c", "--category", "--from", "-u", "--user", "--org", "--gitlab"):
             value = next(args, None)
             if value is None:
                 print(f"{a} needs a value (see --help)", file=sys.stderr)
                 return 2
             if a == "--from":
                 sources.append(value)
+            elif a in ("-u", "--user", "--org", "--gitlab"):
+                page = owner_source(value, gitlab=a == "--gitlab")
+                if not page:
+                    print(f"{a} {value}: give a GitHub user or organization (octocat, https://github.com/octocat), "
+                          "or a GitLab user or group (--gitlab gitlab-org, https://gitlab.com/gitlab-org/ci-cd); "
+                          "a self-hosted GitLab goes in GITLAB_HOSTS first", file=sys.stderr)
+                    return 2
+                sources.append(page)
             elif a in ("-f", "--file"):
                 files.append(value)
             else:
                 category = value
         elif a == "--trim":
             trim = True
+        elif a == "--forks":
+            forks = True
+        elif a == "--no-archived":
+            archived = False
         elif a == "--check":
             check = True
         elif a == "--sources":
@@ -589,14 +838,25 @@ def main(argv):
     for src in sources:
         address, _, keys_wanted = src.partition("#")
         try:
-            got = forge_repos(address)
+            left = None
+            got = github_repos(address, forks, archived)
+            if got is None:
+                got = gitlab_repos(address, forks, archived)
+            if got is not None:
+                got, left = got
+            else:
+                got = forge_repos(address)
             if got is None:
                 got = repos_in(fetch_source(address), [k for k in keys_wanted.split(",") if k] or None)
         except (OSError, ValueError) as e:
             print(f"cannot read {src}: {getattr(e, 'reason', None) or e}", file=sys.stderr)
             failed_sources += 1
             continue
-        print(f"{src}: {len(got)} repos named")
+        left = left or {}
+        skipped = [f"{n} fork{'s' * (n != 1)}" for n in [left.get("forks", 0)] if n]
+        skipped += [f"{n} archived" for n in [left.get("archived", 0)] if n]
+        print(f"{src}: {len(got)} repos named" + (f" ({' and '.join(skipped)} left out"
+              + ("; --forks takes forks" if left.get("forks") else "") + ")" if skipped and not quiet else ""))
         for u in got:
             origin.setdefault(u, src)
         items.extend(got)
