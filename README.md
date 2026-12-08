@@ -376,7 +376,7 @@ comment. Changes apply at the next hourly run, with these exceptions:
 | `SOURCE_MAX_NEW` | `50` | most new repos `REPO_SOURCES` adds in one run |
 | `AUTO_TRIM` | `0` | `1` = `REPO_SOURCES` doesn't clone copies of repos already here, and new repos that turn out to be copies are retired after the next sync (see [trim](#gitreflector-admin)) |
 | **Sync** | | |
-| `SYNC_JOBS` | `8` | repos checked and fetched at once (and read at once by the stats step) |
+| `SYNC_JOBS` | `8` | repos checked and fetched at once (and read at once by the stats step and by trim) |
 | `CHECK_FIRST` | `1` | ask the host for a repo's refs first (`git ls-remote`) and fetch only when they differ; `0` = fetch every repo every time |
 | `SKIP_EMPTY` | `1` | don't mirror a new repo with no branches or tags upstream; it is asked again every `GONE_RECHECK_HOURS` (existing mirrors are never affected) |
 | `FETCH_PULLS` | `1` | also fetch every pull request's commits (`refs/pull/<n>/head`) |
@@ -553,8 +553,10 @@ sudo gitreflector-admin config KEY VALUE                  # see Settings
   out of `repos.txt`, takes it out of `categories.txt`, moves its folder to
   `<MIRROR_ROOT>/.attic/` (delete it yourself to free space), and records it in
   `/etc/gitreflector/moved.txt` so its cgit pages, clone address and tree view links
-  redirect to the kept copy. Commit counts are cached and counted in parallel, so reruns
-  are quick. Forks with work of their own are left alone. To undo one, move its folder
+  redirect to the kept copy. Commit counts are cached and counted `SYNC_JOBS` at once,
+  and copies at the same commits are counted once, so reruns are quick. All the copies
+  going into one kept mirror are fetched into it together, in one fetch, and different
+  kept mirrors are filled `SYNC_JOBS` at once; a long run prints a progress line every 30s. Forks with work of their own are left alone. To undo one, move its folder
   back, uncomment it, delete its `moved.txt` line and run `trim --redirects`. While its
   `moved.txt` line is there, the sync never clones it again, even if it is listed again
   (`check` and the doctor point such a line out).
