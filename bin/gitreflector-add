@@ -23,8 +23,17 @@ Options:
               In a web page or text, those links. On a Gitea or Forgejo site, the front
               page or /explore/repos takes every public repo on the site, and /<owner>
               that user's or organization's, read from its API. Lists named like ignored, flagged,
-              blocked, spam or malware are never taken. URL#key,key takes repos only from
-              those top-level keys of a JSON file. Implies --check.
+              blocked, spam or malware are never taken, and neither is a repo they name
+              anywhere else in the file, or one whose entry gives a reason like off-topic,
+              thin, no real README, empty, placeholder, no code, spam, lure, fake or malware.
+              URL#key,key takes repos only from those top-level keys of a JSON file. Implies --check.
+  --ignored   with --from (or SOURCE_IGNORED=1 for REPO_SOURCES), also take the entries
+              of a page's ignored lists (ignored, excluded, hidden) whose reason passes the
+              filter above: often forks, tools and notes the page doesn't track. Flagged,
+              blocked, spam and malware lists are still never taken
+  --rejected  with --from or --sources: print the repos already in repos.txt that the page
+              rejects (lists them as flagged, or gives a reason above), as lines for
+              gitreflector-admin block -f; nothing is added or changed
   --user NAME every public repo of the GitHub user or organization NAME (or a link to
               their page), read from GitHub's API with the token in GITHUB_TOKEN_FILE if
               there is one; can be given twice. The same as --from https://github.com/NAME,
@@ -98,6 +107,12 @@ REPO_KEYS = {"repo", "repository", "full_name", "repo_url", "repository_url", "h
 SKIP_KEYS = {"ignored", "ignore", "flagged", "blocked", "blocklist", "denylist", "blacklist", "spam", "malware",
              "excluded", "exclude", "rejected", "banned", "hidden"}
 OWNER_REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}")
+# Of those, the ones that only mean "not tracked here" (--ignored may take what passes the filter)
+SOFT_SKIP_KEYS = {"ignored", "ignore", "excluded", "exclude", "hidden"}
+# A reason a page gives for an entry that marks it as junk: never taken, whatever list it's in
+BAD_REASON = re.compile(r"off[- ]?topic|\bthin\b|no real readme|\bempty\b|placeholder|no code|\bspam|\blure|\bfake|"
+                        r"malware|scam|phish|installer|keyword[- ]stuff|seo\b", re.I)
+REASON_KEYS = ("reason", "why", "note", "status", "verdict", "label", "pattern")
 
 
 def config():
@@ -357,29 +372,115 @@ def blocked(rules, url):
 
 
 def source_settings():
-    """REPO_SOURCES (space-separated addresses), SOURCE_MAX_NEW and AUTO_TRIM from config.env."""
+    """REPO_SOURCES (space-separated addresses), SOURCE_MAX_NEW, AUTO_TRIM and SOURCE_IGNORED from config.env."""
     path = os.environ.get("GITREFLECTOR_CONFIG", "/etc/gitreflector/config.env")
     script = 'set -a; . "$1" >/dev/null; shift; for n; do printf "%s=%s\\0" "$n" "${!n}"; done'
-    out = subprocess.run([shutil.which("bash") or "bash", "-c", script, "config", path, "REPO_SOURCES", "SOURCE_MAX_NEW", "AUTO_TRIM"],
+    out = subprocess.run([shutil.which("bash") or "bash", "-c", script, "config", path, "REPO_SOURCES", "SOURCE_MAX_NEW", "AUTO_TRIM", "SOURCE_IGNORED"],
                          capture_output=True, check=True).stdout
     c = dict(kv.split("=", 1) for kv in out.decode("utf-8", "replace").split("\0") if "=" in kv)
     limit = c.get("SOURCE_MAX_NEW", "").strip()
-    return (c.get("REPO_SOURCES") or "").split(), int(limit) if limit.isdigit() else 50, (c.get("AUTO_TRIM") or "").strip() == "1"
+    return ((c.get("REPO_SOURCES") or "").split(), int(limit) if limit.isdigit() else 50, (c.get("AUTO_TRIM") or "").strip() == "1",
+            (c.get("SOURCE_IGNORED") or "").strip() == "1")
 
 
-def repos_in(text, only=None):
+def entry_reason(d):
+    """The reason text a JSON entry (a dict) gives about itself, joined, or ""."""
+    return " ".join(str(d[k]) for k in REASON_KEYS if isinstance(d.get(k), str))
+
+
+def repo_keys_in(v):
+    """owner/repo (lowered) of every repo a JSON value names, at any depth."""
+    out = []
+
+    def walk(x, key=None):
+        if isinstance(x, dict):
+            for k, y in x.items():
+                walk(y, str(k).lower())
+        elif isinstance(x, list):
+            for y in x:
+                walk(y, key)
+        elif isinstance(x, str):
+            s = x.strip()
+            if key in REPO_KEYS and OWNER_REPO.fullmatch(s):
+                out.append(s.lower())
+            else:
+                out.extend(f"{m[2]}/{m[3]}".lower() for m in REPO_LINK.finditer(s) if m[1] == "github.com")
+                if key in ("members", "repos", "items") and OWNER_REPO.fullmatch(s):
+                    out.append(s.lower())
+    walk(v)
+    return out
+
+
+def rejected_in(data):
+    """{owner/repo lowered: (category, why)} for every repo a JSON file rejects: named in a
+    flagged/blocked/spam/malware list (SKIP_KEYS but not SOFT_SKIP_KEYS), or in an entry whose
+    reason matches BAD_REASON. Categories are gitreflector-admin block's."""
+    out = {}
+
+    def category(text):
+        t = text.lower()
+        if re.search(r"malware|lure|fake|scam|phish|installer|download", t):
+            return "malware"
+        if re.search(r"spam|seo\b|keyword", t):
+            return "spam"
+        if re.search(r"off[- ]?topic", t):
+            return "off-topic"
+        if re.search(r"\bempty\b", t):
+            return "empty"
+        if re.search(r"\bcop(y|ies)\b|re-?upload|clone", t):
+            return "duplicate"
+        if re.search(r"thin|readme|placeholder|no code", t):
+            return "placeholder"
+        return "other"
+
+    def walk(v, key=None, hard=False, hard_why=""):
+        if isinstance(v, dict):
+            why = entry_reason(v)
+            if hard:
+                # The group's own name says what it is ("copies", "download lures"); its reason
+                # is prose that can mention malware in passing, so it only breaks a tie.
+                name = " ".join(str(v.get(k)) for k in ("id", "pattern", "label") if isinstance(v.get(k), str) and v.get(k))
+                cat = category(name)
+                if cat == "other":
+                    cat = category(f"{v.get('reason') or ''} {hard_why or key or ''}")
+                why = f"{key or 'flagged'}: {name or hard_why}"
+                for r in repo_keys_in(v):
+                    out.setdefault(r, (cat, why[:200]))
+                return
+            if why and BAD_REASON.search(why):
+                for r in repo_keys_in({k: x for k, x in v.items() if k.lower() in REPO_KEYS}):
+                    out.setdefault(r, (category(why), why[:200]))
+            for k, x in v.items():
+                k = str(k).lower()
+                walk(x, k, k in SKIP_KEYS and k not in SOFT_SKIP_KEYS, k)
+        elif isinstance(v, list):
+            for x in v:
+                walk(x, key, hard, hard_why)
+        elif isinstance(v, str) and hard:
+            for r in repo_keys_in([v]) + ([v.strip().lower()] if OWNER_REPO.fullmatch(v.strip()) else []):
+                out.setdefault(r, (category(hard_why or key or ""), f"listed as {key}"))
+    walk(data)
+    return out
+
+
+def repos_in(text, only=None, take_ignored=False):
     """Repo addresses named in a page or file, in order, each once (see --from). only: the
-    top-level keys of a JSON file to take repos from (all, when None)."""
+    top-level keys of a JSON file to take repos from (all, when None). take_ignored: also take
+    entries of SOFT_SKIP_KEYS lists that pass the filter (--ignored)."""
     found = []
     try:
         data = json.loads(text)
     except ValueError:
         data = None
+    bad = rejected_in(data) if data is not None else {}
 
     def walk(v, key=None):
-        if key in SKIP_KEYS:
+        if key in SKIP_KEYS and not (take_ignored and key in SOFT_SKIP_KEYS):
             return
         if isinstance(v, dict):
+            why = entry_reason(v)
+            if why and BAD_REASON.search(why):
+                return
             for k, x in v.items():
                 walk(x, str(k).lower())
         elif isinstance(v, list):
@@ -408,6 +509,8 @@ def repos_in(text, only=None):
         try:
             key = normalize(u)[1].lower()
         except ValueError:
+            continue
+        if key in bad:
             continue
         if key not in seen:
             seen.add(key)
@@ -784,13 +887,47 @@ def add_to_category(path, key, repos):
     return new
 
 
+def report_rejected(sources):
+    """--rejected: the repos in repos.txt (still fetched) that the JSON pages in sources reject,
+    as lines for gitreflector-admin block -f. Changes nothing."""
+    if not sources:
+        print("--rejected needs --from URL or --sources", file=sys.stderr)
+        return 2
+    repo_list = config()[0]
+    have = {k: v for k, v in listed(repo_list).items() if v[2]}
+    found, failed = {}, 0
+    for src in sources:
+        address = src.partition("#")[0]
+        try:
+            data = json.loads(fetch_source(address))
+        except (OSError, ValueError) as e:
+            print(f"# cannot read {src} as JSON: {getattr(e, 'reason', None) or e}", file=sys.stderr)
+            failed += 1
+            continue
+        for key, (cat, why) in rejected_in(data).items():
+            if key in have:
+                found.setdefault(key, (cat, why, address))
+    print(f"# Repos in {repo_list} that {', '.join(s.partition('#')[0] for s in sources)} reject{'s' * (len(sources) == 1)}: "
+          f"{len(found)}.\n# Check them, then: sudo gitreflector-admin block [--remove] -n -f THIS_FILE")
+    by_cat = {}
+    for key, (cat, why, _) in found.items():
+        by_cat.setdefault(cat, []).append((have[key][1], why))
+    for cat in sorted(by_cat):
+        print(f"\n# --- {cat} ({len(by_cat[cat])}) ---")
+        for url, why in sorted(by_cat[cat], key=lambda x: x[0].lower()):
+            o, r = url.rstrip("/").split("/")[-2:]
+            why = re.sub(r"[\s#]+", " ", why).strip()
+            print(f"{o}/{r} {cat} # {why}")
+    return 1 if failed else 0
+
+
 def main(argv):
     if any(a in ("-h", "--help") for a in argv):
         print(__doc__.strip())
         return 0
     items, files, category, check, dry, now, everything = [], [], None, False, False, False, False
     sources, quiet, limit, origin, trim = [], False, 0, {}, False
-    forks, archived = False, True
+    forks, archived, take_ignored, report = False, True, False, False
     args = iter(argv)
     for a in args:
         if a in ("-f", "--file", "-c", "--category", "--from", "-u", "--user", "--org", "--gitlab"):
@@ -816,18 +953,24 @@ def main(argv):
             trim = True
         elif a == "--forks":
             forks = True
+        elif a == "--ignored":
+            take_ignored = True
+        elif a == "--rejected":
+            report = True
         elif a == "--no-archived":
             archived = False
         elif a == "--check":
             check = True
         elif a == "--sources":
-            listed_sources, limit, auto_trim = source_settings()
+            listed_sources, limit, auto_trim, src_ignored = source_settings()
+            take_ignored = take_ignored or src_ignored
             trim = trim or auto_trim   # AUTO_TRIM=1: copies are found before they're cloned
             if not listed_sources:
                 return 0   # none set up: nothing to do, quietly (the hourly service runs this)
             sources += listed_sources
             quiet = True
-            wait_for_admin()
+            if "--rejected" not in argv:
+                wait_for_admin()
         elif a in ("-n", "--dry-run"):
             dry = True
         elif a == "--now":
@@ -848,6 +991,8 @@ def main(argv):
         for line in text.splitlines():
             line = line.split("#", 1)[0].strip()
             items.extend(line.split())
+    if report:
+        return report_rejected(sources)
     failed_sources = 0
     for src in sources:
         address, _, keys_wanted = src.partition("#")
@@ -861,7 +1006,7 @@ def main(argv):
             else:
                 got = forge_repos(address)
             if got is None:
-                got = repos_in(fetch_source(address), [k for k in keys_wanted.split(",") if k] or None)
+                got = repos_in(fetch_source(address), [k for k in keys_wanted.split(",") if k] or None, take_ignored)
         except (OSError, ValueError) as e:
             print(f"cannot read {src}: {getattr(e, 'reason', None) or e}", file=sys.stderr)
             failed_sources += 1

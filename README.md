@@ -374,6 +374,7 @@ comment. Changes apply at the next hourly run, with these exceptions:
 | `GITLAB_HOSTS` | | self-hosted GitLab sites (host names, space-separated) whose user and group pages `gitreflector-add` reads like gitlab.com's |
 | `GITLAB_TOKEN_FILE` | `/etc/gitreflector/gitlab-token` | file holding a GitLab token for `gitreflector-add` (optional) |
 | `SOURCE_MAX_NEW` | `50` | most new repos `REPO_SOURCES` adds in one run |
+| `SOURCE_IGNORED` | `0` | `1`: `REPO_SOURCES` also takes ignored entries whose reason passes the filter |
 | `AUTO_TRIM` | `0` | `1` = `REPO_SOURCES` doesn't clone copies of repos already here, and new repos that turn out to be copies are retired after the next sync (see [trim](#gitreflector-admin)) |
 | **Sync** | | |
 | `SYNC_JOBS` | `8` | repos checked and fetched at once (and read at once by the stats step) |
@@ -490,7 +491,12 @@ asks the host first and skips unknown repos; `-n` only shows what would happen.
 - **`--from URL`** takes the repos a web page or JSON file names: `owner/repo` in a
   `repo`, `repository` or `full_name` field, and links to a repo's front page on GitHub,
   GitLab, Codeberg or Bitbucket. Lists named like `ignored`, `flagged`, `blocked`, `spam`
-  or `malware` are never taken; `URL#key,key` takes only those top-level lists. A Gitea or
+  or `malware` are never taken, and neither is a repo those lists name anywhere else in the
+  file, or an entry whose reason says off-topic, thin, no real README, empty, placeholder,
+  no code, spam, lure, fake or malware. `--ignored` (or `SOURCE_IGNORED=1`) also takes
+  entries of `ignored`, `excluded` and `hidden` lists whose reason passes. `--rejected`
+  prints the repos already in `repos.txt` that the page rejects, as lines for
+  `gitreflector-admin block -f`, and changes nothing. `URL#key,key` takes only those top-level lists. A Gitea or
   Forgejo site's front page, `/explore/repos` or `/<owner>` takes every public repo there,
   from its API. Put the address in `REPO_SOURCES` to do this before every sync (at most
   `SOURCE_MAX_NEW` a run). The page decides what you mirror: only use sources you trust.
