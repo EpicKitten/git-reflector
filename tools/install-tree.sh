@@ -32,7 +32,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."   # repo root
 [ "$(id -u)" -eq 0 ] || { echo "run as root"; exit 1; }
-for f in systemd/gitreflector-update.service tools/install-security.sh nginx/security.inc bin/gitreflector-tree bin/gitreflector-github nginx/tree.inc nginx/download.inc tools/nginx-well-known.py tools/install-default-server.sh tools/cgit-sites.sh nginx/home.inc archive/index.html stats/index.html stats/stats.js stats/stats.css bin/gitreflector-stats web/index.html tools/render-homepage.sh; do
+for f in systemd/gitreflector-update.service tools/install-security.sh nginx/security.inc bin/gitreflector-tree bin/gitreflector-github nginx/tree.inc nginx/download.inc tools/nginx-well-known.py tools/install-default-server.sh tools/cgit-sites.sh nginx/home.inc archive/index.html stats/index.html stats/stats.js stats/stats.css bin/gitreflector-stats bin/gitreflector-publish web/index.html tools/render-homepage.sh; do
     [ -f "$f" ] || { echo "ERROR: $f missing (run from the repo)"; exit 1; }
 done
 [ -f systemd/gitreflector-publish.service ] || { echo "ERROR: systemd/gitreflector-publish.service missing (run from the repo)"; exit 1; }
@@ -121,7 +121,7 @@ for mode in "" --tools; do
         break
     fi
 done
-install -m 755 bin/gitreflector-sync bin/gitreflector-github bin/gitreflector-torrent bin/gitreflector-tree bin/gitreflector-stats bin/gitreflector-doctor bin/gitreflector-add bin/gitreflector-admin /usr/local/bin/
+install -m 755 bin/gitreflector-sync bin/gitreflector-github bin/gitreflector-torrent bin/gitreflector-tree bin/gitreflector-stats bin/gitreflector-publish bin/gitreflector-doctor bin/gitreflector-add bin/gitreflector-admin /usr/local/bin/
 install -d /usr/local/share/gitreflector/tree
 install -m 644 tree/* /usr/local/share/gitreflector/tree/
 # The repository's settings, with their comments: gitreflector-admin config reads them

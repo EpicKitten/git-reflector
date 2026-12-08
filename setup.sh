@@ -123,7 +123,7 @@ install -m 644 config.env /etc/gitreflector/config.env
 [ -e "$REPO_LIST" ] || install -m 644 repos.txt "$REPO_LIST"
 # Lets the web user (cgit/git-http-backend) read repos owned by the gitreflector user
 printf '[safe]\n\tdirectory = *\n' > /etc/gitreflector/www-gitconfig
-install -m 755 bin/gitreflector-sync bin/gitreflector-github bin/gitreflector-torrent bin/gitreflector-tree bin/gitreflector-stats bin/gitreflector-doctor bin/gitreflector-add bin/gitreflector-admin /usr/local/bin/
+install -m 755 bin/gitreflector-sync bin/gitreflector-github bin/gitreflector-torrent bin/gitreflector-tree bin/gitreflector-stats bin/gitreflector-publish bin/gitreflector-doctor bin/gitreflector-add bin/gitreflector-admin /usr/local/bin/
 # The repo archive's page; gitreflector-github writes the data next to it
 install -m 644 archive/index.html archive/archive.js "$ARCHIVE_ROOT/"
 # The stats page (/stats/); gitreflector-stats writes its data next to it after each sync
@@ -333,7 +333,7 @@ cat <<EOF
 
 Done. Next steps:
   1. Edit $REPO_LIST
-  2. First run (big repos take a while):  systemctl start --no-block gitreflector.service; journalctl -f -u gitreflector -u gitreflector-publish
+  2. First run (big repos take a while):  systemctl start --no-block gitreflector.service; gitreflector-admin log
      Follow it with:                      journalctl -fu gitreflector
      Check the install any time with:     gitreflector-doctor
   3. TLS:  $(pkg_hint certbot) && certbot --nginx --redirect -d $DOMAIN

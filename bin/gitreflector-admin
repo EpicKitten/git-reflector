@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Site admin: categories, a check of the repo list, a banner on the site, a banlist, and settings.
+"""Site admin: categories, a check of the repo list, a banner on the site, a banlist, settings, and one log of every service.
 
   sudo gitreflector-admin categories                    each category and how many repos it has
   sudo gitreflector-admin categories add KEY "Label" [ICON]
@@ -59,6 +59,16 @@
   sudo gitreflector-admin config KEY on|off|toggle      turn a setting on or off (1 or 0)
   sudo gitreflector-admin config KEY VALUE              set a setting
   sudo gitreflector-admin config KEY --default          comment it out: the scripts' default
+  sudo gitreflector-admin log                           one log of everything git-reflector runs:
+                                                        the self-update, sync, trim, publish
+                                                        (archive, tree, stats, torrent), firewall
+                                                        and Cloudflare jobs; the last 50 lines,
+                                                        then new lines as they come (Ctrl-C ends)
+  sudo gitreflector-admin log sync|publish|update       only that service
+  sudo gitreflector-admin log [-n N] [--since WHEN] [--no-follow]
+                                                        more lines, or from a time ("today",
+                                                        "1 hour ago", "2026-12-08 09:00"), or
+                                                        print them and stop
 
 Categories show in the tree view and cgit after the next hourly build (or run
 sudo -u gitreflector gitreflector-tree). categories import regroups cgit straight away;
@@ -2067,8 +2077,49 @@ def cmd_unblock(cfg, args):
     return 0
 
 
+# Every unit git-reflector installs, so its log is one place: journalctl reads them all
+# at once, in time order, each line marked with the program that wrote it
+LOG_UNITS = {"update": ["gitreflector-update"], "sync": ["gitreflector"], "publish": ["gitreflector-publish"],
+             "firewall": ["gitreflector-firewall"], "cloudflare": ["gitreflector-cloudflare"]}
+LOG_USAGE = "usage: gitreflector-admin log [sync|publish|update|firewall|cloudflare] [-n N] [--since WHEN] [--no-follow]"
+
+
+def cmd_log(_cfg, args):
+    if not shutil.which("journalctl"):
+        die("no journalctl here: in the Docker container everything logs to docker logs "
+            "(docker logs -f <container>)")
+    units, lines, since, follow = [], "50", None, True
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a in LOG_UNITS:
+            units += LOG_UNITS[a]
+        elif a in ("-n", "--lines") and i + 1 < len(args) and args[i + 1].isdigit():
+            lines = args[i + 1]; i += 1
+        elif a == "--since" and i + 1 < len(args):
+            since = args[i + 1]; i += 1
+        elif a == "--no-follow":
+            follow = False
+        else:
+            die(LOG_USAGE, 2)
+        i += 1
+    cmd = ["journalctl", "-o", "short-iso"]
+    for u in units or [u for us in LOG_UNITS.values() for u in us]:
+        cmd += ["-u", u]
+    if since:
+        cmd += ["--since", since]   # from then on, however many lines that is
+    else:
+        cmd += ["-n", lines]
+    if follow:
+        cmd.append("-f")
+    if os.geteuid() != 0:
+        print("(not root: if this shows nothing, run it with sudo)", file=sys.stderr)
+    os.execvp(cmd[0], cmd)
+
+
 COMMANDS = {"categories": cmd_categories, "move": cmd_move, "unsorted": cmd_unsorted, "check": cmd_check, "banner": cmd_banner,
-            "trim": cmd_trim, "config": cmd_config, "block": cmd_block, "unblock": cmd_unblock}
+            "trim": cmd_trim, "config": cmd_config, "block": cmd_block, "unblock": cmd_unblock,
+            "log": cmd_log}
 
 
 def main(argv):
@@ -2081,6 +2132,8 @@ def main(argv):
     if not cmd:
         die(f"unknown command {argv[0]}; there are: {', '.join(COMMANDS)} (see --help)", 2)
     try:
+        if cmd is cmd_log:   # needs nothing from config.env
+            return cmd({}, argv[1:])
         if cmd is cmd_config:   # without reading config.env first: it may be what needs fixing
             return cmd({"config": Path(os.environ.get("GITREFLECTOR_CONFIG", "/etc/gitreflector/config.env"))}, argv[1:])
         return cmd(config(), argv[1:])

@@ -415,7 +415,8 @@ comment. Changes apply at the next hourly run, with these exceptions:
 
 ```sh
 sudo systemctl start --no-block gitreflector.service       # the hourly run, now
-journalctl -f -u gitreflector -u gitreflector-publish      # follow it
+sudo gitreflector-admin log                                # follow it: every service in one log
+sudo gitreflector-admin log publish --since today          # one service, from a time, then follow
 systemctl list-timers gitreflector.timer                   # next run
 sudo gitreflector-doctor                                   # what is wrong, and how to fix it
 ```
@@ -433,6 +434,17 @@ The log shows `NEW`, `GONE`, `EMPTY` and `FAIL` lines per repo, progress every
 and feed are written: how long it took, repos checked per minute, and how many were
 unchanged, updated, new, gone and failed. Repo sizes for the homepage are cached and only
 changed repos are measured again, so the end of a sync is quick.
+
+The publish run (`bin/gitreflector-publish`) logs a line as each of its four steps starts
+and ends (`[2/4] tree: building the tree view...`, `[2/4] tree: done in 41s`), and ends
+with a **PUBLISH DONE** banner: each step's result, how long it took, and its last line.
+
+`gitreflector-admin log` is the one log of everything: the self-update, sync, trim,
+publish, firewall and Cloudflare jobs, in time order, each line marked with the program
+that wrote it. It shows the last 50 lines and follows; `-n N` shows more, `--since WHEN`
+starts from a time ("today", "1 hour ago"), `--no-follow` prints and stops, and `sync`,
+`publish` or `update` shows only that service. It reads the systemd journal (as root, or
+a member of the `systemd-journal` group); in Docker use `docker logs -f` instead.
 
 To run the parts that usually skip:
 
@@ -711,12 +723,13 @@ repos.txt                 example repo list
 categories.txt, milestones.txt, news.txt   example tree view lists
 canary-statement.txt      the warrant canary's wording
 bin/gitreflector-sync     hourly: fetch what changed, record events, write stats and the updates feed
+bin/gitreflector-publish  the publish run: the four steps below in order, logged as each ends
 bin/gitreflector-github   publish run: the repo archive (GitHub API, time-limited)
 bin/gitreflector-tree     publish run: the tree view's pages and data
 bin/gitreflector-stats    publish run: the stats page's data (TREE_ROOT/stats/data.json)
 bin/gitreflector-torrent  publish run, every 12h: snapshot, torrent, magnet link, torrent feed
 bin/gitreflector-add      add repos to the list
-bin/gitreflector-admin    categories, list check, banner, trim, blocklist, settings
+bin/gitreflector-admin    categories, list check, banner, trim, blocklist, settings, log
 bin/gitreflector-doctor   health check with a fix for each problem
 web/                      homepages: index.html (one site), index-multi.html (several domains)
 tree/, stats/, archive/   the tree view, stats and repo archive pages

@@ -9,13 +9,13 @@ A read-only mirror server for public git repos from any git host. There is no
 database, no build step and no package manager. The only daemon is nginx; the rest is
 an hourly systemd oneshot (`gitreflector.service`): `gitreflector-sync` (repos in parallel,
 `SYNC_JOBS`) → `gitreflector-admin trim --auto`, which then starts a second oneshot
-(`gitreflector-publish.service`): `gitreflector-github` → `gitreflector-tree` →
+(`gitreflector-publish.service`, which runs `gitreflector-publish`): `gitreflector-github` → `gitreflector-tree` →
 `gitreflector-stats` → `gitreflector-torrent`. The second runs beside the next sync, so
 anything in it must cope with mirrors changing underneath; the sync and the torrent take
 a per-repo lock (`$STATE_DIR/locks/<owner>@<repo>.lock`, flock) around fetching and linking.
 
 - `bin/`: the hourly jobs, and the admin commands (`gitreflector-add`, `gitreflector-admin`,
-  `gitreflector-doctor`). Bash (`gitreflector-sync`, `gitreflector-torrent`) and
+  `gitreflector-doctor`). Bash (`gitreflector-sync`, `gitreflector-torrent`, `gitreflector-publish`) and
   Python 3 with the standard library only (`gitreflector-tree`, `gitreflector-github`,
   `gitreflector-stats`).
 - `web/`: the homepage. `tree/`: tree view, timeline and contributors pages.
@@ -85,7 +85,7 @@ operator already has.
 There is no test suite. Before committing:
 
 ```sh
-for f in bin/gitreflector-sync bin/gitreflector-torrent bin/gitreflector-doctor update.sh setup*.sh onboard.sh tools/*.sh; do bash -n "$f"; done
+for f in bin/gitreflector-sync bin/gitreflector-torrent bin/gitreflector-publish bin/gitreflector-doctor update.sh setup*.sh onboard.sh tools/*.sh; do bash -n "$f"; done
 python3 -B -m py_compile bin/gitreflector-tree bin/gitreflector-github bin/gitreflector-stats bin/gitreflector-add bin/gitreflector-admin tools/nginx-well-known.py
 node --check tree/*.js archive/archive.js stats/stats.js
 ```
