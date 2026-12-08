@@ -404,7 +404,7 @@ comment. Changes apply at the next hourly run, with these exceptions:
 | `GITHUB_DOWNLOAD_JOBS` | `4` | release files downloaded at once |
 | `GITHUB_TOKEN_FILE` | `/etc/gitreflector/github-token` | file holding a GitHub token |
 | `GITHUB_EVERY_HOURS` | `24` | how often each repo's GitHub data is checked |
-| `GITHUB_MAX_MINUTES` | `30` | longest a repo archive run may take |
+| `GITHUB_MAX_MINUTES` | `15` | longest a repo archive run may take |
 | `FORK_RESCUE` | `5` | forks fetched when a repo disappears (`0` = off) |
 | **Updates** | | |
 | `AUTO_UPDATE` | `1` | update git-reflector from its repository before every sync |
