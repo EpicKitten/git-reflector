@@ -41,7 +41,7 @@ for d in "$@"; do
     [[ "$d" =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ ]] || { echo "ERROR: invalid domain: $d"; exit 1; }
     [[ "$d" != git.* ]] || { echo "ERROR: give main domains only ($d); git.<domain> is added automatically"; exit 1; }
 done
-for f in nginx/gitreflector-common.inc nginx/tree.inc nginx/download.inc web/index-multi.html tools/render-homepage.sh; do
+for f in nginx/gitreflector-common.inc nginx/tree.inc nginx/download.inc web/index-multi.html tools/render-homepage.sh tools/cgit-sites.sh; do
     [ -f "$f" ] || { echo "ERROR: $f missing (run from the repo)"; exit 1; }
 done
 
@@ -132,49 +132,7 @@ if command -v selinuxenabled >/dev/null && selinuxenabled; then
 fi
 
 echo "==> cgit: one look per git subdomain"
-WEB_USER=$(stat -c %U "$CACHE" 2>/dev/null || echo nginx)
-install -d -m 755 "$SITES"
-for d in "$@"; do
-    g=git.$d
-    sites=""
-    for o in "$@"; do
-        if [ "$o" = "$d" ]; then sites+="<b>git.$o</b> &middot; "
-        else sites+="<a href=\"https://git.$o/\">git.$o</a> &middot; "; fi
-    done
-    cat > "/etc/gitreflector/cgit-header-$d.html" <<EOF
-<div style="margin:6px 0 12px;font-size:0.95em">
-  <a href="https://$d/">&larr; Home</a> &middot;
-  <a href="https://$d/torrents/latest.torrent">Latest torrent</a> &middot;
-  <a href="https://$d/torrents/">All torrents</a> &middot;
-  <a href="https://$d/torrents/updates.xml">Updates RSS</a> &middot;
-  <a href="https://$d/torrents/feed.xml">Torrent RSS</a>
-  <span style="float:right">${sites% &middot; }</span>
-</div>
-EOF
-    # cgit can't use variables in these options, so each host gets an include file
-    printf 'root-title=%s\nlogo-link=https://%s/\nheader=/etc/gitreflector/cgit-header-%s.html\n' "$g" "$d" "$d" > "$SITES/$g.conf"
-    install -d -o "$WEB_USER" -g "$WEB_USER" -m 755 "$CACHE/$g"
-done
-set_opt() {   # set_opt key value: replace the line, or add it after root-title
-    if grep -q "^$1=" /etc/cgitrc; then
-        sed -i "s|^$1=.*|$1=$2|" /etc/cgitrc
-    else
-        sed -i "/^root-title=/a $1=$2" /etc/cgitrc
-    fi
-}
-set_opt root-title "Git mirrors"
-set_opt root-desc "Read-only mirrors of public repositories from git hosts"
-set_opt virtual-root "/"
-sed -i '/^logo-link=/d; /^header=/d' /etc/cgitrc   # now set per host
-# shellcheck disable=SC2016  # $HTTP_HOST / $CGIT_REPO_URL are expanded by cgit, not the shell
-{
-    set_opt cache-root "$CACHE/\$HTTP_HOST"      # cgit's cache doesn't separate hosts
-    set_opt clone-url "https://\$HTTP_HOST/git/\$CGIT_REPO_URL.git"
-    grep -q "^include=$SITES/" /etc/cgitrc || sed -i "/^root-desc=/a include=$SITES/\$HTTP_HOST.conf" /etc/cgitrc
-}
-if command -v selinuxenabled >/dev/null && selinuxenabled; then
-    restorecon -R /etc/gitreflector "$CACHE" 2>/dev/null || true
-fi
+tools/cgit-sites.sh "$@"
 
 echo "==> nginx config"
 sed -e "s|@CGIT_STATIC@|$CGIT_STATIC|g" -e "s|@TORRENT_ROOT@|$TORRENT_ROOT|g" \

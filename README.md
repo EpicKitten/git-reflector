@@ -70,6 +70,8 @@ web/index.html         homepage for a single site
 web/index-multi.html   homepage for several domains (links to every domain are filled in)
 tools/render-homepage.sh  writes the homepage with the site's address, title and donations in it (one per domain)
 tools/split-domains.sh homepage on <domain>, cgit on git.<domain>, for one or more domains
+tools/cgit-sites.sh    each git.<domain>'s own cgit title, Home link and logo link (split-domains.sh,
+                       update.sh and setup.sh run it on a server with several domains)
 onboard.sh             guided first install: asks the questions, then runs setup, certbot and the rest
 update.sh              update a running server from this checkout (no rebuild);
                        --auto: what the self-update runs before every sync
@@ -292,8 +294,10 @@ rejects the new config. At the end it prints the commands to undo it.
 - **Adding or removing a domain later:** run the script again with the whole new list.
   It writes the nginx config from scratch each time, so a domain you leave out is
   dropped.
-- **Updates** keep the layout: `update.sh` sees it and writes one homepage per domain
-  named in the nginx config.
+- **Updates** keep the layout: `update.sh` sees it, writes one homepage per domain
+  named in the nginx config, and puts back each `git.<domain>`'s cgit settings
+  (`tools/cgit-sites.sh`) if `/etc/cgitrc` was written for one site again. Running
+  `setup.sh` again keeps the layout too: it leaves the nginx config as it is.
 - cgit's page cache is kept per name (`cache-root=/var/cache/cgit/$HTTP_HOST`), and
   each `git.<domain>` has its own title and header in `/etc/gitreflector/cgit-sites/`
   and `/etc/gitreflector/cgit-header-<domain>.html`. Running the script again rewrites

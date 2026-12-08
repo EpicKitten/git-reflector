@@ -608,6 +608,22 @@ if [ -r /etc/cgitrc ]; then
     cache=$(sed -n 's/^cache-root=//p' /etc/cgitrc | tail -1); cache=${cache%/\$HTTP_HOST}
     [ -n "$cache" ] && [ ! -d "$cache" ] && warn "cgit's cache folder $cache is missing, so every page is rendered again" "install -d -o <web user> $cache"
     grep -q '\.cgit-count\.conf' /etc/cgitrc || warn "cgit's subtitle doesn't show the number of repos" "run update.sh"
+    # Several domains: each git.<domain> has its own title, Home link and logo link from
+    # cgit-sites/<host>.conf; with the one-site /etc/cgitrc they lead back to cgit itself
+    if [ -f /etc/nginx/gitreflector-common.inc ] && [ -f /etc/nginx/conf.d/gitreflector.conf ]; then
+        if ! grep -qxF 'include=/etc/gitreflector/cgit-sites/$HTTP_HOST.conf' /etc/cgitrc ||
+           grep -q '^logo-link=\|^header=' /etc/cgitrc || ! grep -qx 'virtual-root=/' /etc/cgitrc; then
+            bad "cgit is set up for one site: on every git.<domain> its Home link and logo lead back to cgit, not the homepage" \
+                "run update.sh (it puts back each domain's cgit settings), or sudo tools/cgit-sites.sh <every domain, the main one first>"
+        else
+            missing=""
+            for g in $(sed -n 's/^[[:space:]]*server_name[[:space:]]\+\([^;]*\);.*/\1/p' /etc/nginx/conf.d/gitreflector.conf | tr ' ' '\n' | grep '^git\.' | sort -u); do
+                [ -f "/etc/gitreflector/cgit-sites/$g.conf" ] || missing+=" $g"
+            done
+            if [ -n "$missing" ]; then warn "no cgit settings for$missing, so its Home link and logo don't lead to its homepage" "run update.sh"
+            else ok "cgit: every git.<domain> links back to its own homepage"; fi
+        fi
+    fi
 else
     bad "/etc/cgitrc is missing" "re-run setup"
 fi
