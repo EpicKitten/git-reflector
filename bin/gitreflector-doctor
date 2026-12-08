@@ -70,18 +70,19 @@ for k in MIRROR_ROOT SNAPSHOT_ROOT TORRENT_ROOT STATE_DIR; do
 done
 TREE_ROOT=${TREE_ROOT:-/srv/www/tree} ARCHIVE_ROOT=${ARCHIVE_ROOT:-/srv/archive}
 # Settings added since this config.env was written: the scripts use their defaults, and
-# update.sh adds the ones that matter; gitreflector-admin config shows them all
+# every update adds them (gitreflector-admin config --fill); commented-out ones stay as they are
 example=""
 for f in /usr/local/share/gitreflector/config.env /opt/gitreflector/config.env; do [ -r "$f" ] && example=$f && break; done
 if [ -n "$example" ]; then
     newer=$(comm -23 <(sed -n 's/^#\{0,1\}\([A-Z][A-Z0-9_]*\)=.*/\1/p' "$example" | sort -u) \
-                     <(sed -n 's/^[[:space:]]*#\{0,1\}[[:space:]]*\([A-Z][A-Z0-9_]*\)=.*/\1/p' "$CONFIG" | sort -u))
+                     <(sed -n 's/^[[:space:]]*#\{0,1\}[[:space:]]*\([A-Z][A-Z0-9_]*\)=.*/\1/p' "$CONFIG" | sort -u) \
+            | grep -vx -e DOMAIN -e SCHEME $([ "$in_docker" = 1 ] && echo "-e AUTO_UPDATE"))
     if [ -n "$newer" ]; then
         nn=$(grep -c . <<<"$newer")
         some=$(head -n 8 <<<"$newer" | tr '\n' ' '); some=${some% }
         [ "$nn" -gt 8 ] && some="$some ..."
-        info "$(plural "$nn" setting) not in $CONFIG, so at their defaults: $some"
-        info "(gitreflector-admin config lists them all; sudo gitreflector-admin config KEY VALUE sets one)"
+        warn "$(plural "$nn" setting) missing from $CONFIG (the scripts use their defaults): $some" \
+             "$(if [ "$in_docker" = 1 ]; then echo "add them with their defaults: gitreflector-admin config --fill"; else echo "the next update adds them with their defaults, or now: sudo gitreflector-admin config --fill"; fi)"
     fi
 fi
 # The homepage's title, subtitle and donations are written into the page when it is made:
