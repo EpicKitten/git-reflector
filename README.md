@@ -401,6 +401,7 @@ comment. Changes apply at the next hourly run, with these exceptions:
 | **Repo archive** | | |
 | `SAVE_RELEASES`, `SAVE_ISSUES`, `SAVE_FORKS` | `1` | what the repo archive saves |
 | `RELEASE_MAX_MB` | `2048` | release files bigger than this are listed, not saved |
+| `GITHUB_DOWNLOAD_JOBS` | `4` | release files downloaded at once |
 | `GITHUB_TOKEN_FILE` | `/etc/gitreflector/github-token` | file holding a GitHub token |
 | `GITHUB_EVERY_HOURS` | `24` | how often each repo's GitHub data is checked |
 | `GITHUB_MAX_MINUTES` | `30` | longest a repo archive run may take |
@@ -438,6 +439,10 @@ changed repos are measured again, so the end of a sync is quick.
 The publish run (`bin/gitreflector-publish`) logs a line as each of its four steps starts
 and ends (`[2/4] tree: building the tree view...`, `[2/4] tree: done in 41s`), and ends
 with a **PUBLISH DONE** banner: each step's result, how long it took, and its last line.
+The GitHub step says how many repos are due when it starts, then a progress line at least
+once a minute (`120 of 870 repos`, files saved, requests made, GitHub's rate limit left and
+when it resets, minutes used of `GITHUB_MAX_MINUTES`), with lines for big downloads, long
+issue lists and fork fetches, so a quiet log means it really is stuck.
 
 `gitreflector-admin log` is the one log of everything: the self-update, sync, trim,
 publish, firewall and Cloudflare jobs, in time order, each line marked with the program
@@ -681,8 +686,12 @@ For GitHub repos, `bin/gitreflector-github` saves under `/srv/archive/<owner>/<r
 release files (checked against GitHub's SHA-256 where given; files over
 `RELEASE_MAX_MB` are only listed), issues and pull requests with every comment, repo
 details, and forks. Nothing is deleted: what goes upstream stays, marked with when it
-went. Each run stops after `GITHUB_MAX_MINUTES` and carries on next time; each repo is
-checked every `GITHUB_EVERY_HOURS`. When a repo disappears, up to `FORK_RESCUE` of its
+went. Each run first checks every due repo (details, the release list, issues, forks: API
+requests only), then downloads the release files still missing across all repos, newest
+release first, `GITHUB_DOWNLOAD_JOBS` at a time, with the time that is left. So a repo with
+gigabytes of releases can't hold up the checks of the others. Each run stops after
+`GITHUB_MAX_MINUTES` and carries on next time; a file cut off there is kept as `.part`
+and resumed. Each repo is checked every `GITHUB_EVERY_HOURS`. When a repo disappears, up to `FORK_RESCUE` of its
 forks are fetched into its mirror under `refs/forks/<owner>/heads/`, and the archive page
 names the fork with the most new work. Release files and snapshots are served as
 downloads only, so an uploaded `.html` or `.svg` can never run as a page of the site.
