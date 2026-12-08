@@ -30,10 +30,8 @@ case "${1:-}" in
         else echo exit-code > "$RUN/publish.result"; fi
         exit "$rc" ;;
     --publish-steps)
-        /usr/local/bin/gitreflector-github || log "gitreflector-github failed (going on)"
-        /usr/local/bin/gitreflector-tree || log "gitreflector-tree failed (going on)"
-        /usr/local/bin/gitreflector-stats || log "gitreflector-stats failed (going on)"
-        exec /usr/local/bin/gitreflector-torrent ;;
+        # github, tree, stats, torrent, each logged as it starts and ends; as in the unit
+        exec /usr/local/bin/gitreflector-publish ;;
     "")
         exec 9>"$RUN/run.lock"
         if ! flock -n 9; then log "a run is going already"; exit 0; fi

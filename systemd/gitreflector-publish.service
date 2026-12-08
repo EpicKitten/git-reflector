@@ -1,5 +1,5 @@
 [Unit]
-Description=Save GitHub releases and issues, build the tree view and stats, and publish the snapshot torrent
+Description=git-reflector publish: GitHub archive, tree view, stats, torrent
 # Started by gitreflector.service when its sync ends. It runs beside the next sync rather
 # than in front of it: the torrent takes each repo's lock while it hard-links it.
 After=network-online.target
@@ -14,12 +14,11 @@ IOSchedulingClass=idle
 # A first torrent of a big mirror can checksum for hours; nothing waits on it
 TimeoutStartSec=6h
 TimeoutStopSec=30s
-# Leading "-": go on even if one step fails
-ExecStart=-/usr/local/bin/gitreflector-github
-ExecStart=-/usr/local/bin/gitreflector-tree
-# The stats page's data (/stats/), from what the steps above left
-ExecStart=-/usr/local/bin/gitreflector-stats
-ExecStart=/usr/local/bin/gitreflector-torrent
+# In order: gitreflector-github (GitHub releases, issues and repo info), gitreflector-tree,
+# gitreflector-stats, gitreflector-torrent. It logs each step as it starts and ends, and a
+# PUBLISH DONE banner at the end. A failed archive, tree or stats step doesn't stop it; the
+# unit fails only when the torrent does.
+ExecStart=/usr/local/bin/gitreflector-publish
 
 NoNewPrivileges=yes
 PrivateTmp=yes
