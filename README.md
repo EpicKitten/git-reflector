@@ -737,6 +737,7 @@ again.
 | `KEEP_REWRITTEN` | `1` | keep force-pushed and deleted work under `refs/archive/` |
 | `FETCH_TIMEOUT` | `1800` | seconds before a single fetch is abandoned (a transfer under 1 KB/s for a minute ends sooner) |
 | `SYNC_JOBS` | `8` | repos checked and fetched at once |
+| `SKIP_EMPTY` | `1` | don't mirror a new repo that has no branches or tags upstream; it is asked again every `GONE_RECHECK_HOURS` and mirrored once something is pushed (existing mirrors are never affected) |
 | `CHECK_FIRST` | `1` | ask the git host for a repo's refs first (`git ls-remote`) and fetch only when they differ; `0` = fetch every repo every time |
 | `GONE_RECHECK_HOURS` | `24` | how often to recheck repos gone upstream |
 | `PROGRESS_EVERY` | `5` | log a progress line every N repos |

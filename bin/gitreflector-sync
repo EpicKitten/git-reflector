@@ -131,6 +131,8 @@ ALERT_PCT=${DISK_ALERT_PERCENT:-10}
 # Repos found deleted/private/taken down upstream get a marker here and are only
 # re-checked every GONE_RECHECK_HOURS, instead of failing every hour.
 GONE_DIR="${STATE_DIR:-/var/lib/gitreflector}/gone"
+# New repos found empty upstream (SKIP_EMPTY=1), and when they were last asked
+EMPTY_DIR="${STATE_DIR:-/var/lib/gitreflector}/empty"
 mkdir -p "$GONE_DIR"
 failed=0 ok=0 gone=0 i=0 low_space=0
 total=$(grep -cvE '^[[:space:]]*(#|$)' "$REPO_LIST" || true)
@@ -231,6 +233,25 @@ sync_repo() {
     # half-made repo behind.
     new=0 work="$dir"
     if [ ! -d "$dir" ]; then
+        # SKIP_EMPTY=1: a new repo with no branches or tags upstream (often spam, or made
+        # and never used) is not mirrored. It is asked again every GONE_RECHECK_HOURS, and
+        # mirrored as soon as something is pushed to it.
+        if [ "${SKIP_EMPTY:-1}" = 1 ]; then
+            empty="$EMPTY_DIR/$owner@$repo"
+            if [ -f "$empty" ] && [ -n "$(find "$empty" -mmin -$(( ${GONE_RECHECK_HOURS:-24} * 60 )))" ]; then
+                result "ok empty"; return
+            fi
+            # Only a clear answer counts: if the git host can't be asked, the fetch below
+            # finds out why (gone, taken down, or a network problem)
+            if heads=$(timeout -k 10 "${CHECK_TIMEOUT:-60}" git ls-remote "$url" 2>/dev/null); then
+                if ! grep -qE $'\trefs/(heads|tags)/' <<<"$heads"; then
+                    [ -f "$empty" ] || log "EMPTY $owner/$repo: no branches or tags upstream; not mirrored (SKIP_EMPTY=1), asked again in ${GONE_RECHECK_HOURS:-24}h"
+                    mkdir -p "$EMPTY_DIR"; touch "$empty"
+                    result "ok empty"; return
+                fi
+            fi
+            rm -f "$empty"
+        fi
         free_mb=$(df -Pm "$MIRROR_ROOT" | awk 'NR==2 {print $4}')
         if [ "$free_mb" -lt "${MIN_FREE_MB:-2048}" ]; then
             log "SKIP $owner/$repo: only ${free_mb} MB free (MIN_FREE_MB=${MIN_FREE_MB:-2048})"
