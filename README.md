@@ -376,7 +376,7 @@ comment. Changes apply at the next hourly run, with these exceptions:
 | `SOURCE_MAX_NEW` | `50` | most new repos `REPO_SOURCES` adds in one run |
 | `AUTO_TRIM` | `0` | `1` = `REPO_SOURCES` doesn't clone copies of repos already here, and new repos that turn out to be copies are retired after the next sync (see [trim](#gitreflector-admin)) |
 | **Sync** | | |
-| `SYNC_JOBS` | `8` | repos checked and fetched at once |
+| `SYNC_JOBS` | `8` | repos checked and fetched at once (and read at once by the stats step) |
 | `CHECK_FIRST` | `1` | ask the host for a repo's refs first (`git ls-remote`) and fetch only when they differ; `0` = fetch every repo every time |
 | `SKIP_EMPTY` | `1` | don't mirror a new repo with no branches or tags upstream; it is asked again every `GONE_RECHECK_HOURS` (existing mirrors are never affected) |
 | `FETCH_PULLS` | `1` | also fetch every pull request's commits (`refs/pull/<n>/head`) |
@@ -723,7 +723,9 @@ Three optional files next to `config.env` are read at every build:
 - `news.txt`: `<time> | good, bad or neutral | <title> | <link or note>`, drawn as a
   coloured dashed line and listed in the timeline's News panel.
 
-The stats page's data comes from `bin/gitreflector-stats` after the tree build.
+The stats page's data comes from `bin/gitreflector-stats` after the tree build. It reads
+`SYNC_JOBS` mirrors at once, takes only ref names from each (no objects), and keeps each
+branch tip's commit date in `$STATE_DIR/stats/heads.json`, so only new tips are read again.
 
 ## Warrant canary and `/.well-known/`
 

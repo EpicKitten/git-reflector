@@ -11,7 +11,8 @@ event log and the files the other hourly jobs publish; it changes none of them.
 
 Which repos failed to sync is not published: only how many (the journal has the rest).
 Repos taken off repos.txt are noticed by comparing it with the last run's copy, kept in
-$STATE_DIR/stats/. Repos in blocklist.txt never show as added or removed.
+$STATE_DIR/stats/, with each branch tip's commit date (heads.json), so a run only reads
+the commits that are new since the last one. Repos in blocklist.txt never show as added or removed.
 """
 import fnmatch
 import json
@@ -22,6 +23,7 @@ import subprocess
 import sys
 import time
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -34,6 +36,8 @@ IN_BRACKETS = re.compile(r"[ \t]*<\s*" + EMAIL.pattern + r"\s*>")
 LIST = 10
 # The record of repos added to and taken off repos.txt keeps this many lines
 KEEP_CHANGES = 1000
+# A progress line at most this often (seconds), so a long run shows it is moving
+PROGRESS_EVERY = 30
 # A commit dated further ahead than this is a wrong clock, not the latest commit
 FUTURE = 86400
 UNITS = {"B": 1, "KB": 1024, "MB": 1024 ** 2, "GB": 1024 ** 3, "TB": 1024 ** 4}
@@ -64,7 +68,7 @@ def clean(text):
 def config():
     """Settings from config.env, read the way the shell scripts read it."""
     path = os.environ.get("GITREFLECTOR_CONFIG", "/etc/gitreflector/config.env")
-    names = ["MIRROR_ROOT", "STATE_DIR", "TREE_ROOT", "TORRENT_ROOT", "ARCHIVE_ROOT", "REPO_LIST", "CGIT_URL", "DOMAIN"]
+    names = ["MIRROR_ROOT", "STATE_DIR", "TREE_ROOT", "TORRENT_ROOT", "ARCHIVE_ROOT", "REPO_LIST", "CGIT_URL", "DOMAIN", "SYNC_JOBS"]
     script = 'set -a; . "$1" >/dev/null; shift; for n; do printf "%s=%s\\0" "$n" "${!n}"; done'
     bash = shutil.which("bash") or "bash"
     out = subprocess.run([bash, "-c", script, "config", path, *names], capture_output=True, check=True).stdout
@@ -84,6 +88,8 @@ def config():
         "cgit": site_cgit(c.get("CGIT_URL") or "/repos/", c.get("DOMAIN", "")),
         "moved": etc / "moved.txt",
         "blocklist": etc / "blocklist.txt",
+        # Mirrors read at once: as many as the sync fetches at once
+        "jobs": max(1, int(c["SYNC_JOBS"])) if (c.get("SYNC_JOBS") or "").isdigit() else 8,
     }
 
 
@@ -302,29 +308,79 @@ def size_of(path):
         return 0
 
 
-def scan(mirrors, now):
-    """Counts every mirror's refs, and finds each one's newest commit on a branch."""
-    totals = Counter()
-    newest = {}
-    for repo, path in mirrors.items():
-        out = git(path, "for-each-ref", "--format=%(refname)%00%(committerdate:unix)%00%(objectname)",
-                  "refs/heads", "refs/tags", "refs/pull", "refs/archive")
-        best = None
+def read_refs(path, known):
+    """One mirror's ref counts, and its newest commit on a branch as (time, branch, oid).
+
+    Only the ref names and the ids they point at are read, which git takes from its ref
+    files without opening a single object. Asking for every ref's commit date made git
+    read the commit behind each one, refs/pull and tags included (hundreds of thousands
+    of objects, spread over every mirror's packs, every hour). Now only branch tips need a
+    date, and a tip already seen keeps the date from the last run (known, {oid: time}):
+    a commit's date never changes. Returns (counts, best, {oid: time} for its tips)."""
+    counts = Counter()
+    heads = {}
+    out = git(path, "for-each-ref", "--format=%(objectname) %(refname)",
+              "refs/heads", "refs/tags", "refs/pull", "refs/archive")
+    for line in out.splitlines():
+        oid, _, ref = line.partition(" ")
+        if ref.startswith("refs/heads/"):
+            counts["branches"] += 1
+            heads[ref[11:]] = oid
+        elif ref.startswith("refs/tags/"):
+            counts["tags"] += 1
+        elif ref.startswith("refs/pull/") and ref.endswith("/head"):
+            counts["pulls"] += 1
+        elif ref.startswith("refs/archive/"):
+            counts["kept"] += 1
+    dates = {oid: known[oid] for oid in heads.values() if oid in known}
+    if len(dates) < len(set(heads.values())):   # a new tip: date the branches (only these commits are read)
+        out = git(path, "for-each-ref", "--format=%(objectname) %(committerdate:unix)", "refs/heads")
         for line in out.splitlines():
-            ref, date, oid = (line.split("\0") + ["", ""])[:3]
-            if ref.startswith("refs/heads/"):
-                totals["branches"] += 1
-                t = int(date) if date.isdigit() else 0
+            oid, _, date = line.partition(" ")
+            dates[oid] = int(date) if date.isdigit() else 0
+    return counts, heads, dates
+
+
+def scan(cfg, mirrors, now):
+    """Counts every mirror's refs, and finds each one's newest commit on a branch.
+    cfg["jobs"] mirrors are read at once; the branch tips' dates are kept for the next run
+    in $STATE_DIR/stats/heads.json."""
+    cache_file = cfg["work"] / "heads.json"
+    cache = read_json(cache_file)
+    totals = Counter()
+    newest, keep = {}, {}
+    start = shown = time.time()
+    done = dated = 0
+    jobs = min(cfg["jobs"], max(len(mirrors), 1))
+    log(f"reading the refs of {len(mirrors)} mirrors, {jobs} at a time")
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        work = {pool.submit(read_refs, path, cache.get(repo) if isinstance(cache.get(repo), dict) else {}): repo
+                for repo, path in mirrors.items()}
+        for f in as_completed(work):
+            repo = work[f]
+            counts, heads, dates = f.result()
+            totals.update(counts)
+            old = cache.get(repo) if isinstance(cache.get(repo), dict) else {}
+            if any(oid not in old for oid in dates):
+                dated += 1
+            keep[repo] = {oid: dates.get(oid, 0) for oid in heads.values()}
+            best = None
+            for branch, oid in heads.items():
+                t = dates.get(oid, 0)
                 if t and t <= now + FUTURE and (best is None or t > best[0]):
-                    best = (t, ref[11:], oid)
-            elif ref.startswith("refs/tags/"):
-                totals["tags"] += 1
-            elif ref.startswith("refs/pull/") and ref.endswith("/head"):
-                totals["pulls"] += 1
-            elif ref.startswith("refs/archive/"):
-                totals["kept"] += 1
-        if best:
-            newest[repo] = best
+                    best = (t, branch, oid)
+            if best:
+                newest[repo] = best
+            done += 1
+            if time.time() - shown >= PROGRESS_EVERY and done < len(mirrors):
+                shown = time.time()
+                log(f"refs: {done} of {len(mirrors)} mirrors read, {time.time() - start:.0f}s")
+    try:
+        write_json(cache_file, keep)
+    except OSError as e:
+        log(f"WARN could not save {cache_file}: {e}")
+    log(f"refs: {len(mirrors)} mirrors read in {time.time() - start:.0f}s "
+        f"({dated} with new branch tips, the rest from the last run)")
     return totals, newest
 
 
@@ -344,7 +400,7 @@ def build(cfg):
     changes = track_list(cfg, now_list, now)
     log_rows = events(cfg["events"])
     retired = moved(cfg["moved"])
-    totals, newest = scan(mirrors, now)
+    totals, newest = scan(cfg, mirrors, now)
 
     # The latest commit across every mirror, and the repos with the newest commits
     recent = sorted(newest.items(), key=lambda kv: (-kv[1][0], kv[0].lower()))[:LIST]
