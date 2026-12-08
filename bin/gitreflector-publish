@@ -40,12 +40,33 @@ trap 'rm -f "$out"' EXIT
 # Stopped (systemctl stop, shutdown): say so, so the log doesn't just end mid-step
 trap 'log "stopped during the ${cur:-?} step after $(dur $((SECONDS - started)))"; exit 143' TERM INT HUP
 
+# STATE_DIR from config.env, for the two files below
+CONFIG=${GITREFLECTOR_CONFIG:-/etc/gitreflector/config.env}
+STATE_DIR=$( (. "$CONFIG" >/dev/null 2>&1; printf '%s' "${STATE_DIR:-}") ) || STATE_DIR=""
+STATE_DIR=${STATE_DIR:-/var/lib/gitreflector}
+# A gitreflector-admin task that moves or deletes mirrors holds this lock while it works:
+# wait for it, up to an hour, rather than read the mirrors under it (see gitreflector-sync)
+ADMIN_LOCK="$STATE_DIR/locks/admin.lock"
+if command -v flock >/dev/null && [ -r "$ADMIN_LOCK" ] && ! flock -s -n "$ADMIN_LOCK" true; then
+    log "waiting for gitreflector-admin ($(head -c 200 "$ADMIN_LOCK" 2>/dev/null)) to finish"
+    if ! flock -s -w 3600 "$ADMIN_LOCK" true; then
+        log "SKIP the gitreflector-admin task still runs after an hour; the next sync starts another run"
+        exit 0
+    fi
+fi
+# The step running now (number, of how many, name, since when), for gitreflector-admin,
+# which says what it is waiting for. Gone when the run ends.
+STEP_FILE="$STATE_DIR/publish-step"
+[ -d "$STATE_DIR" ] && [ -w "$STATE_DIR" ] || STEP_FILE=""
+trap 'rm -f "$out" ${STEP_FILE:+"$STEP_FILE"}' EXIT
+
 started=$SECONDS
 n=${#steps[@]} i=0 rc=0
 log "start: ${steps[*]}"
 for s in "${steps[@]}"; do
     i=$((i + 1)) cur=$s
     log "[$i/$n] $s: ${what[$s]}..."
+    [ -z "$STEP_FILE" ] || echo "$i $n $s $(date +%s)" > "$STEP_FILE" 2>/dev/null || true
     t0=$SECONDS
     # Shown as it comes, and kept to take the step's last line as its summary
     "$BIN/gitreflector-$s" 2>&1 | tee "$out"

@@ -147,6 +147,20 @@ fi
 EMPTY_DIR="${STATE_DIR:-/var/lib/gitreflector}/empty"
 mkdir -p "$GONE_DIR"
 failed=0 ok=0 gone=0 i=0 low_space=0
+# A gitreflector-admin task that moves or deletes mirrors (trim --apply, block --remove,
+# unpack --apply) holds this lock while it works: wait for it, up to an hour, rather than
+# fetch under it. The admin task checks that no sync runs before it starts, so the lock
+# only has to be free now, not held for the whole sync.
+ADMIN_LOCK="${STATE_DIR:-/var/lib/gitreflector}/locks/admin.lock"
+if command -v flock >/dev/null && [ -r "$ADMIN_LOCK" ] && ! flock -s -n "$ADMIN_LOCK" true; then
+    log "waiting for gitreflector-admin ($(head -c 200 "$ADMIN_LOCK" 2>/dev/null)) to finish before syncing"
+    if ! flock -s -w 3600 "$ADMIN_LOCK" true; then
+        log "SKIP the gitreflector-admin task still runs after an hour; syncing next hour"
+        exit 0
+    fi
+    log "gitreflector-admin is done; syncing"
+fi
+
 total=$(grep -cvE '^[[:space:]]*(#|$)' "$REPO_LIST" || true)
 log "sync start: $total repos"
 
