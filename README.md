@@ -438,6 +438,10 @@ changed repos are measured again, so the end of a sync is quick.
 The publish run (`bin/gitreflector-publish`) logs a line as each of its four steps starts
 and ends (`[2/4] tree: building the tree view...`, `[2/4] tree: done in 41s`), and ends
 with a **PUBLISH DONE** banner: each step's result, how long it took, and its last line.
+The GitHub step says how many repos are due when it starts, then a progress line at least
+once a minute (`120 of 870 repos`, files saved, requests made, GitHub's rate limit left and
+when it resets, minutes used of `GITHUB_MAX_MINUTES`), with lines for big downloads, long
+issue lists and fork fetches, so a quiet log means it really is stuck.
 
 `gitreflector-admin log` is the one log of everything: the self-update, sync, trim,
 publish, firewall and Cloudflare jobs, in time order, each line marked with the program

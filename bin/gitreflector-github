@@ -48,6 +48,12 @@ REPO_FIELDS = ("full_name", "description", "homepage", "topics", "stargazers_cou
                "fork", "default_branch", "has_wiki", "html_url", "language", "size")
 
 
+# A progress line at most this often (seconds), so a long run shows it is moving
+PROGRESS_EVERY = 60
+# Downloads at least this big get a line when they start, and progress while they run
+BIG_FILE = 50 << 20
+
+
 class RateLimited(Exception):
     pass
 
@@ -190,6 +196,13 @@ class Api:
         except (urllib.error.URLError, TimeoutError, ValueError) as e:
             raise RuntimeError(f"GET {url}: {e}")
 
+    def limit_text(self):
+        """How many requests GitHub still allows, and when that resets, as far as known."""
+        if self.remaining is None:
+            return "rate limit not known yet"
+        reset = f", resets {datetime.fromtimestamp(self.reset, timezone.utc):%H:%M} UTC" if self.reset else ""
+        return f"rate limit {self.remaining} left{reset}"
+
     def note(self, headers):
         if headers and headers.get("X-RateLimit-Remaining") is not None:
             self.remaining = int(headers["X-RateLimit-Remaining"])
@@ -202,8 +215,12 @@ class Api:
 
     def pages(self, url, etag=None):
         """Every item of a paged list; (None, etag) when the first page is unchanged."""
-        items, first = [], True
+        items, first, what = [], True, url.split("?")[0]
+        shown = time.time()
         while url:
+            if time.time() - shown >= PROGRESS_EVERY:   # a long list (thousands of issues)
+                shown = time.time()
+                log(f"{what}: {len(items)} read so far, {self.limit_text()}")
             status, data, tag, url = self.get(url, etag if first else None)
             if first:
                 if status == 304:
@@ -333,12 +350,20 @@ class Archiver:
         h, size = hashlib.sha256(), 0
         # No token here: the file host is not GitHub's API, and public files need none.
         req = urllib.request.Request(a["url"], headers={"User-Agent": "git-reflector"})
+        big = a["size"] >= BIG_FILE
+        if big:
+            log(f"{name}: downloading {a['name']} ({a['size'] >> 20} MB)")
+        started = shown = time.time()
         try:
             with urllib.request.urlopen(req, timeout=120) as r, open(tmp, "wb") as f:
                 while chunk := r.read(1 << 20):
                     f.write(chunk)
                     h.update(chunk)
                     size += len(chunk)
+                    if time.time() - shown >= PROGRESS_EVERY:
+                        shown = time.time()
+                        log(f"{name}: {a['name']}: {size >> 20} of {a['size'] >> 20} MB "
+                            f"({size / max(1, shown - started) / 1e6:.1f} MB/s)")
         except (urllib.error.URLError, TimeoutError, OSError) as e:
             tmp.unlink(missing_ok=True)
             log(f"{name}: could not download {a['name']}: {e}")
@@ -354,6 +379,8 @@ class Archiver:
         a.pop("skipped", None)
         self.saved_files += 1
         self.saved_bytes += size
+        if big:
+            log(f"{name}: saved {a['name']} in {time.time() - started:.0f}s")
 
     def announce(self, name, st, releases):
         """One feed entry per new release, once its files are saved (or given up on)."""
@@ -377,7 +404,7 @@ class Archiver:
     def issues(self, name, d, st):
         owner, repo = name.split("/")
         saved = {i["number"]: i for i in read_json(d / "issues.json", [])}
-        changed = False
+        changed, read, shown = False, 0, time.time()
         try:
             # Oldest change first, so a run that stops halfway still moves "since" forward.
             for kind in ("issues", "comments"):
@@ -386,9 +413,14 @@ class Archiver:
                 url = f"/repos/{owner}/{repo}/{path}?per_page=100&sort=updated&direction=asc" + \
                       ("&state=all" if kind == "issues" else "") + (f"&since={since}" if since else "")
                 while url:
+                    if time.time() - shown >= PROGRESS_EVERY:   # thousands of issues on a first pass
+                        shown = time.time()
+                        log(f"{name}: {read} issues and comments read so far ({kind} updated to "
+                            f"{st.get(f'{kind}_since') or 'the start'}), {self.api.limit_text()}")
                     status, data, _, url = self.api.get(url)
                     if status != 200:
                         break
+                    read += len(data or [])
                     for x in data or []:
                         changed = True
                         if kind == "issues":
@@ -447,6 +479,7 @@ class Archiver:
             tried += 1
             fowner = f["full_name"].split("/")[0]
             url = f"{self.cfg['web']}/{f['full_name']}.git"
+            log(f"{name}: gone upstream; fetching fork {f['full_name']} to look for newer commits")
             git = ["git", "--git-dir", str(mirror)]
             try:
                 p = subprocess.run([*git, "fetch", "--quiet", "--no-tags", "--prune", url,
@@ -514,9 +547,16 @@ def main():
         todo = sorted(due, key=lambda n: arch.state.get(n, {}).get("checked", 0))
     if not cfg["token"]:
         log("no token (GITHUB_TOKEN_FILE): limited to 60 requests an hour, so this goes slowly")
-    done, stopped = 0, ""
+    if picked:
+        log(f"{len(todo)} repos asked for, no time limit")
+    elif todo:
+        log(f"{len(todo)} of {len(names)} repos due (each is checked every {cfg['every'] // 3600}h); "
+            f"stops after {cfg['minutes']} min (GITHUB_MAX_MINUTES) and carries on next run")
+    else:
+        log(f"none of {len(names)} repos due yet (each is checked every {cfg['every'] // 3600}h)")
+    done, stopped, shown = 0, "", time.time()
     try:
-        for n in todo:
+        for i, n in enumerate(todo, 1):
             try:
                 arch.repo(n)
                 done += 1
@@ -524,6 +564,12 @@ def main():
                 log(f"{n}: {e}")
             finally:
                 arch.save_state()
+            if time.time() - shown >= PROGRESS_EVERY and i < len(todo):
+                shown = time.time()
+                log(f"{i} of {len(todo)} repos ({n}), {arch.saved_files} files saved "
+                    f"({arch.saved_bytes / 1e6:.1f} MB), {api.calls} requests, {api.limit_text()}, "
+                    f"{(shown - start) / 60:.0f} of {cfg['minutes']} min" if not picked else
+                    f"{i} of {len(todo)} repos ({n}), {api.calls} requests, {api.limit_text()}")
     except OutOfTime:
         stopped = f"time limit reached ({cfg['minutes']} min); carrying on next run"
     except RateLimited:
@@ -532,7 +578,8 @@ def main():
     arch.index(sorted(set(names) | set(picked), key=str.lower))
     left = len(todo) - done
     log(f"{done} repos checked, {arch.saved_files} files saved ({arch.saved_bytes / 1e6:.1f} MB), "
-        f"{api.calls} requests in {time.time() - start:.0f}s" + (f"; {left} left: {stopped}" if left else ""))
+        f"{api.calls} requests in {time.time() - start:.0f}s, {api.limit_text()}"
+        + (f"; {left} left: {stopped}" if left else ""))
     return 0
 
 
