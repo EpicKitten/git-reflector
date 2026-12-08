@@ -15,6 +15,10 @@
 #   gitreflector-stats in the hourly run, after the tree build
 # - adds the repo archive (/archive/): gitreflector-github after the sync, its page,
 #   settings and folder, and serves upstream files (releases, snapshots) as downloads only
+# - tells browsers and Cloudflare never to keep the homepage (gitreflector-home.inc), so
+#   every domain shows the page this update writes
+# - one ReadWritePaths=/srv for the service when the mirrors and snapshots share /srv,
+#   so torrent snapshots are hard links, not full copies
 # - serves /.well-known/ from /srv/www/home/.well-known/ (missing files still go to
 #   cgit) and moves the warrant canary there
 # - builds the tree view once (NO_BUILD=1: leave it to the next sync); if it is
@@ -28,7 +32,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."   # repo root
 [ "$(id -u)" -eq 0 ] || { echo "run as root"; exit 1; }
-for f in systemd/gitreflector-update.service tools/install-security.sh nginx/security.inc bin/gitreflector-tree bin/gitreflector-github nginx/tree.inc nginx/download.inc tools/nginx-well-known.py tools/install-default-server.sh archive/index.html stats/index.html stats/stats.js stats/stats.css bin/gitreflector-stats web/index.html tools/render-homepage.sh; do
+for f in systemd/gitreflector-update.service tools/install-security.sh nginx/security.inc bin/gitreflector-tree bin/gitreflector-github nginx/tree.inc nginx/download.inc tools/nginx-well-known.py tools/install-default-server.sh nginx/home.inc archive/index.html stats/index.html stats/stats.js stats/stats.css bin/gitreflector-stats web/index.html tools/render-homepage.sh; do
     [ -f "$f" ] || { echo "ERROR: $f missing (run from the repo)"; exit 1; }
 done
 [ -f systemd/gitreflector-publish.service ] || { echo "ERROR: systemd/gitreflector-publish.service missing (run from the repo)"; exit 1; }
@@ -190,6 +194,18 @@ for f in /etc/nginx/conf.d/gitreflector.conf /etc/nginx/sites-available/gitrefle
         echo "!!  $f: could not add @gitreflector_rest; missing files in /.well-known/ will"
         echo "    give errors until a 'location @gitreflector_rest { ... }' is added by hand"
     fi
+done
+# The homepage is never cached (gitreflector-home.inc, written by install-security.sh
+# --files above): without it Cloudflare and browsers could keep an old page for hours
+for f in /etc/nginx/conf.d/gitreflector.conf /etc/nginx/sites-available/gitreflector; do
+    [ -f "$f" ] || continue
+    grep -q 'gitreflector-\(tree\|common\)\.inc' "$f" || continue
+    grep -q 'gitreflector-home.inc' "$f" && continue
+    grep -Eq '^[[:space:]]*location = / \{' "$f" || continue
+    [ -e "$f.bak-$stamp" ] || cp -p "$f" "$f.bak-$stamp"
+    sed -i -E "s|^([[:space:]]*)location = / \{|&\n\1    include /etc/nginx/gitreflector-home.inc;|" "$f"
+    changed+=("$f")
+    echo "    $f: the homepage is never cached (every domain shows a new page at once)"
 done
 if ! nginx -t; then
     echo "!!  nginx rejected the config; restoring"
@@ -366,6 +382,23 @@ for need in "$TREE_ROOT" "$ARCHIVE_ROOT"; do
         echo "    $need added to ReadWritePaths"
     fi
 done
+# Each folder in ReadWritePaths= is its own mount inside the service, and hard links
+# can't cross mounts: mirrors and snapshots listed apart make every torrent snapshot a
+# full copy. When both are under /srv on one filesystem (as setup.sh does it), list
+# /srv once instead of the folders under it.
+if [[ "${MIRROR_ROOT:-}" == /srv/* && "${SNAPSHOT_ROOT:-}" == /srv/* ]] &&
+   [ -d "$MIRROR_ROOT" ] && [ -d "$SNAPSHOT_ROOT" ] &&
+   [ "$(stat -c %d "$MIRROR_ROOT")" = "$(stat -c %d "$SNAPSHOT_ROOT")" ] &&
+   [ "$(stat -c %d /srv)" = "$(stat -c %d "$MIRROR_ROOT")" ]; then
+    rw=$(sed -n 's/^ReadWritePaths=//p' "$UNIT" | head -n 1)
+    if [ -n "$rw" ] && [[ " $rw " != *" /srv "* ]]; then
+        rw_new="/srv"
+        for p in $rw; do [[ "$p" == /srv/* ]] || rw_new+=" $p"; done
+        cp -p "$UNIT" "$UNIT.bak-$stamp"
+        sed -i "s|^ReadWritePaths=.*|ReadWritePaths=$rw_new|" "$UNIT"
+        echo "    ReadWritePaths: $rw_new (was: $rw), so torrent snapshots hard-link the mirrors instead of copying them"
+    fi
+fi
 systemctl daemon-reload
 # The publish service gets the same ReadWritePaths= as the sync (one mount for mirrors
 # and snapshots, so hard links work), whatever they are here. Rewritten on every update,

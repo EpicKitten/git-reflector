@@ -49,7 +49,9 @@ SEC_INC=/etc/nginx/gitreflector-security.inc
 } > "$HSTS_INC.new"
 mv "$HSTS_INC.new" "$HSTS_INC"; chmod 644 "$HSTS_INC"
 install -m 644 nginx/security.inc "$SEC_INC"
-[ "$selinux" = 1 ] && restorecon "$HSTS_INC" "$SEC_INC" 2>/dev/null || true
+HOME_INC=/etc/nginx/gitreflector-home.inc   # the homepage's location: never cached
+install -m 644 nginx/home.inc "$HOME_INC"
+[ "$selinux" = 1 ] && restorecon "$HSTS_INC" "$SEC_INC" "$HOME_INC" 2>/dev/null || true
 [ "$files_only" = 1 ] && exit 0
 
 reload_nginx() { systemctl reload nginx 2>/dev/null || true; }

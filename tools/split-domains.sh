@@ -219,6 +219,7 @@ $tls
 
     location = / {
         root $HOME_DIR;
+        include /etc/nginx/gitreflector-home.inc;
         try_files /index-\$host.html /index.html =404;
     }
     # The repo browser lives on $g; old links follow it there

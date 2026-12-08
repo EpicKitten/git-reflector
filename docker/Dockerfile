@@ -42,6 +42,7 @@ RUN set -eux; \
     install -m 644 docker/nginx.conf /etc/nginx/nginx.conf; \
     install -m 644 nginx/download.inc /etc/nginx/gitreflector-download.inc; \
     install -m 644 nginx/security.inc /etc/nginx/gitreflector-security.inc; \
+    install -m 644 nginx/home.inc /etc/nginx/gitreflector-home.inc; \
     # Files filled in from config.env at every start live in /run/gitreflector (tmpfs);
     # these links keep them where the scripts and the doctor look for them.
     ln -sf /run/gitreflector/cgitrc /etc/cgitrc; \

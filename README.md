@@ -62,8 +62,9 @@ systemd/               gitreflector.service + .timer (the sync), gitreflector-pu
                        gitreflector-cloudflare.service + .timer)
 nginx/                 the single-site config (gitreflector.conf), the shared
                        include used by the multi-domain setup (gitreflector-common.inc),
-                       the tree view's locations (tree.inc) and the security headers
-                       every server block includes (security.inc)
+                       the tree view's locations (tree.inc), the security headers
+                       every server block includes (security.inc) and the homepage's
+                       headers (home.inc: never cached, so every domain shows a new page)
 cgit/                  cgitrc template and the header bar snippet
 web/index.html         homepage for a single site
 web/index-multi.html   homepage for several domains (links to every domain are filled in)
@@ -158,6 +159,14 @@ without touching anything you set yourself (and puts back whatever nginx rejects
   type nginx gives them (`nosniff`), other sites can't put the pages in a frame
   (`X-Frame-Options`), and links out carry only the site's name (`Referrer-Policy`). The
   tree view, archive and downloads keep their own, stricter headers.
+- **The homepage is never kept** (`/etc/nginx/gitreflector-home.inc`, in the homepage's
+  location): it is sent with `Cache-Control: no-cache`, so browsers and Cloudflare ask
+  again each time (a quick 304 when nothing changed) and every domain shows the page the
+  last update wrote. Without it, a zone's Browser Cache TTL or a cache rule could keep an
+  old homepage on one domain for hours. It also says `no-transform`, and the page's
+  script has `data-cfasync="false"`, so Cloudflare's Rocket Loader leaves the script
+  alone: rewritten, it is blocked by the page's Content-Security-Policy and the sync
+  panel never shows. Turn Rocket Loader off in every zone (Speed, Optimization).
 - **HSTS** (off unless you turn it on): with `SCHEME=https` and `HSTS_MAX_AGE` set to a
   number of seconds (`31536000` is a year), browsers are told to come back over HTTPS only
   for that long. Turn it on only once HTTPS is there to stay.
@@ -1016,10 +1025,11 @@ It looks at:
   `config.env` (at their defaults), and whether the homepage shows `SITE_TITLE`,
   `SITE_SUBTITLE` and the donation addresses as `config.env` has them
 - **Programs:** git (2.32+), Python (3.9+), the OS release (as `tools/check-os.sh`), curl,
-  nginx, mktorrent, cgit (and, when a mirror is a SHA-256 repository, that this cgit can
-  show it), git-reflector's own commands and the templates `gitreflector-admin config` uses
-- **User and folders:** the `gitreflector` user can write every folder, and mirrors and
-  snapshots share a filesystem
+  nginx, mktorrent, cgit, git-reflector's own commands and the templates
+  `gitreflector-admin config` uses
+- **User and folders:** the `gitreflector` user can write every folder, mirrors and
+  snapshots share a filesystem (and one mount in the service's `ReadWritePaths=`), and
+  every mirror file belongs to the service, so snapshots can hard-link it
 - **Disk:** free space against `DISK_ALERT_PERCENT`, `MIN_FREE_PERCENT` and
   `MIN_FREE_MB`, half-built or set-aside repos, stray copies such as `mirrors.partial`,
   copies `trim` retired to `.attic/` (folder sizes show their progress in a terminal and give up after 2 minutes there, 10 seconds elsewhere; `DOCTOR_DU_SECONDS` sets the limit)
@@ -1037,6 +1047,11 @@ It looks at:
   doesn't matter; port 80 in the Docker image), the TLS certificate's expiry, and that a
   request for an unknown name or the bare IP address gets no answer and no certificate
   naming the site (the catch-all from `tools/install-default-server.sh`)
+- **Homepage:** every domain has its own page, written since the last update; nginx
+  serves it with `Cache-Control: no-cache`; and what visitors get through DNS and
+  Cloudflare is that same page (each page names its version in a
+  `<meta name="gitreflector-page">` tag), with a hint to purge Cloudflare's cache if not;
+  and that Cloudflare's Rocket Loader isn't rewriting the page's script
 - **Security:** nginx's version hidden, the security headers and HSTS, the homepage's
   Content-Security-Policy, plain HTTP sending visitors on to HTTPS, TLS 1.0 and 1.1
   refused; behind Cloudflare, visitors' own addresses, the firewall loaded and how old

@@ -200,6 +200,32 @@ if [ -d "${MIRROR_ROOT:-}" ] && [ -d "${SNAPSHOT_ROOT:-}" ]; then
         bad "MIRROR_ROOT and SNAPSHOT_ROOT are on different filesystems: each snapshot would be a full copy" \
             "move SNAPSHOT_ROOT onto the same filesystem and mount as MIRROR_ROOT"
     fi
+    # The kernel (fs.protected_hardlinks) won't let the service hard-link a file it
+    # doesn't own and can't write, so a mirror file owned by someone else (left by git
+    # run as root) is copied into every snapshot instead
+    if [ "$(id -u)" = 0 ] && id "$USER_" >/dev/null 2>&1; then
+        others=$(timeout 60 find "$MIRROR_ROOT" -xdev -type f ! -user "$USER_" -print 2>/dev/null | head -n 1000 | wc -l)
+        if [ "$others" -gt 0 ]; then
+            warn "$( [ "$others" -ge 1000 ] && echo "1000 or more" || echo "$others") files in $MIRROR_ROOT aren't owned by $USER_: snapshots copy them instead of hard-linking, and slow the hourly run" \
+                 "sudo chown -R $USER_:$USER_ $MIRROR_ROOT"
+        else
+            ok "every mirror file belongs to $USER_ (snapshots can hard-link them)"
+        fi
+    fi
+    unit=/etc/systemd/system/gitreflector.service
+    if [ -f "$unit" ] && [ "$(stat -c %d "$MIRROR_ROOT")" = "$(stat -c %d "$SNAPSHOT_ROOT")" ]; then
+        # Each folder in ReadWritePaths= is its own mount inside the service: hard links
+        # can't cross from one to another
+        rw_m="" rw_s=""
+        for p in $(sed -n 's/^ReadWritePaths=//p' "$unit"); do
+            [[ "$MIRROR_ROOT" == "$p" || "$MIRROR_ROOT" == "$p"/* ]] && [ ${#p} -gt ${#rw_m} ] && rw_m=$p
+            [[ "$SNAPSHOT_ROOT" == "$p" || "$SNAPSHOT_ROOT" == "$p"/* ]] && [ ${#p} -gt ${#rw_s} ] && rw_s=$p
+        done
+        if [ -n "$rw_m" ] && [ "$rw_m" != "$rw_s" ]; then
+            warn "gitreflector.service lists $rw_m and ${rw_s:-SNAPSHOT_ROOT} apart in ReadWritePaths=, so each is its own mount and snapshots are copied, not hard-linked" \
+                 "put one folder holding both (such as /srv) in ReadWritePaths= in $unit, then systemctl daemon-reload"
+        fi
+    fi
 fi
 
 # --- Disk -----------------------------------------------------------------------
@@ -641,6 +667,80 @@ if have curl && have nginx && [ -n "${DOMAIN:-}" ]; then
         fi
     fi
 fi
+
+# --- Homepage --------------------------------------------------------------------
+# Every update writes the homepage again, one page per domain with several domains
+# (tools/render-homepage.sh). Each domain should show the page written here: nginx must
+# serve it with Cache-Control: no-cache (gitreflector-home.inc), and nothing in front
+# (Cloudflare, a cache rule) may keep an older copy. Each page names its version in a
+# <meta name="gitreflector-page"> tag, so the copies can be compared.
+head_ "Homepage"
+page_ver() { sed -n 's/.*<meta name="gitreflector-page" content="\([0-9a-f]*\)">.*/\1/p' | head -n 1; }
+MULTI_CONF=/etc/nginx/conf.d/gitreflector.conf
+home_sites=() multi=0
+if [ -f /etc/nginx/gitreflector-common.inc ] && [ -f "$MULTI_CONF" ]; then
+    multi=1
+    mapfile -t home_sites < <(sed -n 's/^[[:space:]]*server_name[[:space:]]\+\([^;]*\);.*/\1/p' "$MULTI_CONF" |
+                              tr ' ' '\n' | grep -E '^[A-Za-z0-9.-]+$' | grep -v '^git\.' | awk '!seen[$0]++')
+elif [ -n "${DOMAIN:-}" ]; then
+    home_sites=("$DOMAIN")
+fi
+tmpl=/usr/local/share/gitreflector/web/index.html
+[ "$multi" = 1 ] && tmpl=/usr/local/share/gitreflector/web/index-multi.html
+render_hint="$([ "$in_docker" = 1 ] && echo "restart the container" || echo "sudo /usr/local/share/gitreflector/tools/render-homepage.sh again (update.sh does it too)")"
+if [ "$in_docker" = 0 ] && [ ! -f /etc/nginx/gitreflector-home.inc ]; then
+    warn "no /etc/nginx/gitreflector-home.inc: browsers and Cloudflare may keep an old homepage" "run update.sh"
+fi
+for d in "${home_sites[@]}"; do
+    f=$HOME_ROOT/index.html
+    [ "$multi" = 1 ] && f=$HOME_ROOT/index-$d.html
+    if [ ! -r "$f" ]; then
+        bad "$d has no homepage of its own ($f is missing)" "$render_hint"
+        continue
+    fi
+    if [ -r "$tmpl" ] && [ "$f" -ot "$tmpl" ]; then
+        warn "$d: $f is older than the installed page ($tmpl), so it shows the page from before the last update" "$render_hint"
+    fi
+    want=$(page_ver < "$f")
+    have curl || continue
+    # What nginx here serves for this name
+    port=443 web=${SCHEME:-https}
+    [ "$web" = http ] || [ "$in_docker" = 1 ] && port=80 web=http
+    resp=$(curl -sk -D - --max-time 15 --resolve "$d:$port:127.0.0.1" "$web://$d/" 2>/dev/null | tr -d '\r')
+    if [ -z "$resp" ]; then
+        info "$d: nginx here didn't answer, so its homepage wasn't checked (see Web above)"
+        continue
+    fi
+    local_ver=$(page_ver <<<"$resp")
+    if ! grep -qi '^cache-control:.*no-cache' <<<"$resp"; then
+        warn "$d: the homepage is sent without Cache-Control: no-cache, so Cloudflare and browsers may keep an old copy for hours" "run update.sh (it adds /etc/nginx/gitreflector-home.inc to the homepage's location)"
+    fi
+    if [ -n "$want" ] && [ "$local_ver" != "$want" ]; then
+        warn "$d: nginx serves a different page than $f (another server block for $d?)" "nginx -T 2>/dev/null | grep -n 'server_name.*$d\\|root\\|try_files /index'"
+        continue
+    fi
+    # What visitors get, through DNS and whatever is in front (Cloudflare)
+    [ "$in_docker" = 1 ] && continue
+    pub=$(curl -s -D - --max-time 15 "${SCHEME:-https}://$d/" 2>/dev/null | tr -d '\r')
+    if [ -z "$pub" ]; then
+        info "$d: ${SCHEME:-https}://$d/ didn't answer from here, so what visitors get wasn't checked"
+        continue
+    fi
+    pub_ver=$(page_ver <<<"$pub")
+    # Cloudflare's Rocket Loader rewrites the page's script so its own loader runs it,
+    # which the page's Content-Security-Policy blocks: the sync panel never shows
+    if grep -q 'rocket-loader' <<<"$pub"; then
+        warn "$d: Cloudflare's Rocket Loader is on, and the homepage's script (the sync panel) is blocked by it" \
+             "turn off Rocket Loader in Cloudflare ($d zone: Speed, Optimization, Content Optimization), and run update.sh"
+    fi
+    if [ -n "$want" ] && [ "$pub_ver" != "$want" ]; then
+        cf=$(sed -n 's/^cf-cache-status:[[:space:]]*//Ip' <<<"$pub" | head -n 1)
+        warn "$d: visitors get an older homepage than this server has${cf:+ (Cloudflare: cf-cache-status $cf)}" \
+             "purge the cache in Cloudflare ($d zone: Caching, Configuration, Purge Everything), and check Caching, Cache Rules and Rules, Page Rules for one that caches the homepage"
+    else
+        ok "$d shows the current homepage"
+    fi
+done
 
 # --- Security --------------------------------------------------------------------
 # What tools/install-security.sh and tools/cloudflare.sh set up (setup and update.sh run
