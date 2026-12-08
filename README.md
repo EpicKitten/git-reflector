@@ -525,6 +525,7 @@ sudo gitreflector-admin block [-n] owner/repo https://host/owner -c spam -m "SEO
 sudo gitreflector-admin block [-n] -f ~/bad-repos.txt     # every repo in a file (- for stdin)
 sudo gitreflector-admin block --remove [-n] owner/repo    # ... and delete them from disk
 sudo gitreflector-admin unblock owner/repo
+sudo gitreflector-admin unpack owner/archive [--map FILE] [--apply]   # split an archive of several projects
 sudo gitreflector-admin config KEY VALUE                  # see Settings
 ```
 
@@ -582,6 +583,22 @@ sudo gitreflector-admin config KEY VALUE                  # see Settings
   question, `-n` only lists), and won't run during a sync. The tree view drops it at the
   next build; the torrent snapshot keeps it until the next one, and torrents already
   published can't be changed.
+
+- **Unpack** is for a mirror that is itself an archive of other projects, each on its own
+  branches (`<project>/main`, `<project>/branch/<name>`, `<project>/pr/<n>`, tags
+  `<project>/<tag>`), often with their issues in `github-export/<project>/data/` (GitHub
+  API objects, gzipped JSON Lines). It sends each project to its original address: from
+  `--map FILE` (`<project> <address or owner/repo>` per line, `<project> -` to skip one),
+  or else from the archive's README table. A project with no mirror here becomes one,
+  with main, its branches, pull requests and tags as the original had them, and its
+  address goes in `repos.txt`: the sync follows it if it's still up and keeps it as an
+  archived copy if not. A project already mirrored gets only the refs it lacks, under
+  `refs/imported/<archive owner>/<archive repo>/<project>/` (hidden in cgit; `git clone
+  --mirror` has them). Issues and comments the repo archive lacks are added to its
+  `issues.json`, never replacing what's there. Blocked addresses are skipped. Without
+  `--apply` it only shows the plan; it won't run during a sync, and it changes nothing
+  in the archive itself, so afterwards the archive can be blocked without losing what it
+  carried. Running it again only adds what's new.
 
 ### gitreflector-doctor
 

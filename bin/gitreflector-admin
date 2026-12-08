@@ -54,6 +54,10 @@
                                                         all the fields, and publish the list
                                                         (update.sh does this for you)
   sudo gitreflector-admin unblock ENTRY ...             allow them again
+  sudo gitreflector-admin unpack OWNER/REPO [--map FILE] [--apply]
+                                                        split a mirror that bundles several projects
+                                                        (one per <project>/main branch) into the
+                                                        projects' own mirrors, with their issues
   gitreflector-admin config                             every setting in config.env
   gitreflector-admin config KEY                         one setting: what it does and its value
   sudo gitreflector-admin config KEY on|off|toggle      turn a setting on or off (1 or 0)
@@ -94,6 +98,19 @@ copies in the attic, its repo archive, its branches that trim kept in another mi
 page cache. The tree view drops it at its next build; the torrent snapshot keeps it until
 the next one. It shows what it will delete and asks you to type yes.
 
+unpack is for a mirror that is itself an archive of other projects, each kept on its own
+branches: <project>/main, <project>/branch/<name>, <project>/pr/<n> and tags <project>/<tag>,
+with issues in github-export/<project>/data/ (GitHub API objects, gzipped JSON Lines). Each
+project goes to the address its map gives (a --map file of "<project> <address>" lines, - to
+skip one; without it, the archive's README table). A project with no mirror here becomes one:
+main, its branches, pull requests and tags as the original had them, its address added to
+repos.txt, so the sync follows it if it's still up and keeps it as an archived copy if not. A
+project already mirrored gets the archive's refs it lacks under
+refs/imported/<archive owner>/<archive repo>/<project>/ (cgit shows only branches and tags;
+git clone --mirror gets them). Issues and comments the repo archive lacks are added to
+<ARCHIVE_ROOT>/<owner>/<repo>/issues.json. Nothing is removed, from the archive or anywhere
+else, so once it's done the archive can be blocked without losing anything it carried.
+
 config only knows the settings in the repository's config.env (installed as
 /usr/local/share/gitreflector/config.env), so a misspelt name is caught; a setting your
 config.env lacks is added with its comment. Settings that setup also writes into nginx,
@@ -101,6 +118,7 @@ cgit and the service (DOMAIN, SCHEME, the folders, REPO_LIST, SEED_WITH_TRANSMIS
 are changed by running setup again, not here.
 """
 import fnmatch
+import gzip
 import hashlib
 import json
 import os
@@ -2117,9 +2135,292 @@ def cmd_log(_cfg, args):
     os.execvp(cmd[0], cmd)
 
 
+# --- unpack: an archive mirror that bundles several projects --------------------
+
+ARCHIVE_ROW = re.compile(r"^\|\s*\[`([^`/]+)/?`\][^|]*\|[^|]*\|\s*`([A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100})`")
+
+
+def unpack_map(folder, path):
+    """{project: address or None (skip)} from a --map file, or from the README table of the
+    archive's default branch (| [`folder/`](folder) | Project | `owner/repo` ... |)."""
+    out = {}
+    if path:
+        try:
+            text = sys.stdin.read() if path == "-" else Path(path).read_text("utf-8")
+        except (OSError, UnicodeDecodeError) as e:
+            die(f"cannot read {path}: {e}", 2)
+        for n, line in enumerate(text.splitlines(), 1):
+            f = line.split("#", 1)[0].split()
+            if not f:
+                continue
+            if len(f) != 2:
+                die(f"{path} line {n}: want '<project> <address>' (or '<project> -' to skip it)", 2)
+            if f[1] == "-":
+                out[f[0]] = None
+                continue
+            url = f[1] if URL.match(f[1]) else f"https://github.com/{f[1]}" if REPO.fullmatch(f[1]) else None
+            if not url or not owner_repo(url):
+                die(f"{path} line {n}: {f[1]!r} is not an address or owner/repo", 2)
+            out[f[0]] = url
+        return out
+    try:
+        readme = git_out(folder, "show", "HEAD:README.md")
+    except RuntimeError:
+        return out
+    for line in readme.splitlines():
+        m = ARCHIVE_ROW.match(line.strip())
+        if m:
+            out.setdefault(m.group(1), f"https://github.com/{m.group(2)}")
+    return out
+
+
+def export_items(folder, project, refs):
+    """(issues, comments) as GitHub API objects from the archive's export of a project: the
+    default branch's github-export/<project>/data/, or the <project>/github-export branch."""
+    places = [("HEAD", f"github-export/{project}/data/")]
+    if f"refs/heads/{project}/github-export" in refs:
+        branch = f"refs/heads/{project}/github-export"
+        try:
+            names = git_out(folder, "ls-tree", "-r", "--name-only", branch).splitlines()
+        except RuntimeError:
+            names = []
+        places += [(branch, n[:-len("issues_and_prs.jsonl.gz")]) for n in names if n.endswith("issues_and_prs.jsonl.gz")]
+    for rev, base in places:
+        got = []
+        for name in ("issues_and_prs.jsonl.gz", "issue_comments.jsonl.gz"):
+            p = subprocess.run([*as_owner(folder), "git", "--git-dir", str(folder), "show", f"{rev}:{base}{name}"],
+                               capture_output=True)
+            if p.returncode:
+                got.append(None)
+                continue
+            try:
+                lines = gzip.decompress(p.stdout).decode("utf-8", "replace").splitlines()
+                got.append([json.loads(l) for l in lines if l.strip()])
+            except (OSError, EOFError, ValueError):
+                got.append(None)
+        if got[0] is not None:
+            return got[0], got[1] or []
+    return [], []
+
+
+def merge_issues(path, issues, comments):
+    """Adds to issues.json (gitreflector-github's form) the issues and comments it lacks; what
+    it already has is left as it is. Returns (items, issues added, comments added)."""
+    try:
+        saved = {i["number"]: i for i in json.loads(path.read_text("utf-8"))}
+    except (OSError, ValueError, KeyError, TypeError):
+        saved = {}
+    new_i = new_c = 0
+    for x in issues:
+        if not isinstance(x, dict) or not isinstance(x.get("number"), int) or x["number"] in saved:
+            continue
+        saved[x["number"]] = {"comments": [], "number": x["number"], "title": x.get("title") or "",
+                              "state": x.get("state"), "pull": "pull_request" in x,
+                              "user": (x.get("user") or {}).get("login"),
+                              "labels": [l.get("name") for l in x.get("labels") or [] if isinstance(l, dict)],
+                              "created_at": x.get("created_at"), "updated_at": x.get("updated_at"),
+                              "closed_at": x.get("closed_at"), "body": x.get("body") or "", "html_url": x.get("html_url")}
+        new_i += 1
+    for x in comments:
+        if not isinstance(x, dict) or "id" not in x:
+            continue
+        try:
+            num = int((x.get("issue_url") or "0").rsplit("/", 1)[-1] or 0)
+        except ValueError:
+            continue
+        i = saved.setdefault(num, {"number": num, "title": "", "comments": []})
+        have = {c.get("id") for c in i.setdefault("comments", [])}
+        if x["id"] in have:
+            continue
+        i["comments"].append({"id": x["id"], "user": (x.get("user") or {}).get("login"), "created_at": x.get("created_at"),
+                              "updated_at": x.get("updated_at"), "body": x.get("body") or ""})
+        i["comments"].sort(key=lambda c: c.get("created_at") or "")
+        new_c += 1
+    return sorted(saved.values(), key=lambda i: -i["number"]), new_i, new_c
+
+
+def write_new_json(path, data, like):
+    """New file, then rename (torrent snapshots hard-link the old one), owned like `like`."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.part")
+    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+        json.dump(data, f, ensure_ascii=False, separators=(",", ":"))
+    os.chmod(tmp, 0o644)
+    chown_like(tmp, like)
+    os.replace(tmp, path)
+
+
+def chown_like(path, like):
+    """Gives path (and everything under it) the owner of `like`, when we're root."""
+    if os.geteuid() != 0 or not like.exists():
+        return
+    st = like.stat()
+    for p in [path, *(path.rglob("*") if path.is_dir() else [])]:
+        try:
+            os.lchown(p, st.st_uid, st.st_gid)
+        except OSError:
+            pass
+
+
+def cmd_unpack(cfg, args):
+    usage = "usage: gitreflector-admin unpack OWNER/REPO [--map FILE] [--apply]"
+    apply, mapfile, rest = False, None, []
+    it = iter(args)
+    for a in it:
+        if a == "--apply":
+            apply = True
+        elif a in ("--map", "-m"):
+            mapfile = next(it, None) or die(usage, 2)
+        elif a.startswith("-"):
+            die(usage, 2)
+        else:
+            rest.append(a)
+    if len(rest) != 1:
+        die(usage, 2)
+    name = rest[0].strip("/").removesuffix(".git")
+    if not REPO.fullmatch(name):
+        die(f"{name!r} is not owner/repo", 2)
+    src = cfg["mirrors"] / f"{name}.git"
+    if not (src / "HEAD").is_file():
+        die(f"no mirror {name} here ({src})")
+    if apply and shutil.which("systemctl") and hourly_running():
+        die("the hourly sync, or the tree view and torrent after it, is running right now; try again when it's done"
+            " (systemctl status gitreflector gitreflector-publish)")
+    aowner, arepo = name.split("/")
+    refs = dict(l.split(" ", 1)[::-1] for l in git_out(src, "for-each-ref", "--format=%(objectname) %(refname)").splitlines())
+    projects = sorted({r[len("refs/heads/"):-len("/main")] for r in refs
+                       if r.startswith("refs/heads/") and r.endswith("/main") and r.count("/") == 3})
+    if not projects:
+        die(f"{name} has no <project>/main branches: it isn't an archive of several projects")
+    where = unpack_map(src, mapfile)
+    moved = read_moved(cfg["moved"])
+    blocks = read_blocks(cfg["blocklist"])
+    listed = {(owner_repo(l.split("#", 1)[0].split()[0]) or "").lower()
+              for l in (cfg["repos"].read_text("utf-8").splitlines() if cfg["repos"].is_file() else [])
+              if l.split("#", 1)[0].strip()}
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    plan, problems = [], 0
+    for p in projects:
+        mine = {r: oid for r, oid in refs.items() if r.startswith((f"refs/heads/{p}/", f"refs/tags/{p}/"))
+                and r != f"refs/heads/{p}/github-export"}
+        npr = sum("/pr/" in r for r in mine)
+        nbr = sum("/branch/" in r for r in mine)
+        ntag = sum(r.startswith("refs/tags/") for r in mine)
+        what = f"main, {plural(nbr, 'branch', 'branches')}, {plural(npr, 'pull request', 'pull requests')}, {plural(ntag, 'tag', 'tags')}"
+        if p not in where:
+            print(f"skip   {p}: no address for it (add '{p} <address>' to a --map file)")
+            continue
+        url = where[p]
+        if url is None:
+            print(f"skip   {p}: the map says to")
+            continue
+        key = owner_repo(url)
+        hit = next((b for b in blocks if covers(b.rule, url)), None)
+        if hit:
+            print(f"skip   {p} -> {key}: blocked ({hit.text}); unblock it, or map {p} to another address")
+            continue
+        key = moved.get(key, key)
+        dst = cfg["mirrors"] / f"{key}.git"
+        if (dst / "HEAD").is_file():
+            prefix = f"refs/imported/{ref_part(aowner)}/{ref_part(arepo)}/{ref_part(p)}/"
+            have = dict(l.split(" ", 1)[::-1] for l in git_out(dst, "for-each-ref", "--format=%(objectname) %(refname)").splitlines())
+            tips = set(have.values())
+            lack = sorted(r for r, oid in mine.items() if oid not in tips)
+            if not lack:
+                print(f"have   {p} -> {key}: every ref the archive has for it is already there")
+                plan.append((p, url, key, dst, "have", []))
+            else:
+                print(f"add    {p} -> {key}: {plural(len(lack), 'ref', 'refs')} it lacks, under {prefix}")
+                plan.append((p, url, key, dst, "add", lack))
+        else:
+            print(f"new    {p} -> {key}: a new mirror with {what}" + ("" if key.lower() in listed else "; added to repos.txt"))
+            plan.append((p, url, key, dst, "new", []))
+    if not apply:
+        print(f"\nNothing changed. Run again with --apply to do it. Issues and comments are added to the repo archive"
+              f" ({cfg['archive']}) as part of it.")
+        return 0
+
+    print()
+    added_urls = []
+    for p, url, key, dst, kind, lack in plan:
+        try:
+            if kind == "add":
+                prefix = f"refs/imported/{ref_part(aowner)}/{ref_part(arepo)}/{ref_part(p)}/"
+                specs = [f"+{r}:{prefix}{r.split('/', 3)[3] if r.startswith('refs/heads/') else 'tags/' + r.split('/', 3)[3]}" for r in lack]
+                for i in range(0, len(specs), 500):
+                    git_out(dst, "-c", f"safe.directory={src}", "fetch", "--quiet", "--no-tags", str(src), *specs[i:i + 500])
+                print(f"added  {p} -> {key}: {plural(len(lack), 'ref', 'refs')}")
+            elif kind == "new":
+                fmt = git_out(src, "rev-parse", "--show-object-format").strip() or "sha1"
+                owner, repo = key.split("/")
+                parent = cfg["mirrors"] / owner
+                parent.mkdir(exist_ok=True)
+                chown_like(parent, cfg["mirrors"])
+                work = parent / f".{repo}.git.partial"
+                rm_tree(work)
+                run = lambda *a: git_out(work, *a)
+                subprocess.run(["git", "-c", "init.defaultBranch=main", "init", "--bare", "-q", f"--object-format={fmt}", str(work)],
+                               check=True, capture_output=True)
+                chown_like(work, cfg["mirrors"])
+                run("remote", "add", "origin", url)
+                run("config", "--replace-all", "remote.origin.fetch", "+refs/heads/*:refs/heads/*")
+                run("config", "--add", "remote.origin.fetch", "+refs/tags/*:refs/tags/*")
+                run("config", "remote.origin.prune", "true")
+                run("config", "fetch.unpackLimit", "1")
+                run("-c", f"safe.directory={src}", "fetch", "--quiet", "--no-tags", str(src),
+                    f"+refs/heads/{p}/main:refs/heads/main", f"+refs/heads/{p}/branch/*:refs/heads/*",
+                    f"+refs/heads/{p}/pr/*:refs/pull/*/head", f"+refs/tags/{p}/*:refs/tags/*")
+                run("symbolic-ref", "HEAD", "refs/heads/main")
+                (work / "description").write_text(f"Archived copy of {url} (from {name})\n", "utf-8")
+                chown_like(work, cfg["mirrors"])
+                os.replace(work, dst)
+                if key.lower() not in listed:
+                    added_urls.append(f"{url}   # unpacked from {name} {stamp[:10]}")
+                    listed.add(key.lower())
+                print(f"made   {p} -> {key}")
+        except (RuntimeError, OSError, subprocess.CalledProcessError) as e:
+            problems += 1
+            print(f"PROBLEM  {p} -> {key}: {e}")
+            continue
+        # Issues and comments: added to what the repo archive already has, never replacing it
+        issues, comments = export_items(src, p, refs)
+        if issues or comments:
+            d = cfg["archive"] / key
+            items, ni, nc = merge_issues(d / "issues.json", issues, comments)
+            if ni or nc:
+                try:
+                    write_new_json(d / "issues.json", items, cfg["archive"])
+                    chown_like(d, cfg["archive"])
+                    state_path = cfg["state"] / "github" / "state.json"
+                    try:
+                        state = json.loads(state_path.read_text("utf-8"))
+                    except (OSError, ValueError):
+                        state = None
+                    if isinstance(state, dict) and isinstance(state.get(key, {}), dict):
+                        st = state.setdefault(key, {})
+                        st["summary"] = {**st.get("summary", {}), "issues": sum(not i.get("pull") for i in items),
+                                         "pulls": sum(bool(i.get("pull")) for i in items)}
+                        write_new_json(state_path, state, state_path if state_path.exists() else cfg["state"])
+                    print(f"       {p} -> {key}: {plural(ni, 'issue or pull request', 'issues and pull requests')} and "
+                          f"{plural(nc, 'comment', 'comments')} added to the repo archive")
+                except OSError as e:
+                    problems += 1
+                    print(f"PROBLEM  {p} -> {key}: issues not saved: {e}")
+    if added_urls:
+        text = cfg["repos"].read_text("utf-8") if cfg["repos"].is_file() else ""
+        with open(cfg["repos"], "a", encoding="utf-8", newline="\n") as f:
+            f.write(("" if not text or text.endswith("\n") else "\n") + "\n".join(added_urls) + "\n")
+    if any(k != "have" for *_, k, _ in plan):
+        empty_cgit_cache(cfg)
+    print(f"\nDone{', with ' + plural(problems, 'problem', 'problems') if problems else ''}. {name} itself is unchanged. "
+          "New mirrors show in cgit now, and in the tree view after the next hourly build; the sync follows the ones "
+          "still upstream and keeps the others as archived copies. Put them in categories with gitreflector-admin move.")
+    return 1 if problems else 0
+
+
 COMMANDS = {"categories": cmd_categories, "move": cmd_move, "unsorted": cmd_unsorted, "check": cmd_check, "banner": cmd_banner,
             "trim": cmd_trim, "config": cmd_config, "block": cmd_block, "unblock": cmd_unblock,
-            "log": cmd_log}
+            "log": cmd_log, "unpack": cmd_unpack}
 
 
 def main(argv):
