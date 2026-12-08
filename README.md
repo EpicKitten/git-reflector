@@ -52,8 +52,9 @@ tree/                  tree view pages and scripts, installed to /usr/local/shar
 categories.txt         example tree view categories, installed to /etc/gitreflector/
 milestones.txt         example tree view milestones, installed to /etc/gitreflector/
 news.txt               example tree view news, installed to /etc/gitreflector/
-                       (/etc/gitreflector/blocklist.txt, repos never to mirror, is made by
-                       gitreflector-admin block; there is no example of it here)
+                       (/etc/gitreflector/blocklist.txt, repos never to mirror and why, is
+                       made by gitreflector-admin block; there is no example of it here. A
+                       copy is published at /blocklist.txt)
 systemd/               gitreflector.service + .timer (the sync), gitreflector-publish.service
                        (archive, tree view, stats and torrent, started after each sync),
                        gitreflector-update.service (templates),
@@ -462,6 +463,7 @@ docker run --rm -v gitreflector_data:/v -v "$PWD":/backup debian:trixie-slim \
 | `/archive/` | Repo archive: releases with their files, issues, pull requests, forks |
 | `/stats/` | stats: repo counts, sizes, the latest commit, repos added and removed most recently, the last sync (how many failed, not which), busiest and largest repos, git hosts; made after each sync by `gitreflector-stats` |
 | `/.well-known/` | files you put in `/srv/www/home/.well-known/`, the warrant canary among them |
+| `/blocklist.txt` | what this mirror refuses to mirror, and why: a copy of `/etc/gitreflector/blocklist.txt` (site, owner, repo, address, category, time, comment), written by `gitreflector-admin block` after every change |
 | `/.well-known/keybase.txt`, `/keybase.txt` | this domain's Keybase proof (`tools/add-keybase.sh`) |
 | cgit (`/repos/`, or `git.<domain>/` with split domains) | web viewer: 100 repos a page (`max-repo-count` in `/etc/cgitrc`), the total in the subtitle; each repo's size ends its description; grouped by the categories in `categories.txt` (Other for the rest); Idle is each repo's last commit |
 | `/git/<owner>/<repo>.git` | `git clone` endpoint (read-only) |
@@ -908,10 +910,12 @@ sudo gitreflector-admin banner --clear
 sudo gitreflector-admin trim                             # repos that are copies of another
 sudo gitreflector-admin trim --apply                     # ... fold them into one and retire the rest
 sudo gitreflector-admin trim --pick                      # ... choosing yourself which copy to keep
-sudo gitreflector-admin block                            # what is blocked
-sudo gitreflector-admin block owner/repo https://example.com/someone   # never mirror these
-sudo gitreflector-admin block --remove -n owner/repo    # ... and delete it from disk: what would go
-sudo gitreflector-admin block --remove owner/repo       # ... delete it for good (asks first)
+sudo gitreflector-admin block                            # what is blocked, when and why
+sudo gitreflector-admin block -c malware                 # ... only one category
+sudo gitreflector-admin block owner/repo https://example.com/someone -c spam -m "SEO pages"   # never mirror these
+sudo gitreflector-admin block --remove -n owner/repo -c empty   # ... and delete it from disk: what would go
+sudo gitreflector-admin block --remove owner/repo -c empty      # ... delete it for good (asks first)
+sudo gitreflector-admin block --remove -n -f ~/bad-repos.txt    # every repo in a file (- reads stdin)
 sudo gitreflector-admin unblock owner/repo               # ... allow it again
 sudo gitreflector-admin config AUTO_TRIM on              # change a setting (see Settings)
 ```
@@ -944,13 +948,32 @@ sudo gitreflector-admin config AUTO_TRIM on              # change a setting (see
   1 when it finds a problem, so it can run from a monitoring job.
 - **Block:** keeps repos out for good, in `/etc/gitreflector/blocklist.txt`.
   `gitreflector-add` refuses a blocked repo however it comes: typed, from a file, `--from`
-  or `REPO_SOURCES`. An entry is `owner/repo` (that repo on any git host), `owner/*`, or
-  an address: `https://host/owner/repo`, `https://host/owner` (all of that owner's repos
-  there) or `https://host` (everything on that host); `*` matches anything. Repos already
-  in `repos.txt` that an entry covers are commented out (`# blocked <date>`), so they stop
+  or `REPO_SOURCES`, and the sync skips one that is still in `repos.txt`. An entry is
+  `owner/repo` (that repo on any git host), `owner/*`, or an address:
+  `https://host/owner/repo`, `https://host/owner` (all of that owner's repos there) or
+  `https://host` (everything on that host); `*` matches anything. Repos already in
+  `repos.txt` that an entry covers are commented out (`# blocked <date>`), so they stop
   being fetched; their mirrors stay as they are, nothing is deleted. `-n` shows what it
   would do. `unblock` takes the entry out again; a repo it froze stays commented out
   until you remove the `#`. `check` reports blocked repos that are still listed.
+  - Each line records the site, owner, repo, full address (`-` where it isn't known),
+    category, time (UTC) and a comment:
+    `* | ArcherEsteem | * | - | malware | 2026-12-08T05:10Z | GTA 6 "PC port" lure`.
+    `-c` sets the category: `malware` (lures, fake downloads), `empty`, `placeholder`,
+    `spam`, `duplicate`, `off-topic`, `legal` (DMCA and the like) or `other`, the default
+    (`block --categories` lists them). `-m` is the comment. The time is filled in for you.
+    You can edit the file by hand; `check` names lines it can't read.
+  - `-f FILE` blocks every repo in a file (`-` for stdin), with `-n` and `--remove` as
+    usual. Each line has one or more entries, then optionally a category word and
+    `# why`, which win over `-c` and `-m`: `ArcherEsteem/* malware # GTA 6 lure`. Lines
+    starting with `#` and blank lines are skipped, and a line split by `|` is read like a
+    line of `blocklist.txt`, so another server's list can be read in. A line it can't read
+    stops it before anything changes.
+  - The list is public: every change copies it to `/blocklist.txt` on the site, so anyone
+    can see what is left out and why. Don't put in a comment what shouldn't be seen.
+  - Older lines that are only an entry still work. `update.sh` runs `block --migrate`,
+    which rewrites them with all the fields (category `other`, the date from their
+    `# blocked` note; the old file is kept as `blocklist.txt.bak`) and publishes the list.
 - **Block and delete (`block --remove`):** for what must not stay on the server at all.
   Besides blocking, it deletes each repo the entries cover, for good:
   - its mirror and wiki, folders a failed fetch left, and copies in `.attic/`;
@@ -1039,7 +1062,8 @@ It looks at:
 - **Last sync:** how long ago it finished and how many repos failed, the homepage's sync
   panel (`status.json`), the tree view and the latest torrent
 - **Lists:** `gitreflector-admin check` (bad lines, repos listed twice, blocked repos
-  still fetched, `categories.txt` mistakes), redirects for retired repos, mirrors not yet
+  still fetched, `categories.txt` mistakes), the blocklist by category (older lines with no
+  category, and whether `/blocklist.txt` is published and current), redirects for retired repos, mirrors not yet
   grouped by category in cgit, wikis still hidden from cgit, the site banner
 - **Repo archive:** the GitHub token
 - **Web:** nginx is running and its config is valid, cgit reads the mirrors, the main

@@ -221,6 +221,14 @@ for f in canary.txt canary-key.asc; do
     fi
 done
 systemctl reload nginx
+# The blocklist: older lines (only an entry) get all the fields (site, owner, repo, address,
+# category, time, comment; the old file is kept as blocklist.txt.bak), and its public copy
+# is written for /blocklist.txt
+if out=$(/usr/local/bin/gitreflector-admin block --migrate 2>&1); then
+    [ -n "$out" ] && printf '    %s\n' "$out"
+else
+    echo "!!  could not update the blocklist: $(tail -n 1 <<<"$out")"
+fi
 # Unknown names and the bare IP address get no answer, so scans can't find the site here
 tools/install-default-server.sh || echo "!!  could not add the default server (above); the site still works"
 

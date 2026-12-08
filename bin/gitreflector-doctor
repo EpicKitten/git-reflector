@@ -497,8 +497,22 @@ if [ -x /usr/local/bin/gitreflector-admin ] && [ -r "$REPO_LIST" ]; then
     fi
 fi
 if [ -r "$etc/blocklist.txt" ]; then
-    nb=$(sed 's/#.*//' "$etc/blocklist.txt" | grep -c '[^[:space:]]' || true)
-    info "$(plural "$nb" entry entries) in $etc/blocklist.txt: never added (gitreflector-admin block lists them)"
+    # Lines with fields (site | owner | repo | address | category | time | comment), by
+    # category; older lines that are only an entry count as "no category"
+    nb=$(grep -cv '^[[:space:]]*\(#\|$\)' "$etc/blocklist.txt" || true)
+    bycat=$(awk -F'|' '/^[[:space:]]*(#|$)/ { next }
+        { c = (NF >= 5) ? $5 : "no category"; gsub(/^[[:space:]]+|[[:space:]]+$/, "", c); n[c == "" ? "other" : c]++ }
+        END { for (k in n) printf "%s%d %s", (s++ ? ", " : ""), n[k], k }' "$etc/blocklist.txt")
+    info "$(plural "$nb" entry entries) in $etc/blocklist.txt, never mirrored${bycat:+ ($bycat)} (gitreflector-admin block lists them)"
+    if grep -v '^[[:space:]]*\(#\|$\)' "$etc/blocklist.txt" | grep -qv '|'; then
+        warn "$etc/blocklist.txt has older lines with no category or time" "sudo gitreflector-admin block --migrate"
+    fi
+    pub=${HOME_ROOT:-/srv/www/home}/blocklist.txt
+    if [ ! -f "$pub" ]; then
+        warn "the blocklist is not published at /blocklist.txt" "sudo gitreflector-admin block --migrate"
+    elif ! cmp -s "$etc/blocklist.txt" "$pub"; then
+        warn "/blocklist.txt on the site differs from $etc/blocklist.txt (edited by hand?)" "sudo gitreflector-admin block --migrate (publishes it again)"
+    fi
 fi
 # Repos retired by gitreflector-admin trim: their old addresses redirect through nginx
 moved_inc=${GITREFLECTOR_NGINX_MOVED:-/etc/nginx/gitreflector-moved.inc}
@@ -618,6 +632,7 @@ if have curl && have nginx && [ -n "${DOMAIN:-}" ]; then
     [ "$web" = http ] || [ "$in_docker" = 1 ] && port=80 web=http
     paths="/ /repos/ /torrents/stats.json /tree/ /stats/ /archive/"
     [ -f "$HOME_ROOT/.well-known/canary.txt" ] && paths="$paths /.well-known/canary.txt"
+    [ -f "$HOME_ROOT/blocklist.txt" ] && paths="$paths /blocklist.txt"
     for path in $paths; do
         code=$(curl -sk -o /dev/null -w '%{http_code}' --max-time 15 --resolve "$DOMAIN:$port:127.0.0.1" "$web://$DOMAIN$path" 2>/dev/null)
         case "$code" in

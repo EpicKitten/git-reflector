@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Site admin: categories, a check of the repo list, a banner on the site, a blocklist, and settings.
+"""Site admin: categories, a check of the repo list, a banner on the site, a banlist, and settings.
 
   sudo gitreflector-admin categories                    each category and how many repos it has
   sudo gitreflector-admin categories add KEY "Label" [ICON]
@@ -33,13 +33,26 @@
   gitreflector-admin trim --auto                        with AUTO_TRIM=1, run by the hourly service
                                                         after the build: retire new repos that are
                                                         copies of repos already here
-  sudo gitreflector-admin block                         what is blocked (blocklist.txt)
-  sudo gitreflector-admin block [-n] ENTRY ...          never mirror these: owner/repo, owner/*,
+  sudo gitreflector-admin block [-c CATEGORY]           what is blocked (blocklist.txt): site,
+                                                        owner, repo, address, category, when, why
+  sudo gitreflector-admin block [-n] ENTRY ... [-c CATEGORY] [-m "why"]
+                                                        never mirror these: owner/repo, owner/*,
                                                         https://host/owner/repo, https://host/owner
                                                         or https://host; ones already listed are
-                                                        frozen (commented out in repos.txt)
-  sudo gitreflector-admin block --remove [-n] ENTRY ... block them, and delete them from disk for
+                                                        frozen (commented out in repos.txt). The
+                                                        time is added for you
+  sudo gitreflector-admin block --remove [-n] ENTRY ... [-c CATEGORY] [-m "why"]
+                                                        block them, and delete them from disk for
                                                         good (asks first; --yes doesn't)
+  sudo gitreflector-admin block [--remove] [-n] -f FILE [-c CATEGORY] [-m "why"]
+                                                        the same for every repo in FILE (- for
+                                                        stdin): entries one or more to a line,
+                                                        each line may add a category word and
+                                                        "# why"; # lines and blank lines skipped
+  sudo gitreflector-admin block --categories            the categories a block can have
+  sudo gitreflector-admin block --migrate               rewrite older lines (only an entry) with
+                                                        all the fields, and publish the list
+                                                        (update.sh does this for you)
   sudo gitreflector-admin unblock ENTRY ...             allow them again
   gitreflector-admin config                             every setting in config.env
   gitreflector-admin config KEY                         one setting: what it does and its value
@@ -58,9 +71,12 @@ mirror under refs/forks/<owner>/<repo>/, and its folder is moved to <MIRROR_ROOT
 what was retired into what; cgit pages, clone addresses and tree view links of a retired
 copy go to the kept one.
 
-block writes /etc/gitreflector/blocklist.txt, which gitreflector-add reads: a blocked repo
-is never added, whether typed, from a file, --from or REPO_SOURCES. A frozen mirror is
-kept, like any repo taken off the list; nothing is deleted.
+block writes /etc/gitreflector/blocklist.txt, one per line: site | owner | repo | address |
+category | time (UTC) | comment. gitreflector-add reads it: a blocked repo is never added,
+whether typed, from a file, --from or REPO_SOURCES, and the sync skips one that is still in
+repos.txt. A copy is published at /blocklist.txt on the site after every change. A frozen mirror is kept, like any repo taken off the list; nothing is deleted.
+-c (--category) is one of: malware, empty, placeholder, spam, duplicate, off-topic, legal,
+other (the default); -m (--comment) says why, in your words.
 
 block --remove also deletes each repo the entries cover, for good: its mirror and wiki,
 copies in the attic, its repo archive, its branches that trim kept in another mirror
@@ -113,6 +129,8 @@ def config():
         "meta": Path(c.get("TREE_ROOT") or "/srv/www/tree") / "data" / "meta.json",
         "moved": etc / "moved.txt",
         "blocklist": etc / "blocklist.txt",
+        # Its public copy, served by nginx at /blocklist.txt (gitreflector-tree.inc)
+        "public_blocklist": Path(os.environ.get("GITREFLECTOR_PUBLIC_BLOCKLIST", "/srv/www/home/blocklist.txt")),
         "state": Path(c.get("STATE_DIR") or "/var/lib/gitreflector"),
         "cgitrc": Path(os.environ.get("GITREFLECTOR_CGITRC", "/etc/cgitrc")),
         "archive": Path(c.get("ARCHIVE_ROOT") or "/srv/archive"),
@@ -167,59 +185,165 @@ def read_repos(path):
 
 BROWSE = {"-", "tree", "blob", "commit", "commits", "issues", "pull", "pulls", "merge_requests", "releases",
           "tags", "branches", "wiki", "wikis", "actions", "src", "archive", "raw", "compare", "network", "graphs"}
-BLOCK_HELP = """# Repos that are never mirrored here: gitreflector-add refuses them, from the command
-# line, a file, --from or REPO_SOURCES. One entry per line; * matches anything.
-#   owner/repo                   that repo, on any git host
-#   owner/*                      every repo of that owner, on any git host
-#   https://host/owner/repo      that repo on that host only
-#   https://host/owner           every repo of that owner on that host
-#   https://host                 everything on that host
-# Change it with gitreflector-admin block and unblock, or by hand.
+BLOCK_HELP = """# Repos that are never mirrored here: gitreflector-add refuses them (typed, from a file,
+# --from or REPO_SOURCES) and the sync skips any still in repos.txt. One per line:
+#
+#   site | owner | repo | address | category | blocked (UTC) | comment
+#
+# site, owner and repo decide what is blocked, and * in them matches anything:
+#   * | owner | repo           that repo, on any git host
+#   * | owner | *              every repo of that owner, on any git host
+#   host | owner | repo        that repo on that host only
+#   host | owner | *           every repo of that owner on that host
+#   host | * | *               everything on that host
+# address is the repo's full address where it is known (- where not). category is one of
+# malware (lures, fake downloads, malware), empty (no commits), placeholder (a stub with no
+# code), spam, duplicate, off-topic, legal (DMCA and the like) or other. The comment says why.
+# gitreflector-admin block and unblock change it and fill in the time; you can edit it by hand.
+# Older lines that are only an entry (owner/repo, or an address) still work;
+# gitreflector-admin block --migrate rewrites them in this form.
 """
+BLOCK_CATEGORIES = {
+    "malware": "lures, fake downloads and malware",
+    "empty": "no commits at all",
+    "placeholder": "a stub README, .gitkeep or LICENSE, no code",
+    "spam": "advertising, SEO pages, auto-commit spam",
+    "duplicate": "a copy of a repo already here (trim folds most copies in instead)",
+    "off-topic": "nothing to do with what this mirror is for",
+    "legal": "taken down: a DMCA notice or another legal request",
+    "other": "anything else (say why in the comment)",
+}
+BLOCK_ALIASES = {"lure": "malware", "lures": "malware", "offtopic": "off-topic", "dmca": "legal", "dupe": "duplicate"}
+ANY_HOST = ("", "*", "-")
 
 
-def block_rule(text):
-    """(host or None, owner, repo), lowered and with * wildcards, for a blocklist entry, or
-    raises ValueError. The same rule as gitreflector-add's."""
-    t = text.strip().strip("<>\"'").lower()
-    m = re.fullmatch(r"(?:ssh://)?git@([^:/]+)[:/](.+)", t)
+def entry_parts(text):
+    """(host or None, owner, repo) for a ban given as owner/repo, host/owner/repo or an address,
+    with * wildcards and the case kept as typed (matching ignores case), or raises ValueError.
+    The parts left out of an address mean every one."""
+    t = text.strip().strip("<>\"'")
+    m = re.fullmatch(r"(?:ssh://)?git@([^:/]+)[:/](.+)", t, re.I)
     if m:
         t = f"https://{m[1]}/{m[2]}"
     host = None
-    if re.match(r"https?://", t):
+    if re.match(r"https?://", t, re.I):
         u = urlsplit(t)
-        host, parts = u.netloc, [p for p in u.path.split("/") if p]
+        host, parts = u.netloc.lower(), [p for p in u.path.split("/") if p]
         if not re.fullmatch(r"[a-z0-9.*-]+(:[0-9]{1,5})?", host or ""):
             raise ValueError("no host name in it")
     else:
         parts = [p for p in t.split("/") if p]
         if len(parts) == 3:
-            host, parts = parts[0], parts[1:]
+            host, parts = parts[0].lower(), parts[1:]
         elif len(parts) != 2:
             raise ValueError("give owner/repo, or an address: https://host/owner/repo, https://host/owner or https://host")
     for i, p in enumerate(parts):
-        if i >= 2 and p in BROWSE:
+        if i >= 2 and p.lower() in BROWSE:
             parts = parts[:i]
             break
     parts = parts[-2:] if len(parts) > 2 else parts + ["*"] * (2 - len(parts))
-    parts[1] = parts[1][:-4] if parts[1].endswith(".git") else parts[1]
-    if not all(re.fullmatch(r"[a-z0-9._*-]{1,100}", p) for p in parts):
+    parts[1] = parts[1][:-4] if parts[1].lower().endswith(".git") else parts[1]
+    if not all(re.fullmatch(r"[A-Za-z0-9._*-]{1,100}", p) for p in parts):
         raise ValueError("a name has characters a repo can't have")
-    return host, parts[0], parts[1]
+    return (None if host in ANY_HOST else host), parts[0], parts[1]
 
 
-def read_blocklist(path):
-    """[(line number, entry, rule or None if it can't be read)] from blocklist.txt."""
+def block_rule(text):
+    """(host or None, owner, repo), lowered and with * wildcards, for a ban, or raises
+    ValueError. The same rule as gitreflector-add's."""
+    h, o, r = entry_parts(text)
+    return h, o.lower(), r.lower()
+
+
+def ban_spec(host, owner, repo):
+    """The shortest way to type a ban again (what block and unblock take): owner/repo for any
+    host, else an address without the parts that are *."""
+    if host is None:
+        return f"{owner}/{repo}"
+    return "https://" + "/".join(p for p in (host, owner, repo) if p != "*") if owner != "*" or repo != "*" else f"https://{host}"
+
+
+class Block:
+    """One line of blocklist.txt: site | owner | repo | address | category | time | comment,
+    or an older line that is only an entry (owner/repo or an address), perhaps with
+    "# blocked <date>" after it. rule is None for a line that can't be read."""
+
+    def __init__(self, n, site, owner, repo, url="-", category="", when="", comment="", old=False):
+        self.n, self.old = n, old
+        self.site, self.owner, self.repo = site or "*", owner, repo
+        self.url, self.category, self.when, self.comment = url or "-", category or "other", when or "-", one_line(comment)
+        try:
+            host = None if self.site.strip() in ANY_HOST else self.site.strip().lower()
+            if host and not re.fullmatch(r"[a-z0-9.*-]+(:[0-9]{1,5})?", host):
+                raise ValueError
+            parts = [owner.strip(), repo.strip().removesuffix(".git")]
+            if not all(re.fullmatch(r"[A-Za-z0-9._*-]{1,100}", p) for p in parts):
+                raise ValueError
+            self.rule = (host, parts[0].lower(), parts[1].lower())
+            self.text = ban_spec(host, *parts)
+        except ValueError:
+            self.rule = None
+            self.text = " | ".join(x for x in (site, owner, repo) if x)
+
+    def line(self):
+        return " | ".join([self.site, self.owner, self.repo, self.url, self.category, self.when, self.comment]).rstrip(" |")
+
+
+def one_line(text):
+    return " ".join((text or "").split())
+
+
+def parse_block(n, line):
+    """A Block for one line of blocklist.txt, or None for a blank or comment line."""
+    if not line.strip() or line.lstrip().startswith("#"):
+        return None
+    f = [x.strip() for x in line.split("|", 6)]
+    if len(f) >= 3:
+        f += [""] * (7 - len(f))
+        return Block(n, f[0], f[1], f[2], f[3], f[4].lower(), f[5], f[6])
+    # An older line: only the entry
+    text, _, note = line.partition("#")
+    text = text.strip()
+    m = re.search(r"blocked (\d{4}-\d\d-\d\d)", note)
+    note = re.sub(r"\s*blocked \d{4}-\d\d-\d\d\s*", " ", note).strip(" #")
+    try:
+        h, o, r = entry_parts(text)
+    except ValueError:
+        b = Block(n, "*", "", "", comment=note, old=True)
+        b.rule, b.text = None, text
+        return b
+    return Block(n, h or "*", o, r, ban_spec(h, o, r) if h else "-", "other", m[1] if m else "", note, old=True)
+
+
+def read_blocks(path):
+    """[Block] from blocklist.txt."""
     out = []
     if path.is_file():
         for n, line in enumerate(path.read_text("utf-8").splitlines(), 1):
-            text = line.split("#", 1)[0].strip()
-            if text:
-                try:
-                    out.append((n, text, block_rule(text)))
-                except ValueError:
-                    out.append((n, text, None))
+            b = parse_block(n, line)
+            if b:
+                out.append(b)
     return out
+
+
+def publish_blocklist(cfg):
+    """Copies blocklist.txt to where nginx serves it (/blocklist.txt), so anyone can see what
+    this mirror leaves out and why. With none yet, the copy is only the explanation."""
+    dest = cfg["public_blocklist"]
+    if not dest.parent.is_dir():
+        return False
+    src = cfg["blocklist"]
+    text = src.read_text("utf-8") if src.is_file() else BLOCK_HELP + "#\n# Nothing is blocked.\n"
+    tmp = dest.with_name(f".{dest.name}.tmp")
+    try:
+        with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, dest)
+    except OSError as e:
+        print(f"PROBLEM  could not publish {dest}: {e}")
+        return False
+    return True
 
 
 def covers(rule, url):
@@ -650,15 +774,22 @@ def cmd_check(cfg, args):
     for n, u, r, a in entries:
         if not a and r and r.lower() in by_key:
             notes.append(f"repos.txt line {n}: {r} is both commented out and listed")
-    blocks = read_blocklist(cfg["blocklist"])
-    for b, text, rule in blocks:
-        if rule is None:
-            problems.append(f"blocklist.txt line {b}: {text!r} is not owner/repo or an address; it blocks nothing")
+    blocks = read_blocks(cfg["blocklist"])
+    for b in blocks:
+        if b.rule is None:
+            problems.append(f"blocklist.txt line {b.n}: {b.text!r} is not site | owner | repo, owner/repo or an address; "
+                            "it blocks nothing")
+        elif b.category not in BLOCK_CATEGORIES:
+            notes.append(f"blocklist.txt line {b.n}: category {b.category!r} is not one of {', '.join(BLOCK_CATEGORIES)}")
+    old = [b for b in blocks if b.old and b.rule]
+    if old:
+        notes.append(f"blocklist.txt: {plural(len(old), 'line is', 'lines are')} only an entry, with no category or time; "
+                     "sudo gitreflector-admin block --migrate fills in the fields")
     for n, u, r in active:
-        hit = next(((b, text) for b, text, rule in blocks if covers(rule, u)), None)
+        hit = next((b for b in blocks if covers(b.rule, u)), None)
         if hit:
-            problems.append(f"repos.txt line {n}: {u} is blocked (blocklist.txt line {hit[0]}: {hit[1]}) but still fetched; "
-                            f"sudo gitreflector-admin block {shlex.quote(hit[1])} freezes it")
+            problems.append(f"repos.txt line {n}: {u} is blocked (blocklist.txt line {hit.n}: {hit.text}) but still fetched; "
+                            f"sudo gitreflector-admin block {shlex.quote(hit.text)} freezes it")
 
     cats = Categories(cfg["categories"])
     in_list = {r.lower() for _, _, r, _ in entries if r}
@@ -1638,53 +1769,212 @@ def empty_cgit_cache(cfg):
                     Path(root, f).unlink(missing_ok=True)
 
 
+def block_options(args):
+    """(flags, category, comment, entries) from block's arguments."""
+    flags, category, comment, want, files = set(), None, None, [], []
+    it = iter(args)
+    for a in it:
+        if a in ("-c", "--category", "-m", "--comment", "-f", "--file"):
+            v = next(it, None)
+            if v is None:
+                die(f"{a} needs a value", 2)
+            if a in ("-c", "--category"):
+                category = v
+            elif a in ("-f", "--file"):
+                files.append(v)
+            else:
+                comment = v
+        elif a.startswith(("--category=", "--comment=", "--file=")):
+            k, v = a.split("=", 1)
+            if k == "--file":
+                files.append(v)
+            elif k == "--category":
+                category = v
+            else:
+                comment = v
+        elif a in ("-n", "--remove", "--yes", "--migrate", "--categories"):
+            flags.add(a)
+        elif a.startswith("-") and len(a) > 1:
+            die(f"block: unknown option {a} (see --help)", 2)
+        else:
+            want.append(a)
+    if category is not None:
+        c = category_key(category)
+        if not c:
+            die(f"category {category!r}: use one of {', '.join(BLOCK_CATEGORIES)} (block --categories says what each is for)", 2)
+        category = c
+    want = [(a, category, comment) for a in want]
+    for f in files:
+        want += read_block_file(f, category, comment)
+    return flags, category, comment, want, bool(files)
+
+
+def category_key(word):
+    """The category a word names (an alias such as lure gives malware), or None."""
+    c = BLOCK_ALIASES.get(word.strip().lower(), word.strip().lower())
+    return c if c in BLOCK_CATEGORIES else None
+
+
+def read_block_file(name, category, comment):
+    """[(entry, category, comment)] from a file of repos to block (- for stdin). One or more
+    entries per line (owner/repo, owner/*, or an address), optionally a category word, then
+    optionally # and a comment for them; a line that starts with # and blank lines are skipped.
+    A line split by | is read like a line of blocklist.txt (site | owner | repo | address |
+    category | time | comment), so another server's list can be read in. The line's category
+    and comment win over -c and -m. Stops, changing nothing, at a line it can't read."""
+    try:
+        text = sys.stdin.read() if name == "-" else Path(name).read_text("utf-8")
+    except (OSError, UnicodeDecodeError) as e:
+        die(f"cannot read {name}: {e}", 2)
+    name = "stdin" if name == "-" else name
+    out, bad = [], []
+    for n, line in enumerate(text.splitlines(), 1):
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if line.count("|") >= 2:
+            b = parse_block(n, line)
+            if b is None or b.rule is None:
+                bad.append(f"{name} line {n}: {line.strip()!r} is not site | owner | repo | ...")
+                continue
+            c = category_key(b.category) if b.category else None
+            out.append((b.text, c or category, b.comment if b.comment != "" else comment))
+            continue
+        body, hash_, note = line.partition("#")
+        words, cat, entries = body.split(), None, []
+        for w in words:
+            if category_key(w):
+                cat = category_key(w)
+                continue
+            try:
+                entry_parts(w)
+                entries.append(w)
+            except ValueError:
+                bad.append(f"{name} line {n}: {w!r} is not owner/repo, an address or a category")
+                break
+        else:
+            if not entries:
+                bad.append(f"{name} line {n}: no repo in it")
+            out += [(e, cat or category, note.strip() if hash_ and note.strip() else comment) for e in entries]
+    if bad:
+        die("\n".join(bad[:20]) + (f"\n... and {len(bad) - 20} more" if len(bad) > 20 else "")
+            + f"\nnothing was changed: fix {'that line' if len(bad) == 1 else 'those lines'} in {name}, or put # in front", 2)
+    if not out:
+        die(f"{name}: no repos in it", 2)
+    return out
+
+
+def write_blocklist(cfg, lines):
+    """Writes blocklist.txt (the list of lines, without newlines) and publishes it."""
+    with open(cfg["blocklist"], "w", encoding="utf-8", newline="\n") as f:
+        f.write("".join(l + "\n" for l in lines))
+    publish_blocklist(cfg)
+
+
+def migrate_blocklist(cfg, dry=False):
+    """Rewrites older lines (only an entry) with all the fields: the address where repos.txt
+    or the entry knows it, category other, and the date they were blocked when it was noted.
+    Keeps the old file as blocklist.txt.bak. Returns how many lines were rewritten."""
+    path = cfg["blocklist"]
+    if not path.is_file():
+        return 0
+    lines = path.read_text("utf-8").splitlines()
+    repos = read_repos(cfg["repos"])
+    done = 0
+    for b in read_blocks(path):
+        if not b.old or b.rule is None:
+            continue
+        if b.url == "-":
+            b.url = address_for(b, repos)
+        lines[b.n - 1] = b.line()
+        done += 1
+    if done and not dry:
+        if not any(l.startswith("#   site | owner | repo") for l in lines):
+            lines = BLOCK_HELP.splitlines() + [""] + [l for l in lines if not l.startswith("# Repos that are never mirrored")]
+        shutil.copy2(path, path.with_name(path.name + ".bak"))
+        write_blocklist(cfg, lines)
+    return done
+
+
+def address_for(block, repos):
+    """The full address of a block with no host: the repo's line in repos.txt, if it has one."""
+    host, o, r = block.rule
+    if host or "*" in o or "*" in r:
+        return ban_spec(host, block.owner, block.repo) if host else "-"
+    return next((u.rstrip("/").removesuffix(".git") for _, u, _, _ in repos if covers(block.rule, u)), "-")
+
+
 def cmd_block(cfg, args):
-    path, dry = cfg["blocklist"], "-n" in args
-    remove, yes = "--remove" in args, "--yes" in args
-    want = [a for a in args if a not in ("-n", "--remove", "--yes")]
-    if (remove or yes) and not want:
-        die("usage: gitreflector-admin block --remove [-n] [--yes] ENTRY ...", 2)
+    path = cfg["blocklist"]
+    flags, category, comment, want, from_file = block_options(args)
+    dry, remove, yes = "-n" in flags, "--remove" in flags, "--yes" in flags
+    if "--categories" in flags:
+        for k, v in BLOCK_CATEGORIES.items():
+            print(f"{k:<12} {v}")
+        return 0
+    if "--migrate" in flags:
+        n = migrate_blocklist(cfg, dry)
+        if n:
+            print(f"{plural(n, 'line', 'lines')} of {path} {'would be' if dry else 'were'} rewritten with all the fields"
+                  + ("" if dry else f" (the old file is {path.name}.bak)"))
+        if not dry and publish_blocklist(cfg):
+            print(f"published at /blocklist.txt ({cfg['public_blocklist']})")
+        return 0
+    if (remove or yes or from_file) and not want:
+        die("usage: gitreflector-admin block --remove [-n] [--yes] ENTRY ... [-c CATEGORY] [-m \"why\"]", 2)
     if remove and not dry and shutil.which("systemctl"):
         if hourly_running():
             die("the hourly sync, or the tree view and torrent after it, is running right now; try again when it's done"
                 " (systemctl status gitreflector gitreflector-publish)")
-    entries = read_blocklist(path)
+    entries = read_blocks(path)
     repos = read_repos(cfg["repos"])
     if not want:
-        if not entries:
-            print(f"nothing is blocked. Block a repo with: sudo gitreflector-admin block owner/repo (see --help)")
+        shown = [b for b in entries if category is None or b.category == category]
+        if not shown:
+            print("nothing is blocked" + (f" as {category}" if category else "")
+                  + ". Block a repo with: sudo gitreflector-admin block owner/repo -c CATEGORY -m \"why\" (see --help)")
             return 0
-        for n, text, rule in entries:
-            listed = [u for _, u, _, a in repos if a and covers(rule, u)]
-            print(f"{n:>4}  {text}" + ("   (can't be read: gitreflector-admin check)" if rule is None else "")
-                  + (f"   ({plural(len(listed), 'repo', 'repos')} still listed: run block again to freeze them)" if listed else ""))
+        for b in shown:
+            listed = [u for _, u, _, a in repos if a and covers(b.rule, u)]
+            where = b.url if b.url != "-" else b.text
+            print(f"{b.n:>4}  {b.category:<11}  {b.when:<17}  {where}"
+                  + (f"   ({b.text})" if b.url != "-" and b.rule and b.rule[0] is None else "")
+                  + (f"\n      {b.comment}" if b.comment else "")
+                  + ("\n      can't be read: gitreflector-admin check" if b.rule is None else "")
+                  + (f"\n      {plural(len(listed), 'repo', 'repos')} still listed: run block again to freeze them" if listed else ""))
+        counts = {}
+        for b in shown:
+            counts[b.category] = counts.get(b.category, 0) + 1
+        print(f"\n{plural(len(shown), 'entry', 'entries')}: " + ", ".join(f"{v} {k}" for k, v in sorted(counts.items())))
         return 0
-    adding, every = [], []   # every: the entries given, new or not (blocking again freezes
-    for a in want:           # repos put in repos.txt by hand since)
+    stamp = time.strftime("%Y-%m-%dT%H:%MZ", time.gmtime())
+    adding, every = [], []   # every: the rules given, new or not (blocking again freezes
+    for a, cat, why in want:   # repos put in repos.txt by hand since)
         try:
-            rule = block_rule(a)
+            h, o, r = entry_parts(a)
         except ValueError as e:
             die(f"{a}: {e}", 2)
-        same = next(((n, text) for n, text, r in entries if r == rule), None)
+        rule = (h, o.lower(), r.lower())
+        same = next((b for b in entries if b.rule == rule), None)
         if same:
-            print(f"have    {a}: already blocked ({path} line {same[0]})")
-            every.append((same[1], rule))
-        elif all(r != rule for _, r in adding):
-            adding.append((a.strip(), rule))
-            every.append((a.strip(), rule))
+            print(f"have    {a}: already blocked ({path} line {same.n}, {same.category})")
+            every.append(rule)
+        elif all(b.rule != rule for b in adding):
+            b = Block(0, h or "*", o, r, "-", cat or "other", stamp, why or "")
+            b.url = address_for(b, repos)
+            adding.append(b)
+            every.append(rule)
     freeze = []
     for n, url, _, active in repos:
-        hit = next((text for text, rule in every if active and covers(rule, url)), None)
-        if hit:
-            freeze.append((n, url, hit))
-    for text, _ in adding:
-        print(f"block   {text}")
-    for n, url, _ in freeze:
+        if active and any(covers(rule, url) for rule in every):
+            freeze.append((n, url))
+    for b in adding:
+        print(f"block   {b.url if b.url != '-' else b.text}   [{b.category}]" + (f" {b.comment}" if b.comment else ""))
+    for n, url in freeze:
         print(f"freeze  repos.txt line {n}: {url}: commented out; its mirror is kept as it is, no longer fetched")
-    repos, holders = removal_plan(cfg, [r for _, r in every]) if remove else ({}, {})
+    found, holders = removal_plan(cfg, every) if remove else ({}, {})
+    total = 0
     if remove:
-        total = 0
-        for key, folders in sorted(repos.items(), key=lambda kv: kv[0].lower()):
+        for key, folders in sorted(found.items(), key=lambda kv: kv[0].lower()):
             size = sum(size_of(p) for p in folders) + (size_of(cfg["archive"] / key) if (cfg["archive"] / key).is_dir() else 0)
             total += size
             what = ", ".join(str(p.relative_to(cfg["mirrors"])) for p in folders) or "no folder of its own"
@@ -1693,24 +1983,24 @@ def cmd_block(cfg, args):
             print(f"delete  {key}: {what} ({human(size)})")
         for keep, olds in holders.items():
             print(f"delete  the branches of {', '.join(olds)} kept in {keep} (by trim), and their objects")
-        kept_for = [old for old, new in read_moved(cfg["moved"]).items() if new in repos and old not in repos]
+        kept_for = [old for old, new in read_moved(cfg["moved"]).items() if new in found and old not in found]
         if kept_for:
             print(f"note    {', '.join(sorted(kept_for))}: retired into a repo being deleted, so "
                   f"{'its branches go' if len(kept_for) == 1 else 'their branches go'} too, and the redirects to it")
-        if not repos and not holders:
+        if not found and not holders:
             print("nothing on disk to delete for these entries")
-    if not adding and not freeze and not repos and not holders:
+    if not adding and not freeze and not found and not holders:
         return 0
     if dry:
         print(f"\n{plural(len(adding), 'entry', 'entries')} would be added to {path}, "
               f"{plural(len(freeze), 'repo', 'repos')} frozen"
-              + (f", {plural(len(repos), 'repo', 'repos')} deleted from disk ({human(total)})" if remove else "")
+              + (f", {plural(len(found), 'repo', 'repos')} deleted from disk ({human(total)})" if remove else "")
               + " (nothing written)")
         return 0
-    if remove and (repos or holders) and not yes:
+    if remove and (found or holders) and not yes:
         if not sys.stdin.isatty():
             die("--remove deletes for good and asks first: run it in a terminal, or add --yes")
-        print(f"\nThis deletes {plural(len(repos), 'repo', 'repos')} ({human(total)}) for good: it can't be undone.")
+        print(f"\nThis deletes {plural(len(found), 'repo', 'repos')} ({human(total)}) for good: it can't be undone.")
         try:
             answer = input("Type yes to delete them: ")
         except (EOFError, KeyboardInterrupt):
@@ -1718,24 +2008,23 @@ def cmd_block(cfg, args):
         if answer.strip().lower() != "yes":
             print("nothing changed")
             return 1
-    stamp = time.strftime("%Y-%m-%d", time.gmtime())
     if adding:
-        text = path.read_text("utf-8") if path.is_file() else BLOCK_HELP
-        with open(path, "w", encoding="utf-8", newline="\n") as f:
-            f.write(text + ("" if text.endswith("\n") else "\n") + "".join(f"{t}   # blocked {stamp}\n" for t, _ in adding))
+        lines = path.read_text("utf-8").splitlines() if path.is_file() else BLOCK_HELP.splitlines() + [""]
+        write_blocklist(cfg, lines + [b.line() for b in adding])
     if freeze:
         lines = cfg["repos"].read_text("utf-8").splitlines()
-        for n, _, _ in freeze:   # on record, and easy to put back, like a repo trim retires
-            lines[n - 1] = f"# {lines[n - 1].strip()}   # blocked {stamp}"
+        for n, _ in freeze:   # on record, and easy to put back, like a repo trim retires
+            lines[n - 1] = f"# {lines[n - 1].strip()}   # blocked {stamp[:10]}"
         with open(cfg["repos"], "w", encoding="utf-8", newline="\n") as f:
             f.write("\n".join(lines) + "\n")
     if not remove:
-        print(f"\n{plural(len(adding), 'entry', 'entries')} added to {path}, {plural(len(freeze), 'repo', 'repos')} frozen. "
-              "Frozen mirrors stay in cgit, the tree view and the torrent; nothing is deleted "
-              "(block --remove deletes them).")
+        print(f"\n{plural(len(adding), 'entry', 'entries')} added to {path} (and /blocklist.txt on the site), "
+              f"{plural(len(freeze), 'repo', 'repos')} frozen. Frozen mirrors stay in cgit, the tree view and the torrent; "
+              "nothing is deleted (block --remove deletes them).")
         return 0
-    failed = remove_repos(cfg, repos, holders, stamp) if repos or holders else 0
-    print(f"\n{plural(len(adding), 'entry', 'entries')} added to {path}, {plural(len(repos), 'repo', 'repos')} deleted"
+    failed = remove_repos(cfg, found, holders, stamp[:10]) if found or holders else 0
+    print(f"\n{plural(len(adding), 'entry', 'entries')} added to {path} (and /blocklist.txt on the site), "
+          f"{plural(len(found), 'repo', 'repos')} deleted"
           + (f", {plural(failed, 'step', 'steps')} failed (above)" if failed else "") + ".\n"
           "cgit's page cache was emptied; the tree view drops them at its next hourly build. The torrent "
           "snapshot still holds them (its files are hard links, so their space comes back with it) until a new "
@@ -1748,27 +2037,26 @@ def cmd_unblock(cfg, args):
     if not args:
         die("usage: gitreflector-admin unblock ENTRY ...  (gitreflector-admin block lists them)", 2)
     path = cfg["blocklist"]
-    entries = read_blocklist(path)
+    entries = read_blocks(path)
     drop = set()
     for a in args:
         try:
             rule = block_rule(a)
-        except ValueError as e:
-            die(f"{a}: {e}", 2)
-        hits = [n for n, text, r in entries if r == rule or text == a.strip()]
+        except ValueError:
+            rule = None
+        hits = [b.n for b in entries if (rule and b.rule == rule) or b.text == a.strip() or b.url == a.strip()]
         if not hits:
             print(f"SKIP    {a}: not in {path} (gitreflector-admin block lists what is)")
             continue
         drop.update(hits)
         print(f"unblock {a}")
-        held = [(n, u) for n, u, _, active in read_repos(cfg["repos"]) if not active and covers(rule, u)]
+        held = [(n, u) for n, u, _, active in read_repos(cfg["repos"]) if not active and rule and covers(rule, u)]
         for n, u in held:
             print(f"        repos.txt line {n} still has {u} commented out: remove the # there to fetch it again")
     if not drop:
         return 1
     lines = path.read_text("utf-8").splitlines()
-    with open(path, "w", encoding="utf-8", newline="\n") as f:
-        f.write("".join(l + "\n" for i, l in enumerate(lines, 1) if i not in drop))
+    write_blocklist(cfg, [l for i, l in enumerate(lines, 1) if i not in drop])
     return 0
 
 
