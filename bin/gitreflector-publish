@@ -10,6 +10,10 @@
 #
 # As before, a failing archive, tree or stats step doesn't stop the run; the exit status
 # is the torrent's, so the unit is marked failed only when the torrent fails.
+#
+# gitreflector-publish --start (run as root by gitreflector.service when its sync ends):
+# starts gitreflector-publish.service without waiting for it, or says why it doesn't (the
+# last publish run is still going), so the sync's log ends with what happens next.
 set -uo pipefail
 
 BIN=${GITREFLECTOR_BIN:-/usr/local/bin}
@@ -22,9 +26,9 @@ dur() {
 }
 
 case "${1:-}" in
-    -h|--help) sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
-    "") ;;
-    *) echo "usage: gitreflector-publish" >&2; exit 2 ;;
+    -h|--help) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    ""|--start) ;;
+    *) echo "usage: gitreflector-publish [--start]" >&2; exit 2 ;;
 esac
 
 steps=(github tree stats torrent)
@@ -44,6 +48,31 @@ trap 'log "stopped during the ${cur:-?} step after $(dur $((SECONDS - started)))
 CONFIG=${GITREFLECTOR_CONFIG:-/etc/gitreflector/config.env}
 STATE_DIR=$( (. "$CONFIG" >/dev/null 2>&1; printf '%s' "${STATE_DIR:-}") ) || STATE_DIR=""
 STATE_DIR=${STATE_DIR:-/var/lib/gitreflector}
+
+if [ "${1:-}" = --start ]; then
+    UNIT=gitreflector-publish.service
+    # A oneshot that is running is "activating", which is-active doesn't count as active
+    case "$(systemctl show -p ActiveState --value "$UNIT" 2>/dev/null)" in
+        active|activating|reloading|deactivating) busy=1 ;;
+        *) busy=0 ;;
+    esac
+    if [ "$busy" = 1 ]; then
+        now=""
+        if read -r si sn ss st < "$STATE_DIR/publish-step" 2>/dev/null && [[ $st =~ ^[0-9]+$ ]]; then
+            now=" (step $si of $sn, $ss, for the last $(dur $(( $(date +%s) - st ))))"
+        fi
+        log "not started: the last publish run is still going$now; the next sync starts another"
+        exit 0
+    fi
+    if systemctl start --no-block "$UNIT"; then
+        log "started $UNIT: ${steps[*]}; follow it with: gitreflector-admin log publish"
+    else
+        log "FAILED to start $UNIT (systemctl status $UNIT shows why)"
+        exit 1
+    fi
+    exit 0
+fi
+
 # A gitreflector-admin task that moves or deletes mirrors holds this lock while it works:
 # wait for it, up to an hour, rather than read the mirrors under it (see gitreflector-sync)
 ADMIN_LOCK="$STATE_DIR/locks/admin.lock"

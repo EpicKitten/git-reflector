@@ -20,6 +20,11 @@ is_repo() { git --git-dir="$1" rev-parse --git-dir >/dev/null 2>&1; }
 EVENTS="${STATE_DIR:-/var/lib/gitreflector}/events.tsv"
 event() { printf '%s\t%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$1" "$2" "$3" "$(printf '%s' "$4" | tr '\t\n' '  ')" >> "$EVENTS"; }
 plural() { if [ "$1" = 1 ]; then echo "1 $2"; else echo "$1 ${3:-${2}s}"; fi; }
+# pack_bytes <repo>: the size of its pack files. Fetches keep no loose objects
+# (fetch.unpackLimit=1), so what a fetch adds here is about what it downloaded.
+pack_bytes() { find "$1/objects/pack" -maxdepth 1 -name '*.pack' -printf '%s\n' 2>/dev/null | awk '{s += $1} END {printf "%d\n", s}'; }
+# A byte count as 512 B, 3.4 MB or 1.2 GB
+human() { awk -v b="$1" 'BEGIN { split("B KB MB GB TB", u); i = 1; while (b >= 1000 && i < 5) { b /= 1000; i++ }; printf(i == 1 ? "%d %s\n" : "%.1f %s\n", b, u[i]) }'; }
 refs_of() { git --git-dir="$1" for-each-ref --format='%(objectname) %(refname)' refs/heads refs/tags 2>/dev/null; }
 pulls_of() { git --git-dir="$1" for-each-ref --format='%(refname)' refs/pull 2>/dev/null | sed -n 's|^refs/pull/\([0-9]*\)/head$|\1|p' | sort; }
 PULL_SPEC='+refs/pull/*/head:refs/pull/*/head'
@@ -316,8 +321,12 @@ sync_repo() {
 
     old_refs=$(refs_of "$work")
     old_pulls=$(pulls_of "$work")
+    bytes_before=$(pack_bytes "$work")
     if err=$(timeout -k 30 "${FETCH_TIMEOUT:-1800}" git --git-dir="$work" fetch --quiet --prune origin 2>&1); then
         [ "$new" = 1 ] && mv "$work" "$dir"
+        # What this fetch downloaded, for the summary: measured before any repack
+        got=$(( $(pack_bytes "$dir") - bytes_before ))
+        [ "$got" -ge 0 ] || got=0
         # Keep work upstream rewrote or deleted: a branch that was force-pushed or
         # removed, or a tag that moved, keeps its old tip under refs/archive/<UTC time>/.
         # Done before any repack, while the old objects are still there. The fetch
@@ -393,7 +402,7 @@ sync_repo() {
             event back "$owner/$repo" "$owner/$repo is available on its git host again" "Backups resume from $url"
         fi
         [ "${SAVE_WIKIS:-1}" = 1 ] && sync_wiki "$owner" "$repo" "$u"
-        if [ "$new" = 1 ]; then result "ok new"; else result "ok fetched"; fi
+        if [ "$new" = 1 ]; then result "ok new $got"; else result "ok fetched $got"; fi
     else
         [ "$new" = 1 ] && rm -rf "$work"
         # Was it deleted, made private or taken down? For a public repo, GitHub
@@ -519,8 +528,9 @@ while [ "$(running)" -gt 0 ]; do
 done
 wait
 tally
-# For the summary: how many were unchanged (not fetched), fetched, and new
-read -r n_unchanged n_fetched n_new < <(awk '$1 == "ok" {c[$2]++} END {printf "%d %d %d\n", c["unchanged"], c["fetched"], c["new"]}' "$RESULTS")
+# For the summary: how many were unchanged (not fetched), fetched, and new, and how much
+# the fetches downloaded
+read -r n_unchanged n_fetched n_new n_bytes < <(awk '$1 == "ok" {c[$2]++; b += $3} END {printf "%d %d %d %d\n", c["unchanged"], c["fetched"], c["new"], b}' "$RESULTS")
 rm -f "$RESULTS"
 
 # Descriptions in an older form ("Mirror of github.com/...", or without the size, as an
@@ -543,8 +553,6 @@ for d in "$MIRROR_ROOT"/*/*.git; do
 done
 shopt -u nullglob
 
-log "sync done in $(dur $((SECONDS - started))): $ok ok, $gone gone upstream, $failed failed" \
-    "$([ "$low_space" = 1 ] && echo "(stopped early: under MIN_FREE_PERCENT=$MIN_PCT free)")"
 # A banner that is easy to spot in the journal, and the run's numbers under it
 banner() {
     local took=$(( SECONDS - started )) rate=""
@@ -564,8 +572,12 @@ banner() {
         "updated" "$n_fetched (fetched new work)" \
         "new" "$n_new (first backup)" \
         "gone" "$gone (deleted or taken down upstream; the copy here is kept)" \
-        "failed" "$failed$([ "$failed" -gt 0 ] && echo " (each one is logged above, with the reason)")"
+        "failed" "$failed$([ "$failed" -gt 0 ] && echo " (each one is logged above, with the reason)")" \
+        "downloaded" "$(human "$n_bytes") (new packs from the updated and new repos)"
     [ "$low_space" = 1 ] && printf '  %-12s %s\n' "stopped" "$st_skipped not checked: under MIN_FREE_PERCENT=$MIN_PCT% free disk"
+    [ -n "${size_bytes:-}" ] && printf '  %-12s %s\n' "mirrors" "$(plural "$repos" repo), $(human "$size_bytes") on disk"
+    printf '  %-12s %s\n' "next" "$([ "${AUTO_TRIM:-0}" = 1 ] && echo "trim --auto, then ")the publish run: archive, tree view, stats, torrent" \
+        "" "(gitreflector-publish.service; follow it with: gitreflector-admin log publish)"
     printf '\n'
 }
 if [ "$low_space" = 1 ]; then state=stopped
@@ -683,7 +695,11 @@ fi
 if [ "$gone" -gt 0 ]; then
     log "gone repos are re-checked every ${GONE_RECHECK_HOURS:-24}h; list them with: ls $GONE_DIR"
 fi
-# Last, so it is the final thing in the log when the sync is done
+# Last, so they are the final things in the log when the sync is done: the banner, and one
+# line with the run's numbers, which is easy to grep and reads well next to systemd's own
+# "Finished" and "Consumed" lines
 banner
+log "sync done in $(dur $((SECONDS - started))): $st_done of $total repos checked, $n_fetched updated, $n_new new," \
+    "$gone gone, $failed failed, $(human "$n_bytes") downloaded$([ "$low_space" = 1 ] && echo "; stopped early: under MIN_FREE_PERCENT=$MIN_PCT% free")"
 # The exit status: non-zero when a repo failed
 [ "$failed" -eq 0 ]

@@ -1678,8 +1678,9 @@ def trim_auto(cfg):
         return 0
     # The tree view and torrent of the last run may still be reading the mirrors: moving a
     # repo away under them would break their run. Next hour, then.
-    if shutil.which("systemctl") and subprocess.run(
-            ["systemctl", "is-active", "--quiet", "gitreflector-publish.service"]).returncode == 0:
+    # (unit_running, not systemctl is-active: a running oneshot is "activating", which
+    # is-active doesn't count)
+    if shutil.which("systemctl") and unit_running("gitreflector-publish.service") is not None:
         print("trim --auto: the tree view and torrent are still being made; trimming next hour")
         return 0
     if not admin_lock_free(cfg):

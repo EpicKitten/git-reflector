@@ -374,13 +374,12 @@ if ! grep -q 'gitreflector-publish' "$UNIT"; then
     sed -i -E -e '/^ExecStart=[-+]*\/usr\/local\/bin\/gitreflector-(github|tree|stats|torrent)$/d' \
         -e "/^# The stats page's data \(\/stats\/\), from what the steps above left$/d" \
         -e 's/^(# Leading "-": go on even if a few repos failed to fetch), or the tree view failed$/\1/' "$UNIT"
-    post="# The slower steps run in gitreflector-publish.service, so they never hold up the next sync\nExecStartPost=+-$(command -v systemctl) start --no-block gitreflector-publish.service"
+    post="# The slower steps run in gitreflector-publish.service, so they never hold up the next sync\nExecStartPost=+-/usr/local/bin/gitreflector-publish --start"
     if grep -q '^ExecStart=+-/usr/local/bin/gitreflector-admin trim --auto$' "$UNIT"; then
         sed -i "s|^ExecStart=+-/usr/local/bin/gitreflector-admin trim --auto\$|&\n$post|" "$UNIT"
     else
         sed -i "s|^ExecStart=-/usr/local/bin/gitreflector-sync\$|&\n$post|" "$UNIT"
     fi
-    sed -i 's|^Description=Sync Git mirrors, .*|Description=Sync Git mirrors (then start gitreflector-publish.service for the archive, tree view, stats and torrent)|' "$UNIT"
     if grep -q 'gitreflector-publish' "$UNIT"; then
         echo "    the archive, tree view, stats and torrent now run in gitreflector-publish.service,"
         echo "    started after each sync, so a slow torrent no longer holds up the next sync"
@@ -388,6 +387,14 @@ if ! grep -q 'gitreflector-publish' "$UNIT"; then
         echo "!!  could not add gitreflector-publish.service to $UNIT (no ExecStart=-/usr/local/bin/gitreflector-sync line)"
     fi
 fi
+# Older units started the publish run with systemctl directly, which logs nothing.
+# gitreflector-publish --start does the same and says in the sync's log whether it started
+# it or the last run was still going. And a short Description, like the publish unit's.
+if grep -qE '^ExecStartPost=\+-[^ ]*systemctl start --no-block gitreflector-publish\.service$' "$UNIT"; then
+    sed -i -E 's#^ExecStartPost=\+-[^ ]*systemctl start --no-block gitreflector-publish\.service$#ExecStartPost=+-/usr/local/bin/gitreflector-publish --start#' "$UNIT"
+    echo "    the sync's log now ends with a line saying whether the publish run was started"
+fi
+sed -i -E 's/^Description=Sync Git mirrors( \(|, ).*/Description=git-reflector sync: fetch the mirrors, then start the publish run/' "$UNIT"
 # The service may only write where ReadWritePaths says; add each folder unless it's inside one
 for need in "$TREE_ROOT" "$ARCHIVE_ROOT"; do
     covered=0
