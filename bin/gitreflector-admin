@@ -136,6 +136,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -149,7 +150,7 @@ URL = re.compile(r"(?:https?://|git@)\S+")
 
 def config():
     path = os.environ.get("GITREFLECTOR_CONFIG", "/etc/gitreflector/config.env")
-    names = ["REPO_LIST", "CATEGORIES", "TORRENT_ROOT", "MIRROR_ROOT", "STATE_DIR", "TREE_ROOT", "ARCHIVE_ROOT", "AUTO_TRIM"]
+    names = ["REPO_LIST", "CATEGORIES", "TORRENT_ROOT", "MIRROR_ROOT", "STATE_DIR", "TREE_ROOT", "ARCHIVE_ROOT", "AUTO_TRIM", "SYNC_JOBS"]
     script = 'set -a; . "$1" >/dev/null; shift; for n; do printf "%s=%s\\0" "$n" "${!n}"; done'
     out = subprocess.run([shutil.which("bash") or "bash", "-c", script, "config", path, *names],
                          capture_output=True, check=True).stdout
@@ -163,6 +164,8 @@ def config():
         "gone": Path(c.get("STATE_DIR") or "/var/lib/gitreflector") / "gone",
         "pending": Path(c.get("STATE_DIR") or "/var/lib/gitreflector") / "trim-pending",
         "auto_trim": (c.get("AUTO_TRIM") or "0").strip() == "1",
+        # How many mirrors trim reads or folds at once (the sync's setting)
+        "jobs": max(1, int(c["SYNC_JOBS"])) if (c.get("SYNC_JOBS") or "").strip().isdigit() else 8,
         "meta": Path(c.get("TREE_ROOT") or "/srv/www/tree") / "data" / "meta.json",
         "moved": etc / "moved.txt",
         "blocklist": etc / "blocklist.txt",
@@ -175,6 +178,28 @@ def config():
         "archive": Path(c.get("ARCHIVE_ROOT") or "/srv/archive"),
         "nginx": Path(os.environ.get("GITREFLECTOR_NGINX_MOVED", "/etc/nginx/gitreflector-moved.inc")),
     }
+
+
+# A progress line at most this often (seconds) in a long trim, so it shows it is moving
+PROGRESS_EVERY = 30
+_progress = {"last": None}
+
+
+def log(msg):
+    print(f"trim: {msg}", flush=True)
+
+
+def progress(msg):
+    """Prints msg if PROGRESS_EVERY seconds have passed since the last one (or since the
+    step began). progress(None) ends a step."""
+    now = time.monotonic()
+    if msg is None:
+        _progress["last"] = None
+    elif _progress["last"] is None:
+        _progress["last"] = now
+    elif now - _progress["last"] >= PROGRESS_EVERY:
+        _progress["last"] = now
+        log(msg)
 
 
 def plural(n, one, many):
@@ -1399,8 +1424,9 @@ def as_owner(folder):
     return []
 
 
-def git_out(folder, *args):
-    p = subprocess.run([*as_owner(folder), "git", "--git-dir", str(folder), *args], capture_output=True)
+def git_out(folder, *args, input=None):
+    p = subprocess.run([*as_owner(folder), "git", "--git-dir", str(folder), *args], capture_output=True,
+                       input=input.encode() if input is not None else None)
     if p.returncode:
         raise RuntimeError(p.stderr.decode("utf-8", "replace").strip()[-400:])
     return p.stdout.decode("utf-8", "replace")
@@ -1409,6 +1435,12 @@ def git_out(folder, *args):
 def ref_part(name):
     """A repo or owner name as one part of a ref name (git refuses a part that starts with a dot)."""
     return "_" + name if name.startswith(".") or name.endswith(".lock") else name
+
+
+def tips_key(lines):
+    """A key for the set of commits a repo's refs point to (and its replace refs, by name)."""
+    tips = sorted({l.split(" ", 1)[0] for l in lines} | {l for l in lines if " refs/replace/" in l})
+    return hashlib.sha256("\n".join(tips).encode()).hexdigest()[:32]
 
 
 def trim_plan(cfg, only=None):
@@ -1441,18 +1473,36 @@ def trim_plan(cfg, only=None):
     except (OSError, ValueError):
         cache = {}
     fresh = {}
+    # The commit count depends only on which commits the branches and tags point to, not on
+    # their names or the repo: copies of a repo at the same commits (dozens, for some
+    # projects) are counted once, and a new copy reuses the count of one already here.
+    by_tips = {e[3]: e[1] for e in cache.values() if isinstance(e, list) and len(e) == 4}
+    tip_locks, tip_lock = {}, threading.Lock()
 
     def counts(name, folder):
         """(commits, branches) on the repo's branches and tags."""
-        refs = git_out(folder, "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads", "refs/tags")
+        out = git_out(folder, "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads", "refs/tags", "refs/replace")
+        lines = out.splitlines()
+        # refs/replace changes what git log sees, so it is part of the tips (not of the key)
+        refs = "".join(l + "\n" for l in lines if " refs/replace/" not in l)
         key = hashlib.sha256(refs.encode()).hexdigest()
+        branches = sum(1 for l in lines if " refs/heads/" in l)
+        tips = tips_key(lines)
         hit = cache.get(name)
-        if isinstance(hit, list) and len(hit) == 3 and hit[0] == key:
-            fresh[name] = hit
+        if isinstance(hit, list) and len(hit) in (3, 4) and hit[0] == key and \
+                (hit[3] == tips if len(hit) == 4 else len(lines) == refs.count("\n")):
+            fresh[name] = [key, hit[1], hit[2], tips]
+            with tip_lock:
+                by_tips.setdefault(tips, hit[1])
             return hit[1], hit[2]
-        commits = int(git_out(folder, "rev-list", "--count", "--branches", "--tags").strip() or 0)
-        branches = sum(1 for l in refs.splitlines() if " refs/heads/" in l)
-        fresh[name] = [key, commits, branches]
+        with tip_lock:
+            lock = tip_locks.setdefault(tips, threading.Lock())
+        with lock:   # one count at a time for the same commits; the others wait and reuse it
+            commits = by_tips.get(tips)
+            if commits is None:
+                commits = int(git_out(folder, "rev-list", "--count", "--branches", "--tags").strip() or 0)
+                by_tips[tips] = commits
+        fresh[name] = [key, commits, branches, tips]
         return commits, branches
 
     def score(name):
@@ -1491,8 +1541,12 @@ def trim_plan(cfg, only=None):
     # The facts of every copy that will be compared, a few repos at a time
     wanted = [n for n in holds if only is None or n.lower() in only]
     needed = {o for n in wanted for o in reach[n] if (cfg["mirrors"] / f"{o}.git").is_dir()}
-    with ThreadPoolExecutor(8) as pool:
-        list(pool.map(score, sorted(needed)))
+    if len(needed) > 50:
+        log(f"reading {plural(len(needed), 'mirror', 'mirrors')} that hold copies, {cfg['jobs']} at once")
+    with ThreadPoolExecutor(cfg["jobs"]) as pool:
+        for i, _ in enumerate(pool.map(score, sorted(needed)), 1):
+            progress(f"read {i} of {len(needed)} mirrors")
+    progress(None)
     for name in wanted:
         if not (cfg["mirrors"] / f"{name}.git").is_dir():
             continue
@@ -1617,22 +1671,133 @@ def pick(plan, facts):
     return chosen
 
 
-def retire(cfg, old, new, stamp):
-    """Folds old into new and retires it. Returns an error message, or None."""
-    if not (REPO.fullmatch(old) and REPO.fullmatch(new)):
-        return "not a plain owner/repo name; left as it was"
-    src, dst = cfg["mirrors"] / f"{old}.git", cfg["mirrors"] / f"{new}.git"
-    owner, name = old.split("/")
-    prefix = f"refs/forks/{ref_part(owner)}/{ref_part(name)}/"
+def fold(cfg, new, olds):
+    """Fetches every ref of each repo in olds into new, under refs/forks/<owner>/<repo>/, and
+    checks they all arrived. Only git work in new: nothing is moved or listed.
+    Returns {old: error message or None}."""
+    out = {}
+    if not REPO.fullmatch(new):
+        return {old: "not a plain owner/repo name; left as it was" for old in olds}
+    dst = cfg["mirrors"] / f"{new}.git"
+    prefix, theirs = {}, {}
+    for old in olds:
+        if not REPO.fullmatch(old):
+            out[old] = "not a plain owner/repo name; left as it was"
+            continue
+        owner, name = old.split("/")
+        prefix[old] = f"refs/forks/{ref_part(owner)}/{ref_part(name)}/"
+        try:
+            theirs[old] = dict(l.split(" ", 1)[::-1] for l in git_out(
+                cfg["mirrors"] / f"{old}.git", "for-each-ref", "--format=%(objectname) %(refname)").splitlines())
+        except RuntimeError as e:
+            out[old] = f"could not fold it into {new}: {e}"
+    todo = list(theirs)
+    if not todo:
+        return out
+    hub = None
     try:
-        git_out(dst, "-c", f"safe.directory={src}", "fetch", "--quiet", "--no-tags", str(src), f"+refs/*:{prefix}*")
-        theirs = dict(l.split(" ", 1)[::-1] for l in git_out(src, "for-each-ref", "--format=%(objectname) %(refname)").splitlines())
-        ours = dict(l.split(" ", 1)[::-1] for l in git_out(dst, "for-each-ref", "--format=%(objectname) %(refname)", prefix).splitlines())
-    except RuntimeError as e:
-        return f"could not fold it into {new}: {e}"
-    missing = [r for r, oid in theirs.items() if ours.get(prefix + r[len("refs/"):]) != oid]
-    if missing:
-        return f"{len(missing)} of its refs didn't arrive in {new} (first: {missing[0]}); left as it was"
+        if len(todo) == 1:
+            src = cfg["mirrors"] / f"{todo[0]}.git"
+            git_out(dst, "-c", f"safe.directory={src}", "fetch", "--quiet", "--no-tags", str(src), f"+refs/*:{prefix[todo[0]]}*")
+        else:
+            # Several copies into one mirror: one fetch for them all. A fetch reads every ref the
+            # mirror has, and each copy folded in adds its refs (thousands, for a copy with many
+            # pull requests), so one fetch per copy got slower with each one. They are fetched
+            # from a scratch repo that holds each copy's refs under its own number and borrows
+            # the copies' objects: the refs and objects that arrive are the same. It is hidden
+            # (a dot folder, like .attic), so cgit, the tree view and the torrent skip it.
+            hub = cfg["mirrors"] / f".trim-fold-{os.getpid()}-{threading.get_ident()}.git"
+            rm_tree(hub)
+            who = as_owner(dst)
+            p = subprocess.run([*who, "git", "init", "--quiet", "--bare", str(hub)], capture_output=True)
+            if p.returncode:
+                raise RuntimeError(p.stderr.decode("utf-8", "replace").strip()[-400:])
+            alternates = hub / "objects" / "info" / "alternates"
+            with open(alternates, "w", encoding="utf-8", newline="\n") as f:
+                f.write("".join(f"{(cfg['mirrors'] / f'{old}.git' / 'objects').resolve()}\n" for old in todo))
+            st = dst.stat()
+            if who:
+                os.chown(alternates, st.st_uid, st.st_gid)
+            refs = sorted((f"refs/f/{k}/{ref[len('refs/'):]}".encode(), oid)
+                          for k, old in enumerate(todo) for ref, oid in theirs[old].items())
+            if (hub / "refs").is_dir() and not (hub / "reftable").exists() and "refstorage" not in \
+                    (hub / "config").read_text("utf-8", "replace").lower():
+                # One packed-refs file instead of one file per ref (tens of thousands, for a
+                # project with dozens of copies): this scratch repo is ours alone, and is
+                # deleted when the fetch is done
+                with open(hub / "packed-refs", "wb") as f:
+                    f.write(b"# pack-refs with: sorted \n" + b"".join(f"{oid} ".encode() + r + b"\n" for r, oid in refs))
+                if who:
+                    os.chown(hub / "packed-refs", st.st_uid, st.st_gid)
+            else:   # a newer kind of ref store: let git write them
+                git_out(hub, "update-ref", "--stdin", input="".join(f"create {r.decode()} {oid}\n" for r, oid in refs))
+            git_out(dst, "-c", f"safe.directory={hub}", "fetch", "--quiet", "--no-tags", str(hub),
+                    *(f"+refs/f/{k}/*:{prefix[old]}*" for k, old in enumerate(todo)))
+        ours = dict(l.split(" ", 1)[::-1] for l in git_out(
+            dst, "for-each-ref", "--format=%(objectname) %(refname)", *(prefix[old] for old in todo)).splitlines())
+    except (RuntimeError, OSError) as e:
+        if hub is None:
+            return {**out, **{old: f"could not fold it into {new}: {e}" for old in todo}}
+        # One broken copy fails the fetch for them all: fold them one by one instead, so
+        # only that one is reported and left as it was
+        rm_tree(hub)
+        hub = None
+        for old in todo:
+            out.update(fold(cfg, new, [old]))
+        return out
+    finally:
+        if hub is not None:
+            rm_tree(hub)
+    for old in todo:
+        missing = [r for r, oid in theirs[old].items() if ours.get(prefix[old] + r[len("refs/"):]) != oid]
+        out[old] = f"{len(missing)} of its refs didn't arrive in {new} (first: {missing[0]}); left as it was" if missing else None
+    return out
+
+
+def retire_many(cfg, pairs, stamp):
+    """Folds and retires each (old, new) in pairs. Copies going into different kept mirrors
+    are folded SYNC_JOBS at once (the ones going into the same mirror together, in one fetch); the
+    lists and folders are then changed one repo at a time, in the order given, as each fold
+    is done. Yields (old, new, error or None) in that order."""
+    groups = {}
+    for i, (old, new) in enumerate(pairs):
+        groups.setdefault(new, []).append(i)
+    results = [None] * len(pairs)
+    done = [threading.Event() for _ in pairs]
+    # Scratch repos (see fold) left by a trim that was stopped: no other trim runs now
+    for old in cfg["mirrors"].glob(".trim-fold-*.git"):
+        rm_tree(old)
+
+    def run(new, indexes):
+        try:
+            errs = fold(cfg, new, [pairs[i][0] for i in indexes])
+        except Exception as e:   # noqa: BLE001  reported as each repo's problem
+            errs = {pairs[i][0]: f"could not fold it into {new}: {e}" for i in indexes}
+        for i in indexes:
+            results[i] = errs.get(pairs[i][0])
+            done[i].set()
+
+    if len(pairs) > 1:
+        log(f"folding {plural(len(pairs), 'copy', 'copies')} into {plural(len(groups), 'kept mirror', 'kept mirrors')}, "
+            f"{min(cfg['jobs'], len(groups))} at once")
+    progress(None)
+    with ThreadPoolExecutor(cfg["jobs"]) as pool:
+        # The biggest groups first, so one long group doesn't start last
+        for new in sorted(groups, key=lambda n: -len(groups[n])):
+            pool.submit(run, new, groups[new])
+        for i, (old, new) in enumerate(pairs):
+            while not done[i].wait(5):
+                progress(f"{sum(e.is_set() for e in done)} of {len(pairs)} copies folded in so far")
+            err = results[i] or retire_files(cfg, old, new, stamp)
+            yield old, new, err
+    progress(None)
+
+
+def retire_files(cfg, old, new, stamp):
+    """Retires old once fold() has put its refs in new: off the lists, its folder to the
+    attic, and a line in moved.txt. Returns an error message, or None."""
+    src = cfg["mirrors"] / f"{old}.git"
+    owner, name = old.split("/")
 
     # Off the lists: commented out in repos.txt, so it's on record and easy to put back
     lines = cfg["repos"].read_text("utf-8").splitlines()
@@ -1698,6 +1863,9 @@ def trim_auto(cfg):
     reach, score, built = extra["reach"], extra["score"], {n.lower(): n for n in extra["repos"]}
     stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     left, done, failed = {}, 0, 0
+    # What to do with each new repo is worked out first; the folds then run several at once,
+    # and what is printed comes out in the same order as before.
+    steps = []   # ("note", text) or ("retire", low, name, since, real, keep)
     for low, (name, since) in pending.items():
         real = built.get(low)
         if real is None:
@@ -1708,25 +1876,33 @@ def trim_auto(cfg):
         if real not in reach:
             bigger = [o for o, seen in reach.items() if real in seen and o.lower() not in pending]
             if bigger:
-                print(f"note: {real} (new) has everything {', '.join(sorted(bigger)[:3])} {'has' if len(bigger) == 1 else 'have'}, "
-                      "and more; nothing retired. Choose with: gitreflector-admin trim --pick")
+                steps.append(("note", f"note: {real} (new) has everything {', '.join(sorted(bigger)[:3])} "
+                              f"{'has' if len(bigger) == 1 else 'have'}, and more; nothing retired. "
+                              "Choose with: gitreflector-admin trim --pick"))
             continue   # it has work of its own
         # Only into a copy that is still fetched: a frozen one would stop its updates
         holders = [o for o in reach[real] if o != real and o.lower() not in pending
                    and (cfg["mirrors"] / f"{o}.git").is_dir() and score(o) and facts[o]["alive"]]
         if not holders:
-            print(f"note: {real} is a copy of other new repos, or of mirrors no longer fetched, only; nothing retired. "
-                  "Choose with: gitreflector-admin trim --pick")
+            steps.append(("note", f"note: {real} is a copy of other new repos, or of mirrors no longer fetched, only; "
+                          "nothing retired. Choose with: gitreflector-admin trim --pick"))
             continue
-        keep = max(holders, key=score)
-        err = retire(cfg, real, keep, stamp)
+        steps.append(("retire", low, name, since, real, max(holders, key=score)))
+    folds = retire_many(cfg, [(s[4], s[5]) for s in steps if s[0] == "retire"], stamp)
+    for step in steps:
+        if step[0] == "note":
+            print(step[1], flush=True)
+            continue
+        _, low, name, since, real, keep = step
+        _, _, err = next(folds)
         if err:
             failed += 1
-            print(f"PROBLEM  {real}: {err}")
+            print(f"PROBLEM  {real}: {err}", flush=True)
             left[low] = (name, since)   # try again next run
         else:
             done += 1
-            print(f"retired  {real} -> {keep} (new, and a copy of it)")
+            print(f"retired  {real} -> {keep} (new, and a copy of it)", flush=True)
+    folds.close()
     tmp = path.with_name(".trim-pending.tmp")
     with open(tmp, "w", encoding="utf-8", newline="\n") as f:
         f.write("".join(f"{n} {t}\n" for n, t in left.values()))
@@ -1784,15 +1960,13 @@ def cmd_trim(cfg, args):
     stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     done, failed = 0, 0
     print()
-    for keep, rest in plan:
-        for old, _ in rest:
-            err = retire(cfg, old, keep, stamp)
-            if err:
-                failed += 1
-                print(f"PROBLEM  {old}: {err}")
-            else:
-                done += 1
-                print(f"retired  {old} -> {keep}")
+    for old, keep, err in retire_many(cfg, [(old, keep) for keep, rest in plan for old, _ in rest], stamp):
+        if err:
+            failed += 1
+            print(f"PROBLEM  {old}: {err}", flush=True)
+        else:
+            done += 1
+            print(f"retired  {old} -> {keep}", flush=True)
     ok = write_redirects(cfg) if done else True
     print(f"\n{done} retired, {failed} failed. Their folders are in {cfg['mirrors'] / '.attic'}: delete them to free the "
           "space once you're happy. The tree view and cgit leave them out after the next hourly build.")
