@@ -630,6 +630,12 @@ for d in "${home_sites[@]}"; do
         continue
     fi
     pub_ver=$(page_ver <<<"$pub")
+    # Cloudflare's Rocket Loader rewrites the page's script so its own loader runs it,
+    # which the page's Content-Security-Policy blocks: the sync panel never shows
+    if grep -q 'rocket-loader' <<<"$pub"; then
+        warn "$d: Cloudflare's Rocket Loader is on, and the homepage's script (the sync panel) is blocked by it" \
+             "turn off Rocket Loader in Cloudflare ($d zone: Speed, Optimization, Content Optimization), and run update.sh"
+    fi
     if [ -n "$want" ] && [ "$pub_ver" != "$want" ]; then
         cf=$(sed -n 's/^cf-cache-status:[[:space:]]*//Ip' <<<"$pub" | head -n 1)
         warn "$d: visitors get an older homepage than this server has${cf:+ (Cloudflare: cf-cache-status $cf)}" \

@@ -88,7 +88,7 @@ with open(p, encoding="utf-8", newline="") as f:
     page = f.read()
 def hashes(tag):
     return " ".join("'sha256-%s'" % base64.b64encode(hashlib.sha256(m.encode("utf-8")).digest()).decode()
-                    for m in re.findall(r"<%s>(.*?)</%s>" % (tag, tag), page, re.S))
+                    for m in re.findall(r"<%s(?:\s[^>]*)?>(.*?)</%s>" % (tag, tag), page, re.S))
 policy = ("default-src 'none'; script-src %s; style-src %s; connect-src 'self'; img-src 'self' data:; "
           "base-uri 'none'; form-action 'none'" % (hashes("script") or "'none'", hashes("style") or "'none'"))
 meta = '<meta http-equiv="Content-Security-Policy" content="%s">' % policy

@@ -158,7 +158,10 @@ without touching anything you set yourself (and puts back whatever nginx rejects
   location): it is sent with `Cache-Control: no-cache`, so browsers and Cloudflare ask
   again each time (a quick 304 when nothing changed) and every domain shows the page the
   last update wrote. Without it, a zone's Browser Cache TTL or a cache rule could keep an
-  old homepage on one domain for hours.
+  old homepage on one domain for hours. It also says `no-transform`, and the page's
+  script has `data-cfasync="false"`, so Cloudflare's Rocket Loader leaves the script
+  alone: rewritten, it is blocked by the page's Content-Security-Policy and the sync
+  panel never shows. Turn Rocket Loader off in every zone (Speed, Optimization).
 - **HSTS** (off unless you turn it on): with `SCHEME=https` and `HSTS_MAX_AGE` set to a
   number of seconds (`31536000` is a year), browsers are told to come back over HTTPS only
   for that long. Turn it on only once HTTPS is there to stay.
@@ -1033,7 +1036,8 @@ It looks at:
 - **Homepage:** every domain has its own page, written since the last update; nginx
   serves it with `Cache-Control: no-cache`; and what visitors get through DNS and
   Cloudflare is that same page (each page names its version in a
-  `<meta name="gitreflector-page">` tag), with a hint to purge Cloudflare's cache if not
+  `<meta name="gitreflector-page">` tag), with a hint to purge Cloudflare's cache if not;
+  and that Cloudflare's Rocket Loader isn't rewriting the page's script
 - **Security:** nginx's version hidden, the security headers and HSTS, the homepage's
   Content-Security-Policy, plain HTTP sending visitors on to HTTPS, TLS 1.0 and 1.1
   refused; behind Cloudflare, visitors' own addresses, the firewall loaded and how old
