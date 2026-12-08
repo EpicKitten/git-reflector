@@ -203,13 +203,39 @@ if [ -d "${MIRROR_ROOT:-}" ] && [ -d "${SNAPSHOT_ROOT:-}" ]; then
 fi
 
 # --- Disk -----------------------------------------------------------------------
-# du reads every file: on a big site, or a new disk that isn't cached yet, that takes
-# many minutes, so give up after 30 seconds rather than seem to hang
+# du reads every file: on a big site, or a new disk that isn't cached yet, that can take
+# many minutes. In a terminal it shows how far it has got (folders counted, size so far,
+# seconds) and gives up after 2 minutes; elsewhere (update.sh, -q) after 10 seconds.
+# DOCTOR_DU_SECONDS sets either.
 sizeof() {
-    local s
-    [ -d "$1" ] || { echo "none"; return; }
-    s=$(timeout 30 du -sh "$1" 2>/dev/null | cut -f1)
-    echo "${s:-too big to count quickly}"
+    local dir=$1 limit fd bytes path rc total="" sum=0 n=0 all live=0
+    [ -d "$dir" ] || { echo "none"; return; }
+    if [ -t 2 ] && [ "$quiet" = 0 ]; then live=1 limit=${DOCTOR_DU_SECONDS:-120}; else limit=${DOCTOR_DU_SECONDS:-10}; fi
+    [[ $limit =~ ^[0-9]+$ ]] || limit=10
+    all=$(find "$dir" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l)
+    local start=$SECONDS
+    # One line per folder in it as each is done, then the whole folder's total
+    exec {fd}< <(timeout "$limit" du -B1 --max-depth=1 "$dir" 2>/dev/null)
+    while :; do
+        if IFS=$'\t' read -r -t 1 bytes path <&"$fd"; then
+            if [ "$path" = "$dir" ]; then total=$bytes; break; fi
+            n=$((n + 1)) sum=$((sum + bytes))
+        else
+            rc=$?
+            [ "$rc" -gt 128 ] || break   # a timeout of read is > 128; anything else is the end
+        fi
+        if [ "$live" = 1 ]; then
+            printf '\r\033[K    %scounting %s: %d of %d folders, %s so far, %ds (gives up at %ds)%s' "$D" "$dir" "$n" "$all" \
+                "$(numfmt --to=iec --suffix=B "$sum")" $((SECONDS - start)) "$limit" "$N" >&2
+        fi
+    done
+    exec {fd}<&-
+    [ "$live" = 1 ] && printf '\r\033[K' >&2
+    if [ -n "$total" ]; then
+        numfmt --to=iec "$total"
+    else
+        echo "too big to count in ${limit}s (over $(numfmt --to=iec --suffix=B "$sum") in $n of $all folders; DOCTOR_DU_SECONDS=600 waits longer)"
+    fi
 }
 head_ "Disk"
 if [ -d "${MIRROR_ROOT:-}" ]; then
