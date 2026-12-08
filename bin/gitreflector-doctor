@@ -601,7 +601,7 @@ else
     else
         ok "GitHub token in $tf"
     fi
-    info "each run may take up to ${GITHUB_MAX_MINUTES:-30} minutes; releases over ${RELEASE_MAX_MB:-2048} MB are listed, not saved"
+    info "each run may take up to ${GITHUB_MAX_MINUTES:-15} minutes; releases over ${RELEASE_MAX_MB:-2048} MB are listed, not saved"
 fi
 
 # --- Stats page -----------------------------------------------------------------
