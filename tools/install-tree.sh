@@ -79,6 +79,10 @@ if ! grep -q '^SYNC_JOBS=' "$CONFIG"; then
     { echo; sed -n '/^# How many repos the sync fetches at once/,/^CHECK_FIRST=/p' config.env; } >> "$CONFIG"
     echo "    added SYNC_JOBS=8 and CHECK_FIRST=1 (the sync checks 8 repos at once, and fetches only what changed)"
 fi
+if ! grep -q '^SKIP_EMPTY=' "$CONFIG"; then
+    { echo; sed -n '/^# 1 = don.t mirror a new repo that has no branches or tags/,/^SKIP_EMPTY=/p' config.env; } >> "$CONFIG"
+    echo "    added SKIP_EMPTY=1 (new repos that are empty upstream are not mirrored until something is pushed)"
+fi
 if ! grep -q 'REPO_SOURCES' "$CONFIG"; then
     # Commented out, as in the repo's config.env: nothing changes until it's set
     { echo; sed -n '/^# Pages or JSON files whose repos are added/,/^#AUTO_TRIM=/p' config.env; } >> "$CONFIG"
