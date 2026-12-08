@@ -113,20 +113,30 @@ trap 'log "stopped, cleaning up"; exit 143' TERM INT HUP
 # are real copies, because git rewrites those.
 # Hard links only work within one mount. Comparing device numbers isn't enough
 # (systemd's ReadWritePaths= gives each listed folder its own bind mount), so
-# just try, and fall back to copying with a warning if the kernel refuses.
-same_fs=1
+# just try. A link can also be refused for one file only: with the kernel's
+# fs.protected_hardlinks=1 (the default), a file this user doesn't own and can't
+# write, such as a pack file left by a git run as root. So each file is tried on its
+# own, and only the files that can't be linked are copied; the first copy is
+# explained in the log, with the likely reason.
+same_fs=1 copied=0
 link_tree() {   # link_tree <src dir> <dst dir>: hard-link (or copy) all files, skipping temp files
-    local src=$1 dst=$2 f
+    local src=$1 dst=$2 f why
     [ -d "$src" ] || return 0
     mkdir -p "$dst"
     while IFS= read -r -d '' f; do
         mkdir -p "$dst/$(dirname "$f")"
-        if [ "$same_fs" = 1 ] && ln "$src/$f" "$dst/$f" 2>/dev/null; then continue; fi
-        if [ "$same_fs" = 1 ]; then
-            same_fs=0
-            log "WARN cannot hard-link $MIRROR_ROOT -> $SNAPSHOT_ROOT (different filesystems or mounts):" \
-                "copying instead, which uses full disk space. If running under systemd, set" \
-                "ReadWritePaths= to one folder containing both (e.g. /srv)."
+        # After 200 refusals in a row nothing links (another mount): stop trying
+        if [ "$same_fs" = 1 ] && ln "$src/$f" "$dst/$f" 2>/dev/null; then fails=0; continue; fi
+        copied=$((copied + 1)) fails=$((${fails:-0} + 1))
+        [ "$fails" -lt 200 ] || same_fs=0
+        if [ "$copied" = 1 ]; then
+            if [ "$(stat -c %u "$src/$f")" != "$(id -u)" ] && [ ! -w "$src/$f" ]; then
+                why="it is owned by $(stat -c %U "$src/$f"), not $(id -un) (fs.protected_hardlinks); fix with: sudo chown -R $(id -un): $MIRROR_ROOT"
+            else
+                why="different filesystems or mounts; if running under systemd, set ReadWritePaths= to one folder containing both (e.g. /srv)"
+            fi
+            log "WARN cannot hard-link $src/$f into $SNAPSHOT_ROOT: $why." \
+                "Files that can't be linked are copied, which uses full disk space."
         fi
         cp -p "$src/$f" "$dst/$f"
     done < <(cd "$src" && find . -type f ! -name 'tmp_*' ! -name '*.lock' ! -name '.tmp-*' ! -name '*.part' -printf '%P\0')
@@ -192,7 +202,7 @@ trap - EXIT
 # The snapshot is usable (and HTTP-cloneable) right away; don't make it wait for
 # the torrent below, which has to checksum every file and can take a while.
 ln -sfn "$name/$content_name" "$SNAPSHOT_ROOT/latest"
-log "snapshot $name: $count repos ($([ "$same_fs" = 1 ] && echo hard-linked || echo COPIED), $(du -sh --apparent-size "$SNAPSHOT_ROOT/$name" | cut -f1))"
+log "snapshot $name: $count repos ($([ "$copied" = 0 ] && echo hard-linked || echo "$copied files COPIED, could not hard-link them"), $(du -sh --apparent-size "$SNAPSHOT_ROOT/$name" | cut -f1))"
 
 # --- 3. Create torrent ---------------------------------------------------------
 torrent="$TORRENT_ROOT/$name.torrent"

@@ -176,6 +176,32 @@ if [ -d "${MIRROR_ROOT:-}" ] && [ -d "${SNAPSHOT_ROOT:-}" ]; then
         bad "MIRROR_ROOT and SNAPSHOT_ROOT are on different filesystems: each snapshot would be a full copy" \
             "move SNAPSHOT_ROOT onto the same filesystem and mount as MIRROR_ROOT"
     fi
+    # The kernel (fs.protected_hardlinks) won't let the service hard-link a file it
+    # doesn't own and can't write, so a mirror file owned by someone else (left by git
+    # run as root) is copied into every snapshot instead
+    if [ "$(id -u)" = 0 ] && id "$USER_" >/dev/null 2>&1; then
+        others=$(timeout 60 find "$MIRROR_ROOT" -xdev -type f ! -user "$USER_" -print 2>/dev/null | head -n 1000 | wc -l)
+        if [ "$others" -gt 0 ]; then
+            warn "$( [ "$others" -ge 1000 ] && echo "1000 or more" || echo "$others") files in $MIRROR_ROOT aren't owned by $USER_: snapshots copy them instead of hard-linking, and slow the hourly run" \
+                 "sudo chown -R $USER_:$USER_ $MIRROR_ROOT"
+        else
+            ok "every mirror file belongs to $USER_ (snapshots can hard-link them)"
+        fi
+    fi
+    unit=/etc/systemd/system/gitreflector.service
+    if [ -f "$unit" ] && [ "$(stat -c %d "$MIRROR_ROOT")" = "$(stat -c %d "$SNAPSHOT_ROOT")" ]; then
+        # Each folder in ReadWritePaths= is its own mount inside the service: hard links
+        # can't cross from one to another
+        rw_m="" rw_s=""
+        for p in $(sed -n 's/^ReadWritePaths=//p' "$unit"); do
+            [[ "$MIRROR_ROOT" == "$p" || "$MIRROR_ROOT" == "$p"/* ]] && [ ${#p} -gt ${#rw_m} ] && rw_m=$p
+            [[ "$SNAPSHOT_ROOT" == "$p" || "$SNAPSHOT_ROOT" == "$p"/* ]] && [ ${#p} -gt ${#rw_s} ] && rw_s=$p
+        done
+        if [ -n "$rw_m" ] && [ "$rw_m" != "$rw_s" ]; then
+            warn "gitreflector.service lists $rw_m and ${rw_s:-SNAPSHOT_ROOT} apart in ReadWritePaths=, so each is its own mount and snapshots are copied, not hard-linked" \
+                 "put one folder holding both (such as /srv) in ReadWritePaths= in $unit, then systemctl daemon-reload"
+        fi
+    fi
 fi
 
 # --- Disk -----------------------------------------------------------------------

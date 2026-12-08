@@ -17,6 +17,8 @@
 #   settings and folder, and serves upstream files (releases, snapshots) as downloads only
 # - tells browsers and Cloudflare never to keep the homepage (gitreflector-home.inc), so
 #   every domain shows the page this update writes
+# - one ReadWritePaths=/srv for the service when the mirrors and snapshots share /srv,
+#   so torrent snapshots are hard links, not full copies
 # - serves /.well-known/ from /srv/www/home/.well-known/ (missing files still go to
 #   cgit) and moves the warrant canary there
 # - builds the tree view once (NO_BUILD=1: leave it to the next sync); if it is
@@ -351,6 +353,23 @@ for need in "$TREE_ROOT" "$ARCHIVE_ROOT"; do
         echo "    $need added to ReadWritePaths"
     fi
 done
+# Each folder in ReadWritePaths= is its own mount inside the service, and hard links
+# can't cross mounts: mirrors and snapshots listed apart make every torrent snapshot a
+# full copy. When both are under /srv on one filesystem (as setup.sh does it), list
+# /srv once instead of the folders under it.
+if [[ "${MIRROR_ROOT:-}" == /srv/* && "${SNAPSHOT_ROOT:-}" == /srv/* ]] &&
+   [ -d "$MIRROR_ROOT" ] && [ -d "$SNAPSHOT_ROOT" ] &&
+   [ "$(stat -c %d "$MIRROR_ROOT")" = "$(stat -c %d "$SNAPSHOT_ROOT")" ] &&
+   [ "$(stat -c %d /srv)" = "$(stat -c %d "$MIRROR_ROOT")" ]; then
+    rw=$(sed -n 's/^ReadWritePaths=//p' "$UNIT" | head -n 1)
+    if [ -n "$rw" ] && [[ " $rw " != *" /srv "* ]]; then
+        rw_new="/srv"
+        for p in $rw; do [[ "$p" == /srv/* ]] || rw_new+=" $p"; done
+        cp -p "$UNIT" "$UNIT.bak-$stamp"
+        sed -i "s|^ReadWritePaths=.*|ReadWritePaths=$rw_new|" "$UNIT"
+        echo "    ReadWritePaths: $rw_new (was: $rw), so torrent snapshots hard-link the mirrors instead of copying them"
+    fi
+fi
 systemctl daemon-reload
 
 # Headers on every page, HSTS, Cloudflare's addresses, and systemd sandboxing

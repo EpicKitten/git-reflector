@@ -1014,8 +1014,9 @@ It looks at:
 - **Programs:** git (2.32+), Python (3.9+), the OS release (as `tools/check-os.sh`), curl,
   nginx, mktorrent, cgit, git-reflector's own commands and the templates
   `gitreflector-admin config` uses
-- **User and folders:** the `gitreflector` user can write every folder, and mirrors and
-  snapshots share a filesystem
+- **User and folders:** the `gitreflector` user can write every folder, mirrors and
+  snapshots share a filesystem (and one mount in the service's `ReadWritePaths=`), and
+  every mirror file belongs to the service, so snapshots can hard-link it
 - **Disk:** free space against `DISK_ALERT_PERCENT`, `MIN_FREE_PERCENT` and
   `MIN_FREE_MB`, half-built or set-aside repos, stray copies such as `mirrors.partial`,
   copies `trim` retired to `.attic/` (folder sizes give up after 30 seconds)
