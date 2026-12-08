@@ -94,13 +94,15 @@ if ! command -v systemctl >/dev/null || [ ! -d /run/systemd/system ]; then
     echo "    no systemd running here; skipped"
     exit 0
 fi
-if [ -f /etc/systemd/system/gitreflector.service ]; then
-    install -d /etc/systemd/system/gitreflector.service.d
-    if ! cmp -s systemd/gitreflector-sandbox.conf /etc/systemd/system/gitreflector.service.d/sandbox.conf; then
-        install -m 644 systemd/gitreflector-sandbox.conf /etc/systemd/system/gitreflector.service.d/sandbox.conf
-        echo "    gitreflector.service: more sandboxing (gitreflector.service.d/sandbox.conf)"
+# The same drop-in for the sync and for the steps that run after it
+for svc in gitreflector gitreflector-publish; do
+    [ -f "/etc/systemd/system/$svc.service" ] || continue
+    install -d "/etc/systemd/system/$svc.service.d"
+    if ! cmp -s systemd/gitreflector-sandbox.conf "/etc/systemd/system/$svc.service.d/sandbox.conf"; then
+        install -m 644 systemd/gitreflector-sandbox.conf "/etc/systemd/system/$svc.service.d/sandbox.conf"
+        echo "    $svc.service: more sandboxing ($svc.service.d/sandbox.conf)"
     fi
-fi
+done
 
 # fcgiwrap: fcgiwrap.service (Debian, Ubuntu) or one fcgiwrap@<user>.service per user (Fedora)
 if systemctl cat fcgiwrap@.service >/dev/null 2>&1; then

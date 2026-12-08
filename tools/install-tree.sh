@@ -35,6 +35,7 @@ cd "$(dirname "$0")/.."   # repo root
 for f in systemd/gitreflector-update.service tools/install-security.sh nginx/security.inc bin/gitreflector-tree bin/gitreflector-github nginx/tree.inc nginx/download.inc tools/nginx-well-known.py tools/install-default-server.sh nginx/home.inc archive/index.html stats/index.html stats/stats.js stats/stats.css bin/gitreflector-stats web/index.html tools/render-homepage.sh; do
     [ -f "$f" ] || { echo "ERROR: $f missing (run from the repo)"; exit 1; }
 done
+[ -f systemd/gitreflector-publish.service ] || { echo "ERROR: systemd/gitreflector-publish.service missing (run from the repo)"; exit 1; }
 CONFIG=/etc/gitreflector/config.env
 UNIT=/etc/systemd/system/gitreflector.service
 [ -f "$CONFIG" ] && [ -f "$UNIT" ] || { echo "ERROR: no git-reflector install found ($CONFIG, $UNIT)"; exit 1; }
@@ -77,6 +78,14 @@ fi
 if ! grep -q '^DISK_ALERT_PERCENT=' "$CONFIG"; then
     { echo; sed -n '/^# Below this percentage free, the hourly sync logs a warning/,/^DISK_ALERT_PERCENT=/p' config.env; } >> "$CONFIG"
     echo "    added DISK_ALERT_PERCENT=10 (a warning in the log when less than 10% of the disk is free)"
+fi
+if ! grep -q '^SYNC_JOBS=' "$CONFIG"; then
+    { echo; sed -n '/^# How many repos the sync fetches at once/,/^CHECK_FIRST=/p' config.env; } >> "$CONFIG"
+    echo "    added SYNC_JOBS=8 and CHECK_FIRST=1 (the sync checks 8 repos at once, and fetches only what changed)"
+fi
+if ! grep -q '^SKIP_EMPTY=' "$CONFIG"; then
+    { echo; sed -n '/^# 1 = don.t mirror a new repo that has no branches or tags/,/^SKIP_EMPTY=/p' config.env; } >> "$CONFIG"
+    echo "    added SKIP_EMPTY=1 (new repos that are empty upstream are not mirrored until something is pushed)"
 fi
 if ! grep -q 'REPO_SOURCES' "$CONFIG"; then
     # Commented out, as in the repo's config.env: nothing changes until it's set
@@ -309,16 +318,6 @@ if ! grep -q 'gitreflector-update.service' "$UNIT"; then
         echo "!!  could not add the self-update to $UNIT (no Wants=/After=network-online.target lines)"
     fi
 fi
-if ! grep -q 'gitreflector-tree' "$UNIT"; then
-    sed -i 's|^ExecStart=-/usr/local/bin/gitreflector-sync$|&\nExecStart=-/usr/local/bin/gitreflector-tree|' "$UNIT"
-    grep -q 'gitreflector-tree' "$UNIT" || { echo "ERROR: could not add the tree build to $UNIT"; exit 1; }
-    echo "    tree build added after the sync"
-fi
-if ! grep -q 'gitreflector-github' "$UNIT"; then
-    sed -i 's|^ExecStart=-/usr/local/bin/gitreflector-sync$|&\nExecStart=-/usr/local/bin/gitreflector-github|' "$UNIT"
-    grep -q 'gitreflector-github' "$UNIT" || { echo "ERROR: could not add the repo archive to $UNIT"; exit 1; }
-    echo "    Repo archive added after the sync"
-fi
 if ! grep -q 'gitreflector-add --sources' "$UNIT"; then
     sed -i 's|^ExecStart=-/usr/local/bin/gitreflector-sync$|ExecStartPre=+-/usr/local/bin/gitreflector-add --sources\n&|' "$UNIT"
     if grep -q 'gitreflector-add --sources' "$UNIT"; then
@@ -327,21 +326,51 @@ if ! grep -q 'gitreflector-add --sources' "$UNIT"; then
         echo "!!  could not add the REPO_SOURCES step to $UNIT (no ExecStart=-/usr/local/bin/gitreflector-sync line)"
     fi
 fi
-if ! grep -q 'gitreflector-admin trim --auto' "$UNIT"; then
-    sed -i 's|^ExecStart=-/usr/local/bin/gitreflector-tree$|&\nExecStart=+-/usr/local/bin/gitreflector-admin trim --auto|' "$UNIT"
-    if grep -q 'gitreflector-admin trim --auto' "$UNIT"; then
-        echo "    Auto-trim (AUTO_TRIM) runs after the tree build"
-    else
-        echo "!!  could not add the AUTO_TRIM step to $UNIT (no ExecStart=-/usr/local/bin/gitreflector-tree line)"
+# Older units ran every step in the one service. Bring them up to the full list first,
+# then move the slower steps to gitreflector-publish.service (installed below).
+if ! grep -q 'gitreflector-publish' "$UNIT"; then
+    if ! grep -q 'gitreflector-tree' "$UNIT"; then
+        sed -i 's|^ExecStart=-/usr/local/bin/gitreflector-sync$|&\nExecStart=-/usr/local/bin/gitreflector-tree|' "$UNIT"
+        grep -q 'gitreflector-tree' "$UNIT" || { echo "ERROR: could not add the tree build to $UNIT"; exit 1; }
+        echo "    tree build added after the sync"
     fi
-fi
-if ! grep -q 'gitreflector-stats' "$UNIT"; then
-    # Just before the torrent, the last step, so it sees what the steps before it left
-    sed -i 's|^ExecStart=\(-\{0,1\}\)/usr/local/bin/gitreflector-torrent$|ExecStart=-/usr/local/bin/gitreflector-stats\n&|' "$UNIT"
-    if grep -q 'gitreflector-stats' "$UNIT"; then
-        echo "    Stats page (/stats/) made after each sync"
+    if ! grep -q 'gitreflector-github' "$UNIT"; then
+        sed -i 's|^ExecStart=-/usr/local/bin/gitreflector-sync$|&\nExecStart=-/usr/local/bin/gitreflector-github|' "$UNIT"
+        grep -q 'gitreflector-github' "$UNIT" || { echo "ERROR: could not add the repo archive to $UNIT"; exit 1; }
+        echo "    Repo archive added after the sync"
+    fi
+    if ! grep -q 'gitreflector-admin trim --auto' "$UNIT"; then
+        sed -i 's|^ExecStart=-/usr/local/bin/gitreflector-tree$|&\nExecStart=+-/usr/local/bin/gitreflector-admin trim --auto|' "$UNIT"
+        if grep -q 'gitreflector-admin trim --auto' "$UNIT"; then
+            echo "    Auto-trim (AUTO_TRIM) runs after the tree build"
+        else
+            echo "!!  could not add the AUTO_TRIM step to $UNIT (no ExecStart=-/usr/local/bin/gitreflector-tree line)"
+        fi
+    fi
+    if ! grep -q 'gitreflector-stats' "$UNIT"; then
+        # Just before the torrent, the last step, so it sees what the steps before it left
+        sed -i 's|^ExecStart=\(-\{0,1\}\)/usr/local/bin/gitreflector-torrent$|ExecStart=-/usr/local/bin/gitreflector-stats\n&|' "$UNIT"
+        if grep -q 'gitreflector-stats' "$UNIT"; then
+            echo "    Stats page (/stats/) made after each sync"
+        else
+            echo "!!  could not add the stats step to $UNIT (no ExecStart=/usr/local/bin/gitreflector-torrent line)"
+        fi
+    fi
+    sed -i -E -e '/^ExecStart=[-+]*\/usr\/local\/bin\/gitreflector-(github|tree|stats|torrent)$/d' \
+        -e "/^# The stats page's data \(\/stats\/\), from what the steps above left$/d" \
+        -e 's/^(# Leading "-": go on even if a few repos failed to fetch), or the tree view failed$/\1/' "$UNIT"
+    post="# The slower steps run in gitreflector-publish.service, so they never hold up the next sync\nExecStartPost=+-$(command -v systemctl) start --no-block gitreflector-publish.service"
+    if grep -q '^ExecStart=+-/usr/local/bin/gitreflector-admin trim --auto$' "$UNIT"; then
+        sed -i "s|^ExecStart=+-/usr/local/bin/gitreflector-admin trim --auto\$|&\n$post|" "$UNIT"
     else
-        echo "!!  could not add the stats step to $UNIT (no ExecStart=/usr/local/bin/gitreflector-torrent line)"
+        sed -i "s|^ExecStart=-/usr/local/bin/gitreflector-sync\$|&\n$post|" "$UNIT"
+    fi
+    sed -i 's|^Description=Sync Git mirrors, .*|Description=Sync Git mirrors (then start gitreflector-publish.service for the archive, tree view, stats and torrent)|' "$UNIT"
+    if grep -q 'gitreflector-publish' "$UNIT"; then
+        echo "    the archive, tree view, stats and torrent now run in gitreflector-publish.service,"
+        echo "    started after each sync, so a slow torrent no longer holds up the next sync"
+    else
+        echo "!!  could not add gitreflector-publish.service to $UNIT (no ExecStart=-/usr/local/bin/gitreflector-sync line)"
     fi
 fi
 # The service may only write where ReadWritePaths says; add each folder unless it's inside one
@@ -370,6 +399,12 @@ if [[ "${MIRROR_ROOT:-}" == /srv/* && "${SNAPSHOT_ROOT:-}" == /srv/* ]] &&
         echo "    ReadWritePaths: $rw_new (was: $rw), so torrent snapshots hard-link the mirrors instead of copying them"
     fi
 fi
+systemctl daemon-reload
+# The publish service gets the same ReadWritePaths= as the sync (one mount for mirrors
+# and snapshots, so hard links work), whatever they are here. Rewritten on every update,
+# after every change to the sync unit above.
+rw=$(sed -n 's/^ReadWritePaths=//p' "$UNIT" | head -n 1)
+sed "s|^ReadWritePaths=.*|ReadWritePaths=$rw|" systemd/gitreflector-publish.service > /etc/systemd/system/gitreflector-publish.service
 systemctl daemon-reload
 
 # Headers on every page, HSTS, Cloudflare's addresses, and systemd sandboxing

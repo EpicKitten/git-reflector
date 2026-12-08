@@ -142,6 +142,30 @@ fi
 cgit_bin=""
 for c in /usr/lib/cgit/cgit.cgi /usr/libexec/cgit/cgit.cgi /var/www/cgi-bin/cgit /srv/www/cgi-bin/cgit/cgit.cgi /usr/share/webapps/cgit/cgit.cgi /usr/share/webapps/cgit/cgit; do [ -x "$c" ] && cgit_bin=$c && break; done
 if [ -n "$cgit_bin" ]; then ok "cgit ($cgit_bin)"; else warn "cgit not found in the usual places" "install cgit"; fi
+# SHA-256 repositories (64-digit commit ids) need a cgit built on git 2.29 or newer to be
+# shown. Try one: render its log with this cgit, the way nginx would, and look for it.
+if [ -n "$cgit_bin" ] && [ -d "${MIRROR_ROOT:-}" ]; then
+    sha256=$(grep -lsx $'\tobjectformat = sha256' "$MIRROR_ROOT"/*/*.git/config | head -n 1)
+    if [ -n "$sha256" ]; then
+        r=${sha256%/config}
+        n=$(grep -lsx $'\tobjectformat = sha256' "$MIRROR_ROOT"/*/*.git/config | wc -l)
+        tip=$(git --git-dir="$r" rev-parse -q --verify HEAD 2>/dev/null)
+        rc=$(mktemp)
+        printf 'cache-size=0\nvirtual-root=/\nrepo.url=t\nrepo.path=%s\n' "$r" > "$rc"
+        page=$(CGIT_CONFIG=$rc PATH_INFO=/t/log/ QUERY_STRING= REQUEST_METHOD=GET timeout 20 "$cgit_bin" 2>/dev/null)
+        rm -f "$rc"
+        name=${r#"$MIRROR_ROOT"/}; name=${name%.git}
+        if [ -z "$tip" ]; then
+            :   # nothing fetched yet, nothing to show
+        elif [[ $page == *"${tip:0:7}"* ]]; then
+            ok "cgit shows SHA-256 repositories ($(plural "$n" repo) here, e.g. $name)"
+        else
+            pkgv=$( (dpkg-query -W -f '${Version}' cgit || rpm -q --qf '%{VERSION}-%{RELEASE}' cgit) 2>/dev/null | head -n 1)
+            warn "cgit${pkgv:+ $pkgv} can't show SHA-256 repositories: $(plural "$n" repo) here (e.g. $name) give an error page in cgit (clones and the torrent still work)" \
+                "upgrade cgit with the system's package manager (apt install --only-upgrade cgit, or dnf upgrade cgit); Debian 12 and newer, and Ubuntu 24.04, already have one that works"
+        fi
+    fi
+fi
 missing=0
 for b in gitreflector-sync gitreflector-github gitreflector-tree gitreflector-torrent gitreflector-add gitreflector-admin gitreflector-doctor; do
     [ -x "/usr/local/bin/$b" ] || { bad "/usr/local/bin/$b is missing" "run update.sh from the git-reflector checkout"; missing=1; }
@@ -205,13 +229,39 @@ if [ -d "${MIRROR_ROOT:-}" ] && [ -d "${SNAPSHOT_ROOT:-}" ]; then
 fi
 
 # --- Disk -----------------------------------------------------------------------
-# du reads every file: on a big site, or a new disk that isn't cached yet, that takes
-# many minutes, so give up after 30 seconds rather than seem to hang
+# du reads every file: on a big site, or a new disk that isn't cached yet, that can take
+# many minutes. In a terminal it shows how far it has got (folders counted, size so far,
+# seconds) and gives up after 2 minutes; elsewhere (update.sh, -q) after 10 seconds.
+# DOCTOR_DU_SECONDS sets either.
 sizeof() {
-    local s
-    [ -d "$1" ] || { echo "none"; return; }
-    s=$(timeout 30 du -sh "$1" 2>/dev/null | cut -f1)
-    echo "${s:-too big to count quickly}"
+    local dir=$1 limit fd bytes path rc total="" sum=0 n=0 all live=0
+    [ -d "$dir" ] || { echo "none"; return; }
+    if [ -t 2 ] && [ "$quiet" = 0 ]; then live=1 limit=${DOCTOR_DU_SECONDS:-120}; else limit=${DOCTOR_DU_SECONDS:-10}; fi
+    [[ $limit =~ ^[0-9]+$ ]] || limit=10
+    all=$(find "$dir" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l)
+    local start=$SECONDS
+    # One line per folder in it as each is done, then the whole folder's total
+    exec {fd}< <(timeout "$limit" du -B1 --max-depth=1 "$dir" 2>/dev/null)
+    while :; do
+        if IFS=$'\t' read -r -t 1 bytes path <&"$fd"; then
+            if [ "$path" = "$dir" ]; then total=$bytes; break; fi
+            n=$((n + 1)) sum=$((sum + bytes))
+        else
+            rc=$?
+            [ "$rc" -gt 128 ] || break   # a timeout of read is > 128; anything else is the end
+        fi
+        if [ "$live" = 1 ]; then
+            printf '\r\033[K    %scounting %s: %d of %d folders, %s so far, %ds (gives up at %ds)%s' "$D" "$dir" "$n" "$all" \
+                "$(numfmt --to=iec --suffix=B "$sum")" $((SECONDS - start)) "$limit" "$N" >&2
+        fi
+    done
+    exec {fd}<&-
+    [ "$live" = 1 ] && printf '\r\033[K' >&2
+    if [ -n "$total" ]; then
+        numfmt --to=iec "$total"
+    else
+        echo "too big to count in ${limit}s (over $(numfmt --to=iec --suffix=B "$sum") in $n of $all folders; DOCTOR_DU_SECONDS=600 waits longer)"
+    fi
 }
 head_ "Disk"
 if [ -d "${MIRROR_ROOT:-}" ]; then
@@ -263,9 +313,18 @@ elif have systemctl; then
     if [ "$in_docker" = 0 ] && [ -r "$unit" ]; then
         lacks=""
         grep -q 'gitreflector-add --sources' "$unit" || lacks="$lacks, REPO_SOURCES (gitreflector-add --sources)"
-        grep -q 'gitreflector-github' "$unit" || lacks="$lacks, the repo archive (gitreflector-github)"
-        grep -q 'gitreflector-tree' "$unit" || lacks="$lacks, the tree view (gitreflector-tree)"
-        grep -q 'gitreflector-stats' "$unit" || lacks="$lacks, the stats page (gitreflector-stats)"
+        # The archive, tree view, stats and torrent run in gitreflector-publish.service,
+        # which the sync starts when it ends (older units ran them in this one)
+        pub=/etc/systemd/system/gitreflector-publish.service steps=$unit
+        if grep -q 'gitreflector-publish' "$unit"; then
+            if [ -r "$pub" ]; then steps=$pub
+            else lacks="$lacks, gitreflector-publish.service (the archive, tree view, stats and torrent)"; fi
+        else
+            lacks="$lacks, gitreflector-publish.service (without it a slow torrent holds up the next sync)"
+        fi
+        grep -q 'gitreflector-github' "$steps" || lacks="$lacks, the repo archive (gitreflector-github)"
+        grep -q 'gitreflector-tree' "$steps" || lacks="$lacks, the tree view (gitreflector-tree)"
+        grep -q 'gitreflector-stats' "$steps" || lacks="$lacks, the stats page (gitreflector-stats)"
         grep -q 'gitreflector-admin trim --auto' "$unit" || lacks="$lacks, AUTO_TRIM (gitreflector-admin trim --auto)"
         grep -q 'gitreflector-update.service' "$unit" || lacks="$lacks, the self-update before each run"
         for need in "$TREE_ROOT" "$ARCHIVE_ROOT"; do
@@ -298,11 +357,23 @@ elif have systemctl; then
     else
         bad "the last run failed ($result)" "journalctl -u gitreflector -n 50"
     fi
+    # The archive, tree view, stats and torrent, after each sync
+    if [ "$(systemctl show -p LoadState --value gitreflector-publish.service 2>/dev/null)" = loaded ]; then
+        pstate=$(systemctl show -p ActiveState --value gitreflector-publish.service 2>/dev/null)
+        presult=$(systemctl show -p Result --value gitreflector-publish.service 2>/dev/null)
+        if [ "$pstate" = activating ]; then
+            ok "the archive, tree view, stats and torrent are being made now (beside the sync)"
+        elif [ "$presult" = success ] || [ -z "$presult" ]; then
+            ok "the last archive, tree view, stats and torrent run finished without errors"
+        else
+            bad "the last archive, tree view, stats and torrent run failed ($presult)" "journalctl -u gitreflector-publish -n 50"
+        fi
+    fi
     # The steps marked "-" in the unit may fail without failing the run: their errors are in the log
     if [ "$(id -u)" = 0 ] && have journalctl; then
-        fails=$(journalctl -u gitreflector --since "-25h" -o cat 2>/dev/null | grep -cE '(^| )FAIL |Traceback|ERROR' || true)
+        fails=$(journalctl -u gitreflector -u gitreflector-publish --since "-25h" -o cat 2>/dev/null | grep -cE '(^| )FAIL |Traceback|ERROR' || true)
         if [ "$fails" -gt 0 ]; then
-            warn "$fails error line(s) in the last day's log" "journalctl -u gitreflector --since -25h | grep -E 'FAIL|Traceback|ERROR'"
+            warn "$fails error line(s) in the last day's log" "journalctl -u gitreflector -u gitreflector-publish --since -25h | grep -E 'FAIL|Traceback|ERROR'"
         fi
     fi
     if [ "$in_docker" = 1 ]; then
@@ -501,7 +572,7 @@ else
     sa=$(age_of "$STATS_DIR/data.json")
     if [ "$sa" -gt 10800 ]; then
         warn "the stats are $(ago "$sa") old: they are made after every hourly sync" \
-             "journalctl -u gitreflector | grep 'stats:' shows why; sudo -u $USER_ /usr/local/bin/gitreflector-stats makes them now"
+             "journalctl -u gitreflector-publish | grep 'stats:' shows why; sudo -u $USER_ /usr/local/bin/gitreflector-stats makes them now"
     else
         ok "stats made $(ago "$sa") ago ($STATS_DIR/data.json)"
     fi

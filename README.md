@@ -16,7 +16,10 @@ A minimal, read-only mirror of public repositories from git hosts:
 - **Stats page** at `/stats/`: how many repos, the latest commit across every mirror, the
   repos added and removed most recently, sizes, the last sync and the busiest repos
 
-No database. Only nginx runs all the time; everything else is an hourly systemd job.
+No database. Only nginx runs all the time; everything else is an hourly systemd job:
+the sync (`gitreflector.service`, about 1000 repos in minutes when few have changed),
+then the repo archive, tree view, stats and torrent (`gitreflector-publish.service`),
+which run beside the next sync instead of holding it up.
 
 > **100% vibecoded.** Every line of git-reflector, its code, pages and docs, was written
 > by an AI (Claude) from plain-language requests. Read it before you trust it with
@@ -35,7 +38,7 @@ setup-debian.sh, setup-fedora.sh  the old installer names; both run setup.sh
 config.env             settings, installed to /etc/gitreflector/config.env (and, as the list of
                        settings for gitreflector-admin config, to /usr/local/share/gitreflector/)
 repos.txt              example repo list, installed to /etc/gitreflector/repos.txt
-bin/gitreflector-sync     hourly: fetch every repo, record events, write stats + updates feed
+bin/gitreflector-sync     hourly: check every repo (SYNC_JOBS at once) and fetch what changed, record events, write stats + updates feed
 bin/gitreflector-torrent  every 12h: hard-linked snapshot, torrent, magnet link, torrent RSS feed
 bin/gitreflector-tree     hourly: the tree view's pages and data, from the mirrors
 bin/gitreflector-stats    hourly: the stats page's data (TREE_ROOT/stats/data.json)
@@ -51,8 +54,10 @@ milestones.txt         example tree view milestones, installed to /etc/gitreflec
 news.txt               example tree view news, installed to /etc/gitreflector/
                        (/etc/gitreflector/blocklist.txt, repos never to mirror, is made by
                        gitreflector-admin block; there is no example of it here)
-systemd/               gitreflector.service + .timer, gitreflector-update.service (templates),
-                       the sandbox drop-ins for gitreflector.service and fcgiwrap, and the
+systemd/               gitreflector.service + .timer (the sync), gitreflector-publish.service
+                       (archive, tree view, stats and torrent, started after each sync),
+                       gitreflector-update.service (templates),
+                       the sandbox drop-ins for both services and fcgiwrap, and the
                        Cloudflare firewall's units (gitreflector-firewall.service,
                        gitreflector-cloudflare.service + .timer)
 nginx/                 the single-site config (gitreflector.conf), the shared
@@ -515,7 +520,9 @@ it shows in cgit and goes in the torrent. Each repo's cgit description names its
 address and size: `Mirror of https://<host>/<owner>/<repo> · 312 MB`, or `Archived copy
 of ... (upstream gone)` once its host has lost it.
 
-**Snapshots** (`bin/gitreflector-torrent`) run after the sync but are built once every
+**Snapshots** (`bin/gitreflector-torrent`, in `gitreflector-publish.service`) run after the
+sync, beside the next one if they take long (each repo is locked while it is linked, so
+a snapshot never catches a fetch half done), but are built once every
 `TORRENT_EVERY_HOURS` (12: after 00:00 and 12:00 UTC), and only if something changed;
 `sudo -u gitreflector FORCE_TORRENT=1 gitreflector-torrent` builds one now. They are
 folders of bare repos whose object files are **hard links** to the mirrors, so a
@@ -737,7 +744,10 @@ again.
 | `FETCH_PULLS` | `1` | also fetch every pull request's commits (`refs/pull/<n>/head`) |
 | `SAVE_WIKIS` | `1` | mirror each repo's wiki as `<repo>.wiki.git` |
 | `KEEP_REWRITTEN` | `1` | keep force-pushed and deleted work under `refs/archive/` |
-| `FETCH_TIMEOUT` | `1800` | seconds before a single fetch is abandoned |
+| `FETCH_TIMEOUT` | `1800` | seconds before a single fetch is abandoned (a transfer under 1 KB/s for a minute ends sooner) |
+| `SYNC_JOBS` | `8` | repos checked and fetched at once |
+| `SKIP_EMPTY` | `1` | don't mirror a new repo that has no branches or tags upstream; it is asked again every `GONE_RECHECK_HOURS` and mirrored once something is pushed (existing mirrors are never affected) |
+| `CHECK_FIRST` | `1` | ask the git host for a repo's refs first (`git ls-remote`) and fetch only when they differ; `0` = fetch every repo every time |
 | `GONE_RECHECK_HOURS` | `24` | how often to recheck repos gone upstream |
 | `PROGRESS_EVERY` | `5` | log a progress line every N repos |
 | **Disk** | | |
@@ -790,13 +800,16 @@ in cgit and in the torrent.
 The same run the hourly timer starts:
 
 ```sh
-sudo systemctl start --no-block gitreflector.service; journalctl -fu gitreflector
+sudo systemctl start --no-block gitreflector.service; journalctl -f -u gitreflector -u gitreflector-publish
 ```
 
 In order: the self-update (only does anything when the repository has new commits),
-the sync of every repo, the repo archive (only the repos that are due, each once a
-day by default), the tree view, and the torrent (only when a new 12-hour window has
-begun and something changed). `--no-block` hands the run to systemd and gives your
+the sync of every repo (`SYNC_JOBS` at once; a repo whose refs upstream are the same as
+here is not fetched), and `AUTO_TRIM`. When the sync ends it starts
+`gitreflector-publish.service`, which runs on its own: the repo archive (only the repos
+that are due, each once a day by default), the tree view, the stats page and the torrent
+(only when a new 12-hour window has begun and something changed). If the last publish
+run is still going then, the next sync skips starting another. `--no-block` hands the run to systemd and gives your
 shell back at once; without it, `systemctl start` waits until the whole run is done
 (an hour or more with hundreds of repos). Ctrl+C stops following the log, not the
 run; `systemctl status gitreflector` says `activating` while it is still going. If a
@@ -1019,10 +1032,10 @@ It looks at:
   every mirror file belongs to the service, so snapshots can hard-link it
 - **Disk:** free space against `DISK_ALERT_PERCENT`, `MIN_FREE_PERCENT` and
   `MIN_FREE_MB`, half-built or set-aside repos, stray copies such as `mirrors.partial`,
-  copies `trim` retired to `.attic/` (folder sizes give up after 30 seconds)
-- **Service:** the unit has every step `update.sh` adds (`REPO_SOURCES`, the repo
-  archive, the tree view, `AUTO_TRIM`, the self-update), the timer is on, how the last
-  run and the last self-update went, a run stuck for hours, error lines in the last day's log
+  copies `trim` retired to `.attic/` (folder sizes show their progress in a terminal and give up after 2 minutes there, 10 seconds elsewhere; `DOCTOR_DU_SECONDS` sets the limit)
+- **Service:** the units have every step `update.sh` adds (`REPO_SOURCES`, the repo
+  archive, the tree view, `AUTO_TRIM`, the self-update, `gitreflector-publish.service`),
+  the timer is on, how the last sync, publish run and self-update went, a run stuck for hours, error lines in the last day's log
 - **Last sync:** how long ago it finished and how many repos failed, the homepage's sync
   panel (`status.json`), the tree view and the latest torrent
 - **Lists:** `gitreflector-admin check` (bad lines, repos listed twice, blocked repos

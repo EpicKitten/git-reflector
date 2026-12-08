@@ -278,7 +278,10 @@ elif command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q '^Status: act
 fi
 
 echo "==> systemd timer"
-subst systemd/gitreflector.service > /etc/systemd/system/gitreflector.service
+SYSTEMCTL=$(command -v systemctl)
+subst systemd/gitreflector.service | sed "s|@SYSTEMCTL@|$SYSTEMCTL|g" > /etc/systemd/system/gitreflector.service
+# The slower steps after each sync (archive, tree view, stats, torrent), started by it
+subst systemd/gitreflector-publish.service > /etc/systemd/system/gitreflector-publish.service
 # Runs before every sync and updates git-reflector from this checkout's repository
 sed "s|@CHECKOUT@|$(pwd)|g" systemd/gitreflector-update.service > /etc/systemd/system/gitreflector-update.service
 install -m 644 systemd/gitreflector.timer /etc/systemd/system/gitreflector.timer
@@ -310,7 +313,7 @@ cat <<EOF
 
 Done. Next steps:
   1. Edit $REPO_LIST
-  2. First run (big repos take a while):  systemctl start --no-block gitreflector.service; journalctl -fu gitreflector
+  2. First run (big repos take a while):  systemctl start --no-block gitreflector.service; journalctl -f -u gitreflector -u gitreflector-publish
      Follow it with:                      journalctl -fu gitreflector
      Check the install any time with:     gitreflector-doctor
   3. TLS:  $(pkg_hint certbot) && certbot --nginx --redirect -d $DOMAIN

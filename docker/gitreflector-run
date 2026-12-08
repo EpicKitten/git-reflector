@@ -14,6 +14,26 @@ case "${1:-}" in
         echo "A run starts within 10 seconds (unless one is going). Follow it with: docker logs -f <container>"
         exit 0 ;;
     --steps) ;;
+    --publish)
+        # The archive, tree view, stats and torrent (gitreflector-publish.service), started
+        # in the background when the sync ends, so they never hold up the next run. One at
+        # a time: if the last one is still going, this one is skipped.
+        exec 9>"$RUN/publish.lock"
+        if ! flock -n 9; then log "the archive, tree view and torrent of the last run are still being made; skipping"; exit 0; fi
+        rm -f "$RUN/publish.result"
+        prio=(nice -n 10)
+        ionice -c 3 true 2>/dev/null && prio+=(ionice -c 3)
+        "${prio[@]}" timeout -k 30s 6h "$0" --publish-steps
+        rc=$?
+        if [ "$rc" = 0 ]; then echo success > "$RUN/publish.result"
+        elif [ "$rc" = 124 ]; then echo timeout > "$RUN/publish.result"
+        else echo exit-code > "$RUN/publish.result"; fi
+        exit "$rc" ;;
+    --publish-steps)
+        /usr/local/bin/gitreflector-github || log "gitreflector-github failed (going on)"
+        /usr/local/bin/gitreflector-tree || log "gitreflector-tree failed (going on)"
+        /usr/local/bin/gitreflector-stats || log "gitreflector-stats failed (going on)"
+        exec /usr/local/bin/gitreflector-torrent ;;
     "")
         exec 9>"$RUN/run.lock"
         if ! flock -n 9; then log "a run is going already"; exit 0; fi
@@ -34,12 +54,12 @@ case "${1:-}" in
     *) echo "usage: $0 [--now]"; exit 2 ;;
 esac
 
-# --steps: what the service runs. As there, a failing step marked "-" in the unit
-# doesn't stop the run; the torrent step decides how the run ends.
+# --steps: what gitreflector.service runs. As there, a failing step marked "-" in the unit
+# doesn't stop the run. The archive, tree view, stats and torrent are started after it.
 /usr/local/bin/gitreflector-add --sources || log "gitreflector-add --sources failed (going on)"
 /usr/local/bin/gitreflector-sync || log "gitreflector-sync failed for some repos (going on)"
-/usr/local/bin/gitreflector-github || log "gitreflector-github failed (going on)"
-/usr/local/bin/gitreflector-tree || log "gitreflector-tree failed (going on)"
 /usr/local/bin/gitreflector-admin trim --auto || log "gitreflector-admin trim --auto failed (going on)"
-/usr/local/bin/gitreflector-stats || log "gitreflector-stats failed (going on)"
-exec /usr/local/bin/gitreflector-torrent
+# The rest in the background, apart from this run: setsid so the 3-hour limit above does not
+# reach it, and without this run's lock (fd 9), so the next run can start while it goes on
+setsid "$0" --publish 9>&- </dev/null &
+exit 0

@@ -24,6 +24,19 @@ if [ "$auto" = 1 ]; then
     [ "$AUTO_UPDATE" = 1 ] || exit 0
     export GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="ssh -o BatchMode=yes"
 fi
+# A sync still going from an earlier hour (the timer still starts this update when it
+# fires) would have its unit rewritten under it: systemd lets the step that is running
+# finish, but skips the rest of that run ("Current command vanished from the unit
+# file"). Unattended, update next hour instead; by hand, go on and say what happens.
+sync_state=$(systemctl show -p ActiveState --value gitreflector.service 2>/dev/null || true)
+if [ "$sync_state" = activating ] || [ "$sync_state" = active ] || [ "$sync_state" = deactivating ]; then
+    if [ "$auto" = 1 ]; then
+        echo "a sync is still running; updating before the next one instead"
+        exit 0
+    fi
+    echo "note: a sync is running. If this update changes gitreflector.service, systemd lets its"
+    echo "      current step finish and skips the rest of this run; the next hourly run is normal."
+fi
 # Git runs as the checkout's owner (git refuses a repo owned by someone else)
 owner=$(stat -c %U .)
 as_owner() { if [ "$owner" = root ]; then "$@"; else runuser -u "$owner" -- "$@"; fi; }

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Hourly: writes the data for the stats page (/stats/).
 
-  gitreflector-stats           # run by gitreflector.service after the sync and tree build
+  gitreflector-stats           # run by gitreflector-publish.service after the sync and tree build
 
 Writes TREE_ROOT/stats/data.json, which /stats/ (stats/index.html and stats.js) reads:
 how many repos there are and where they come from, how big the mirrors are, how the last

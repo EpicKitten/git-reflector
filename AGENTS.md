@@ -7,8 +7,12 @@ does and how to run it; this file covers how to change it safely.
 
 A read-only mirror server for public git repos from any git host. There is no
 database, no build step and no package manager. The only daemon is nginx; the rest is
-one hourly systemd oneshot (`gitreflector.service`) that runs, in order:
-`gitreflector-sync` → `gitreflector-github` → `gitreflector-tree` → `gitreflector-stats` → `gitreflector-torrent`.
+an hourly systemd oneshot (`gitreflector.service`): `gitreflector-sync` (repos in parallel,
+`SYNC_JOBS`) → `gitreflector-admin trim --auto`, which then starts a second oneshot
+(`gitreflector-publish.service`): `gitreflector-github` → `gitreflector-tree` →
+`gitreflector-stats` → `gitreflector-torrent`. The second runs beside the next sync, so
+anything in it must cope with mirrors changing underneath; the sync and the torrent take
+a per-repo lock (`$STATE_DIR/locks/<owner>@<repo>.lock`, flock) around fetching and linking.
 
 - `bin/`: the hourly jobs, and the admin commands (`gitreflector-add`, `gitreflector-admin`,
   `gitreflector-doctor`). Bash (`gitreflector-sync`, `gitreflector-torrent`) and

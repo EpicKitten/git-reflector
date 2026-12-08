@@ -3,6 +3,9 @@
 # FETCH_PULLS=1) every pull request's commits as refs/pull/<n>/head. GitHub's
 # synthetic refs/pull/<n>/merge are skipped. With SAVE_WIKIS=1 a repo's wiki, when it
 # has one, is mirrored next to it as <repo>.wiki.git.
+#
+# Fast enough for about 1000 repos an hour: SYNC_JOBS repos are synced at once, and a
+# repo is only fetched when one ls-remote shows upstream has something it doesn't.
 set -uo pipefail
 
 CONFIG=${GITREFLECTOR_CONFIG:-/etc/gitreflector/config.env}
@@ -20,9 +23,18 @@ plural() { if [ "$1" = 1 ]; then echo "1 $2"; else echo "$1 ${3:-${2}s}"; fi; }
 refs_of() { git --git-dir="$1" for-each-ref --format='%(objectname) %(refname)' refs/heads refs/tags 2>/dev/null; }
 pulls_of() { git --git-dir="$1" for-each-ref --format='%(refname)' refs/pull 2>/dev/null | sed -n 's|^refs/pull/\([0-9]*\)/head$|\1|p' | sort; }
 PULL_SPEC='+refs/pull/*/head:refs/pull/*/head'
-# init_mirror <dir> <url> <with tags 1|0>: an empty bare repo set up to fetch <url>
+# object_format <url>: sha256 when upstream is a SHA-256 repository (its object ids are 64
+# hex digits, not 40), else sha1. A mirror has to use the same format as its upstream:
+# git can't fetch between the two ("mismatched algorithms: client sha1; server sha256").
+object_format() {
+    local oid
+    oid=$(timeout -k 10 "${CHECK_TIMEOUT:-60}" git ls-remote "$1" 2>/dev/null | awk 'NR == 1 {print $1}')
+    if [ "${#oid}" = 64 ]; then echo sha256; else echo sha1; fi
+}
+# init_mirror <dir> <url> <with tags 1|0>: an empty bare repo set up to fetch <url>, in
+# the same object format as <url>
 init_mirror() {
-    git -c init.defaultBranch=main init --bare -q "$1" &&
+    git -c init.defaultBranch=main init --bare -q --object-format="$(object_format "$2")" "$1" &&
     git --git-dir="$1" remote add origin "$2" &&
     git --git-dir="$1" config --replace-all remote.origin.fetch '+refs/heads/*:refs/heads/*' &&
     { [ "$3" = 0 ] || git --git-dir="$1" config --add remote.origin.fetch '+refs/tags/*:refs/tags/*'; } &&
@@ -37,14 +49,33 @@ pull_refspec() {
         git --git-dir="$1" config --unset-all remote.origin.fetch '^\+refs/pull/' 2>/dev/null || true
     fi
 }
+# unchanged <dir> <ls-remote --symref output> [nohead]: true when upstream has exactly the refs
+# this mirror fetches (branches, tags if it takes tags, pull requests if FETCH_PULLS) at
+# the same commits, and the same default branch. Peeled tags (^{}) and GitHub's
+# refs/pull/<n>/merge are not fetched, so they are left out on both sides.
+unchanged() {
+    local dir=$1 lsr=$2 cfg want remote here head
+    cfg=$(git --git-dir="$dir" config --get-all remote.origin.fetch)
+    want='^refs/heads/'
+    grep -q 'refs/tags/' <<<"$cfg" && want+='|^refs/tags/[^^]*$'
+    grep -qxF "$PULL_SPEC" <<<"$cfg" && want+='|^refs/pull/[0-9]+/head$'
+    remote=$(awk -v w="$want" '$1 != "ref:" && $2 ~ w {print $1, $2}' <<<"$lsr" | LC_ALL=C sort)
+    here=$(git --git-dir="$dir" for-each-ref --format='%(objectname) %(refname)' refs/heads refs/tags refs/pull 2>/dev/null |
+        awk -v w="$want" '$2 ~ w' | LC_ALL=C sort)
+    [ "$remote" = "$here" ] || return 1
+    [ "${3:-}" = nohead ] && return 0
+    head=$(awk '$1 == "ref:" && $3 == "HEAD" {print $2; exit}' <<<"$lsr")
+    [ -z "$head" ] || [ "$head" = "$(git --git-dir="$dir" symbolic-ref -q HEAD)" ]
+}
+
 # sync_wiki <owner> <repo> <url without .git>: mirror the repo's wiki if it has one.
 # Most repos have none; that is checked once every GONE_RECHECK_HOURS, not hourly.
 WIKI_DIR="${STATE_DIR:-/var/lib/gitreflector}/no-wiki"
 sync_wiki() {
-    local owner=$1 repo=$2 wurl="$3.wiki.git" wdir="$MIRROR_ROOT/$1/$2.wiki.git" none="$WIKI_DIR/$1@$2" work
+    local owner=$1 repo=$2 wurl="$3.wiki.git" wdir="$MIRROR_ROOT/$1/$2.wiki.git" none="$WIKI_DIR/$1@$2" work wlsr
     if [ ! -d "$wdir" ]; then
         [ -f "$none" ] && [ -n "$(find "$none" -mmin -$(( ${GONE_RECHECK_HOURS:-24} * 60 )))" ] && return 0
-        if [ -z "$(timeout 60 git ls-remote --heads "$wurl" 2>/dev/null)" ]; then
+        if [ -z "$(timeout -k 10 "${CHECK_TIMEOUT:-60}" git ls-remote --heads "$wurl" 2>/dev/null)" ]; then
             mkdir -p "$WIKI_DIR"; touch "$none"; return 0
         fi
         work="$MIRROR_ROOT/$owner/.$repo.wiki.git.partial"
@@ -52,9 +83,14 @@ sync_wiki() {
         init_mirror "$work" "$wurl" 0 || { rm -rf "$work"; return 0; }
     else
         work=$wdir
+        # Nothing new upstream: no fetch (the same cheap check as for the repo itself)
+        if [ "${CHECK_FIRST:-1}" = 1 ] && wlsr=$(timeout -k 10 "${CHECK_TIMEOUT:-60}" git --git-dir="$wdir" ls-remote --symref origin 2>/dev/null) &&
+           unchanged "$wdir" "$wlsr" nohead; then
+            return 0
+        fi
     fi
     # No prune: a wiki page history that disappears upstream stays here
-    if timeout "${FETCH_TIMEOUT:-1800}" git --git-dir="$work" fetch --quiet origin 2>/dev/null; then
+    if timeout -k 30 "${FETCH_TIMEOUT:-1800}" git --git-dir="$work" fetch --quiet origin 2>/dev/null; then
         if [ "$work" != "$wdir" ]; then
             mv "$work" "$wdir"; rm -f "$none"
             log "NEW  $owner/$repo wiki"
@@ -95,6 +131,8 @@ ALERT_PCT=${DISK_ALERT_PERCENT:-10}
 # Repos found deleted/private/taken down upstream get a marker here and are only
 # re-checked every GONE_RECHECK_HOURS, instead of failing every hour.
 GONE_DIR="${STATE_DIR:-/var/lib/gitreflector}/gone"
+# New repos found empty upstream (SKIP_EMPTY=1), and when they were last asked
+EMPTY_DIR="${STATE_DIR:-/var/lib/gitreflector}/empty"
 mkdir -p "$GONE_DIR"
 failed=0 ok=0 gone=0 i=0 low_space=0
 total=$(grep -cvE '^[[:space:]]*(#|$)' "$REPO_LIST" || true)
@@ -118,7 +156,7 @@ write_status() {
 }
 # Stopped part way (the service was stopped, or the server shut down): say so, rather
 # than leave the panel saying a sync is running
-trap 'if [ "$state" = running ]; then state=interrupted st_finished=$(date -u +%FT%TZ) current=""; write_status; fi' EXIT
+trap 'if [ "$state" = running ]; then state=interrupted st_finished=$(date -u +%FT%TZ) current=""; write_status; fi; rm -f "${RESULTS:-}"' EXIT
 trap 'exit 143' TERM INT HUP
 write_status
 pct=$(free_pct)
@@ -133,47 +171,53 @@ dur() {
     elif [ "$s" -ge 60 ]; then printf '%dm%02ds' $((s / 60)) $((s % 60))
     else printf '%ds' "$s"; fi
 }
-started=$SECONDS
+# Repos are synced SYNC_JOBS at a time. Most of a sync is waiting on the network, so a
+# few at once are many times faster than one after another, and one slow or stuck repo
+# (FETCH_TIMEOUT) no longer holds up the rest.
+JOBS=${SYNC_JOBS:-8}
+[[ $JOBS =~ ^[0-9]+$ ]] && [ "$JOBS" -ge 1 ] || JOBS=8
+# Stalled transfers end after a minute under 1 KB/s, instead of waiting for FETCH_TIMEOUT
+export GIT_HTTP_LOW_SPEED_LIMIT=${GIT_HTTP_LOW_SPEED_LIMIT:-1000} GIT_HTTP_LOW_SPEED_TIME=${GIT_HTTP_LOW_SPEED_TIME:-60}
+# Per-repo locks, shared with gitreflector-torrent and gitreflector-add (flock is in
+# util-linux, on every system; without it there is no locking, as before)
+LOCK_DIR=""
+if command -v flock >/dev/null; then
+    LOCK_DIR="${STATE_DIR:-/var/lib/gitreflector}/locks"
+    mkdir -p "$LOCK_DIR" 2>/dev/null || LOCK_DIR=""
+fi
+# Each repo's outcome, one line each: the counts are read from here
+RESULTS=$(mktemp "${TMPDIR:-/tmp}/gitreflector-sync.XXXXXX")
+result() { printf '%s\n' "$1" >> "$RESULTS"; }
+tally() {
+    read -r ok gone failed n < <(awk '{c[$1]++} END {printf "%d %d %d %d\n", c["ok"], c["gone"], c["failed"], NR}' "$RESULTS")
+    failed=$((failed + stop_failed)) st_done=$n
+}
+stop_failed=0
+running() { jobs -rp | wc -l; }
 
-while IFS= read -r line || [ -n "$line" ]; do
-    url=${line%%#*}
-    url=$(printf '%s' "$url" | tr -d '[:space:]')
-    [ -z "$url" ] && continue
-    i=$((i+1))
-
-    # https://github.com/owner/repo(.git)(/) -> owner/repo
-    u=${url%/}; u=${u%.git}
-    repo=${u##*/}; rest=${u%/*}; owner=${rest##*/}
-    if [ -z "$owner" ] || [ -z "$repo" ] || [ "$owner" = "$rest" ]; then
-        log "SKIP unparseable URL: $url"; failed=$((failed+1)); continue
-    fi
-    current="$owner/$repo" st_done=$((i - 1))
-    write_status
-    # Checked before every repo: fetches of existing repos fill the disk too
-    pct=$(free_pct)
-    if [ "$MIN_PCT" -gt 0 ] && [ -n "$pct" ] && [ "$pct" -lt "$MIN_PCT" ]; then
-        left=$((total - i + 1))
-        log "STOP only ${pct}% of the disk is free (MIN_FREE_PERCENT=$MIN_PCT): $(plural "$left" repo) not fetched this run." \
-            "Free some space (sudo gitreflector-doctor shows what is big; gitreflector-admin trim retires copies)"
-        failed=$((failed + left)); low_space=1 st_skipped=$left
-        break
-    fi
-    if [ $(( i % ${PROGRESS_EVERY:-5} )) -eq 0 ]; then
-        # Time left from the average per repo so far (repos before this one are done)
-        ran=$((SECONDS - started)) done_n=$((i - 1)) eta=""
-        if [ "$done_n" -gt 0 ] && [ "$total" -gt "$done_n" ]; then
-            left=$((ran * (total - done_n) / done_n))
-            eta=", about $(dur "$left") left (done around $(date -u -d "@$(( $(date +%s) + left ))" +%H:%MZ))"
-        fi
-        log "progress: $i/$total ($ok ok, $gone gone, $failed failed so far), running $(dur "$ran")$eta: $owner/$repo"
-    fi
+# sync_repo <url> <owner> <repo> <url without .git>: fetch one repo, record what changed,
+# and add one line (ok, gone or failed) to $RESULTS. Runs in the background, up to
+# SYNC_JOBS at once, so it only changes files, never the main script's variables.
+sync_repo() {
+    local url=$1 owner=$2 repo=$3 u=$4
+    trap - EXIT TERM INT HUP
     parent="$MIRROR_ROOT/$owner"
     dir="$parent/$repo.git"
     marker="$GONE_DIR/$owner@$repo"
 
     # Known gone and checked recently: skip quietly until the next re-check
     if [ -f "$marker" ] && [ -n "$(find "$marker" -mmin -$(( ${GONE_RECHECK_HOURS:-24} * 60 )))" ]; then
-        gone=$((gone+1)); continue
+        result gone; return
+    fi
+
+    # One process at a time per repo: gitreflector-add fetching the same new repo, or the
+    # torrent snapshot hard-linking this repo, wait for each other instead of clashing
+    if [ -n "$LOCK_DIR" ]; then
+        exec 9>"$LOCK_DIR/$owner@$repo.lock"
+        if ! flock -w "${LOCK_WAIT:-600}" 9; then
+            log "FAIL $owner/$repo: busy (another job held it for ${LOCK_WAIT:-600}s); trying again next run"
+            result failed; return
+        fi
     fi
 
     # A folder that exists but isn't a valid repo (e.g. an interrupted earlier
@@ -189,10 +233,29 @@ while IFS= read -r line || [ -n "$line" ]; do
     # half-made repo behind.
     new=0 work="$dir"
     if [ ! -d "$dir" ]; then
+        # SKIP_EMPTY=1: a new repo with no branches or tags upstream (often spam, or made
+        # and never used) is not mirrored. It is asked again every GONE_RECHECK_HOURS, and
+        # mirrored as soon as something is pushed to it.
+        if [ "${SKIP_EMPTY:-1}" = 1 ]; then
+            empty="$EMPTY_DIR/$owner@$repo"
+            if [ -f "$empty" ] && [ -n "$(find "$empty" -mmin -$(( ${GONE_RECHECK_HOURS:-24} * 60 )))" ]; then
+                result "ok empty"; return
+            fi
+            # Only a clear answer counts: if the git host can't be asked, the fetch below
+            # finds out why (gone, taken down, or a network problem)
+            if heads=$(timeout -k 10 "${CHECK_TIMEOUT:-60}" git ls-remote "$url" 2>/dev/null); then
+                if ! grep -qE $'\trefs/(heads|tags)/' <<<"$heads"; then
+                    [ -f "$empty" ] || log "EMPTY $owner/$repo: no branches or tags upstream; not mirrored (SKIP_EMPTY=1), asked again in ${GONE_RECHECK_HOURS:-24}h"
+                    mkdir -p "$EMPTY_DIR"; touch "$empty"
+                    result "ok empty"; return
+                fi
+            fi
+            rm -f "$empty"
+        fi
         free_mb=$(df -Pm "$MIRROR_ROOT" | awk 'NR==2 {print $4}')
         if [ "$free_mb" -lt "${MIN_FREE_MB:-2048}" ]; then
             log "SKIP $owner/$repo: only ${free_mb} MB free (MIN_FREE_MB=${MIN_FREE_MB:-2048})"
-            failed=$((failed+1)); continue
+            result failed; return
         fi
         log "NEW  $owner/$repo"
         new=1 work="$parent/.$repo.git.partial"
@@ -200,7 +263,7 @@ while IFS= read -r line || [ -n "$line" ]; do
         rm -rf "$work"
         if ! { init_mirror "$work" "$url" 1 && git --git-dir="$work" config remote.origin.prune true; }; then
             log "FAIL $owner/$repo: could not create repo (disk full?)"
-            rm -rf "$work"; failed=$((failed+1)); continue
+            rm -rf "$work"; result failed; return
         fi
     fi
 
@@ -209,9 +272,25 @@ while IFS= read -r line || [ -n "$line" ]; do
     [ "$(git --git-dir="$work" config --get fetch.unpackLimit)" = 1 ] || git --git-dir="$work" config fetch.unpackLimit 1
     pull_refspec "$work"
 
+    # Cheap check first: one ls-remote, compared with the refs here. When upstream has
+    # exactly what this mirror has, there is nothing to fetch, record or repack. Most
+    # repos don't change in an hour, so this is what makes a sync of 1000 repos quick.
+    # A repo marked gone takes the full path, so that its return is noticed and recorded.
+    lsr=""
+    if [ "$new" = 0 ] && [ ! -f "$marker" ] && [ "${CHECK_FIRST:-1}" = 1 ]; then
+        if lsr=$(timeout -k 10 "${CHECK_TIMEOUT:-60}" git --git-dir="$dir" ls-remote --symref origin 2>/dev/null); then
+            if unchanged "$dir" "$lsr"; then
+                [ "${SAVE_WIKIS:-1}" = 1 ] && sync_wiki "$owner" "$repo" "$u"
+                result "ok unchanged"; return
+            fi
+        else
+            lsr=""   # the fetch below finds out why (gone, taken down, or a network problem)
+        fi
+    fi
+
     old_refs=$(refs_of "$work")
     old_pulls=$(pulls_of "$work")
-    if err=$(timeout "${FETCH_TIMEOUT:-1800}" git --git-dir="$work" fetch --quiet --prune origin 2>&1); then
+    if err=$(timeout -k 30 "${FETCH_TIMEOUT:-1800}" git --git-dir="$work" fetch --quiet --prune origin 2>&1); then
         [ "$new" = 1 ] && mv "$work" "$dir"
         # Keep work upstream rewrote or deleted: a branch that was force-pushed or
         # removed, or a tag that moved, keeps its old tip under refs/archive/<UTC time>/.
@@ -242,7 +321,9 @@ while IFS= read -r line || [ -n "$line" ]; do
             fi
         fi
         # Track upstream's default branch (handles master -> main renames)
-        head=$(git -C "$dir" ls-remote --symref origin HEAD 2>/dev/null | awk '/^ref:/ {print $2; exit}')
+        # (from the check above when there was one: no second trip to the git host)
+        if [ -n "$lsr" ]; then head=$(awk '$1 == "ref:" && $3 == "HEAD" {print $2; exit}' <<<"$lsr")
+        else head=$(timeout -k 10 "${CHECK_TIMEOUT:-60}" git -C "$dir" ls-remote --symref origin HEAD 2>/dev/null | awk '/^ref:/ {print $2; exit}'); fi
         [ -n "$head" ] && git -C "$dir" symbolic-ref HEAD "$head"
         # Merge small packs geometrically instead of a full gc: the big main pack
         # is left untouched, so torrent snapshots keep sharing it on disk
@@ -286,7 +367,7 @@ while IFS= read -r line || [ -n "$line" ]; do
             event back "$owner/$repo" "$owner/$repo is available on its git host again" "Backups resume from $url"
         fi
         [ "${SAVE_WIKIS:-1}" = 1 ] && sync_wiki "$owner" "$repo" "$u"
-        ok=$((ok+1))
+        if [ "$new" = 1 ]; then result "ok new"; else result "ok fetched"; fi
     else
         [ "$new" = 1 ] && rm -rf "$work"
         # Was it deleted, made private or taken down? For a public repo, GitHub
@@ -308,12 +389,61 @@ while IFS= read -r line || [ -n "$line" ]; do
                     "Reason: $why. $( [ -d "$dir" ] && echo 'The last backup is preserved here.' || echo 'No backup was made before it disappeared.')"
                 [ -d "$dir" ] && describe "$dir" "$url" 1
             fi
-            touch "$marker"; gone=$((gone+1))
+            touch "$marker"; result gone
         else
-            log "FAIL $owner/$repo ($url): $(printf '%s' "$err" | tail -n 2 | tr '\n' ' ')"; failed=$((failed+1))
+            log "FAIL $owner/$repo ($url): $(printf '%s' "$err" | tail -n 2 | tr '\n' ' ')"; result failed
         fi
     fi
+}
+
+started=$SECONDS
+while IFS= read -r line || [ -n "$line" ]; do
+    url=${line%%#*}
+    url=$(printf '%s' "$url" | tr -d '[:space:]')
+    [ -z "$url" ] && continue
+    i=$((i+1))
+
+    # https://github.com/owner/repo(.git)(/) -> owner/repo
+    u=${url%/}; u=${u%.git}
+    repo=${u##*/}; rest=${u%/*}; owner=${rest##*/}
+    if [ -z "$owner" ] || [ -z "$repo" ] || [ "$owner" = "$rest" ]; then
+        log "SKIP unparseable URL: $url"; result failed; continue
+    fi
+    # Wait for a free slot
+    while [ "$(running)" -ge "$JOBS" ]; do wait -n 2>/dev/null || sleep 0.2; done
+    tally
+    current="$owner/$repo"
+    write_status
+    # Checked before every repo: fetches of existing repos fill the disk too
+    pct=$(free_pct)
+    if [ "$MIN_PCT" -gt 0 ] && [ -n "$pct" ] && [ "$pct" -lt "$MIN_PCT" ]; then
+        left=$((total - i + 1))
+        log "STOP only ${pct}% of the disk is free (MIN_FREE_PERCENT=$MIN_PCT): $(plural "$left" repo) not fetched this run." \
+            "Free some space (sudo gitreflector-doctor shows what is big; gitreflector-admin trim retires copies)"
+        stop_failed=$left low_space=1 st_skipped=$left
+        break
+    fi
+    if [ $(( i % ${PROGRESS_EVERY:-5} )) -eq 0 ]; then
+        # Time left from the average per repo so far
+        ran=$((SECONDS - started)) eta=""
+        if [ "$st_done" -gt 0 ] && [ "$total" -gt "$st_done" ]; then
+            left=$((ran * (total - st_done) / st_done))
+            eta=", about $(dur "$left") left (done around $(date -u -d "@$(( $(date +%s) + left ))" +%H:%MZ))"
+        fi
+        log "progress: $i/$total started, $st_done done ($ok ok, $gone gone, $failed failed so far), running $(dur "$ran")$eta"
+    fi
+    sync_repo "$url" "$owner" "$repo" "$u" &
 done < "$REPO_LIST"
+# The last ones
+while [ "$(running)" -gt 0 ]; do
+    wait -n 2>/dev/null || sleep 0.2
+    tally; write_status
+done
+wait
+tally
+# For the summary: how many were unchanged (not fetched), fetched, and new
+read -r n_unchanged n_fetched n_new < <(awk '$1 == "ok" {c[$2]++} END {printf "%d %d %d\n", c["unchanged"], c["fetched"], c["new"]}' "$RESULTS")
+rm -f "$RESULTS"
 
 # Descriptions in an older form ("Mirror of github.com/...", or without the size, as an
 # import wrote them) are rewritten once in the form above. This covers every mirror,
@@ -337,9 +467,33 @@ shopt -u nullglob
 
 log "sync done in $(dur $((SECONDS - started))): $ok ok, $gone gone upstream, $failed failed" \
     "$([ "$low_space" = 1 ] && echo "(stopped early: under MIN_FREE_PERCENT=$MIN_PCT free)")"
-if [ "$low_space" = 1 ]; then state=stopped; st_done=$((i - 1))
-elif [ "$failed" -gt 0 ]; then state=problems; st_done=$i
-else state=ok; st_done=$i; fi
+# A banner that is easy to spot in the journal, and the run's numbers under it
+banner() {
+    local took=$(( SECONDS - started )) rate=""
+    [ "$took" -gt 0 ] && rate=" ($(( st_done * 60 / took )) a minute)"
+    printf '%s\n' \
+        '' \
+        '  ####  #   #  #   #   ####       ####    ###   #   #  #####' \
+        ' #       # #   ##  #  #           #   #  #   #  ##  #  #' \
+        '  ###     #    # # #  #           #   #  #   #  # # #  ####' \
+        '     #    #    #  ##  #           #   #  #   #  #  ##  #' \
+        ' ####     #    #   #   ####       ####    ###   #   #  #####' \
+        ''
+    printf '  %-12s %s\n' \
+        "finished" "$(date -u '+%Y-%m-%d %H:%M:%S UTC') after $(dur "$took")" \
+        "repos" "$st_done of $total checked${rate}, $JOBS at a time" \
+        "unchanged" "$n_unchanged (nothing new upstream, not fetched)" \
+        "updated" "$n_fetched (fetched new work)" \
+        "new" "$n_new (first backup)" \
+        "gone" "$gone (deleted or taken down upstream; the copy here is kept)" \
+        "failed" "$failed$([ "$failed" -gt 0 ] && echo " (each one is logged above, with the reason)")"
+    [ "$low_space" = 1 ] && printf '  %-12s %s\n' "stopped" "$st_skipped not checked: under MIN_FREE_PERCENT=$MIN_PCT% free disk"
+    printf '\n'
+}
+banner
+if [ "$low_space" = 1 ]; then state=stopped
+elif [ "$failed" -gt 0 ]; then state=problems
+else state=ok; fi
 st_finished=$(date -u +%FT%TZ) current=""
 write_status
 
