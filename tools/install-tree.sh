@@ -435,7 +435,20 @@ if [ "${REFRESH:-0}" = 1 ]; then
     fi
     STATE_DIR=$( . "$CONFIG"; echo "${STATE_DIR:-/var/lib/gitreflector}")
     install -d -o gitreflector -g gitreflector "$STATE_DIR/tree"
-    sudo -u gitreflector touch "$STATE_DIR/tree/force"
+    # The tree build runs as gitreflector and needs to get into $STATE_DIR and write in
+    # its tree folder (and delete the flag below once it is done). Files root left there
+    # (gitreflector-admin runs as root), a state folder copied in with another owner, or
+    # a flag root made, would stop it with "Permission denied": give them back first.
+    if ! sudo -u gitreflector test -x "$STATE_DIR" -a -w "$STATE_DIR/tree" ||
+       [ -n "$(find "$STATE_DIR/tree" ! -user gitreflector -print -quit 2>/dev/null)" ]; then
+        chown gitreflector:gitreflector "$STATE_DIR" && chmod u+rwx "$STATE_DIR" &&
+            chown -R gitreflector:gitreflector "$STATE_DIR/tree" &&
+            echo "    $STATE_DIR/tree given back to gitreflector"
+    fi
+    # Made as root, so a folder the service user still can't write in doesn't stop the refresh
+    touch "$STATE_DIR/tree/force" && chown gitreflector:gitreflector "$STATE_DIR/tree/force"
+    sudo -u gitreflector test -w "$STATE_DIR/tree" ||
+        echo "!!  gitreflector can't write in $STATE_DIR/tree, so the tree build will fail: check it with  namei -l $STATE_DIR/tree/force  and  lsattr -d $STATE_DIR/tree"
     sudo -u gitreflector /usr/local/bin/gitreflector-tree --pages >/dev/null 2>&1 || true
     # A oneshot service is "activating" while it runs
     if [ "$(systemctl show -p ActiveState --value gitreflector.service)" = activating ]; then
