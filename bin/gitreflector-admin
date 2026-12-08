@@ -75,6 +75,7 @@ cgit and the service (DOMAIN, SCHEME, the folders, REPO_LIST, SEED_WITH_TRANSMIS
 are changed by running setup again, not here.
 """
 import fnmatch
+import hashlib
 import json
 import os
 import re
@@ -1070,10 +1071,11 @@ def ref_part(name):
     return "_" + name if name.startswith(".") or name.endswith(".lock") else name
 
 
-def trim_plan(cfg):
+def trim_plan(cfg, only=None):
     """[(keep, [(retire, kind)])] from the last tree build's findings: a repo whose main
     line is the same as another's, or wholly in another, goes to the copy with the most
-    history among all those that hold it."""
+    history among all those that hold it. With only (a set of lowercase names), the copy
+    to keep is worked out just for those repos (trim --auto: the new ones)."""
     if not cfg["meta"].is_file():
         die(f"no {cfg['meta']}: the tree view hasn't been built yet")
     meta = json.loads(cfg["meta"].read_text("utf-8"))
@@ -1089,6 +1091,29 @@ def trim_plan(cfg):
     gone = {m.name.replace("@", "/", 1).lower() for m in cfg["gone"].iterdir()} if cfg["gone"].is_dir() else set()
     facts = {}
     label = {x.get("key"): x.get("label") for x in meta.get("sections") or [] if isinstance(x, dict)}
+    # Counting every commit of a big repo takes a while, and most repos don't change between
+    # runs: the counts are kept with the refs they were made from, and reused while those
+    # stay the same.
+    cache_file = cfg["state"] / "trim-counts.json"
+    try:
+        cache = json.loads(cache_file.read_text("utf-8"))
+        cache = cache if isinstance(cache, dict) else {}
+    except (OSError, ValueError):
+        cache = {}
+    fresh = {}
+
+    def counts(name, folder):
+        """(commits, branches) on the repo's branches and tags."""
+        refs = git_out(folder, "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads", "refs/tags")
+        key = hashlib.sha256(refs.encode()).hexdigest()
+        hit = cache.get(name)
+        if isinstance(hit, list) and len(hit) == 3 and hit[0] == key:
+            fresh[name] = hit
+            return hit[1], hit[2]
+        commits = int(git_out(folder, "rev-list", "--count", "--branches", "--tags").strip() or 0)
+        branches = sum(1 for l in refs.splitlines() if " refs/heads/" in l)
+        fresh[name] = [key, commits, branches]
+        return commits, branches
 
     def score(name):
         """Higher is the better copy to keep: still fetched, most commits, most branches,
@@ -1096,8 +1121,7 @@ def trim_plan(cfg):
         if name not in facts:
             folder = cfg["mirrors"] / f"{name}.git"
             try:
-                commits = int(git_out(folder, "rev-list", "--count", "--branches", "--tags").strip() or 0)
-                branches = len(git_out(folder, "for-each-ref", "--format=x", "refs/heads").split())
+                commits, branches = counts(name, folder)
                 born = (folder / "description").stat().st_mtime if (folder / "description").exists() else folder.stat().st_mtime
             except (RuntimeError, OSError):
                 commits, branches, born = -1, 0, time.time()
@@ -1124,15 +1148,30 @@ def trim_plan(cfg):
                 if o not in seen:
                     seen.add(o)
                     stack.append(o)
+    # The facts of every copy that will be compared, a few repos at a time
+    wanted = [n for n in holds if only is None or n.lower() in only]
+    needed = {o for n in wanted for o in reach[n] if (cfg["mirrors"] / f"{o}.git").is_dir()}
+    with ThreadPoolExecutor(8) as pool:
+        list(pool.map(score, sorted(needed)))
+    for name in wanted:
         if not (cfg["mirrors"] / f"{name}.git").is_dir():
             continue
-        best = max((n for n in seen if (cfg["mirrors"] / f"{n}.git").is_dir()), key=score)
+        best = max((n for n in reach[name] if (cfg["mirrors"] / f"{n}.git").is_dir()), key=score)
         if best != name and facts[best]["commits"] >= 0:
             keep_of[name] = best
     groups = {}
     for name, keep in keep_of.items():
         groups.setdefault(keep, []).append((name, repos[name]["dup"]["kind"]))
     plan = sorted(((k, sorted(v, key=lambda x: x[0].lower())) for k, v in groups.items()), key=lambda g: g[0].lower())
+    if fresh and any(cache.get(n) != v for n, v in fresh.items()):
+        try:   # keep the counts of repos not looked at this time too
+            tmp = cache_file.with_name(".trim-counts.json.tmp")
+            with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+                json.dump({**cache, **fresh}, f, separators=(",", ":"))
+            os.chmod(tmp, 0o644)
+            os.replace(tmp, cache_file)
+        except OSError:
+            pass
     return plan, facts, {"reach": reach, "score": score, "repos": repos}
 
 
@@ -1310,7 +1349,7 @@ def trim_auto(cfg):
             pending.setdefault(f[0].lower(), (f[0], int(f[1]) if len(f) > 1 and f[1].isdigit() else now))
     if not pending:
         return 0
-    plan, facts, extra = trim_plan(cfg)
+    plan, facts, extra = trim_plan(cfg, only=set(pending))
     reach, score, built = extra["reach"], extra["score"], {n.lower(): n for n in extra["repos"]}
     stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     left, done, failed = {}, 0, 0
