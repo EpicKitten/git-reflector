@@ -151,7 +151,12 @@ snapshot_repo() {   # snapshot_repo <mirror repo> <snapshot repo> <upstream url>
     mkdir -p "$dst/$(dirname "$ref")"
     printf '%s\n' "$sha" > "$dst/$ref"
     [ -f "$src/description" ] && cat "$src/description" > "$dst/description"
-    printf '[core]\n\trepositoryformatversion = 0\n\tbare = true\n[remote "origin"]\n\turl = %s\n' "$upstream" > "$dst/config"
+    if [ "$(git --git-dir="$src" rev-parse --show-object-format 2>/dev/null)" = sha256 ]; then
+        # A SHA-256 repository: git needs to be told, or it can't read the snapshot
+        printf '[core]\n\trepositoryformatversion = 1\n\tbare = true\n[extensions]\n\tobjectformat = sha256\n[remote "origin"]\n\turl = %s\n' "$upstream" > "$dst/config"
+    else
+        printf '[core]\n\trepositoryformatversion = 0\n\tbare = true\n[remote "origin"]\n\turl = %s\n' "$upstream" > "$dst/config"
+    fi
     # Lets people clone straight from the web seed URL over plain HTTP too
     git --git-dir="$dst" update-server-info
 }
