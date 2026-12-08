@@ -711,6 +711,8 @@ Commit links open in cgit (`CGIT_URL`, linked by path when it is this server's o
 visitors stay on their domain). Gone projects and archived work are marked. Repos carrying the same work are spotted even
 under new hashes (same author, time and message) and labelled **same as**, **copy of** or
 **fork**; `trim` uses this. Author emails never reach published files.
+Mirrors of SHA-256 repos are left out of the tree view (git can't put SHA-1 and SHA-256
+history in one repo); the build log names them, and cgit and the torrent still have them.
 
 Three optional files next to `config.env` are read at every build:
 
