@@ -216,6 +216,9 @@ async function repo(name) {
     el("h2", {}, name, gone && el("span", { class: "badge warn", text: "gone from its git host" })),
     info && info.description && el("p", { class: "note", text: info.description }),
     el("div", { class: "facts" }, ...facts.map((f) => el("span", { text: f })),
+      // This server's cgit, like the tree view's links; it is still there after the git host drops the repo
+      el("a", { href: "/repos/" + path(name) + "/", title: name + " in the repository browser, to read the code or clone it",
+        text: "In the mirror" }),
       el("a", { href: "https://github.com/" + path(name), rel: "noreferrer", text: "On GitHub" }),
       info && info.homepage && /^https?:\/\//.test(info.homepage) && el("a", { href: info.homepage, rel: "noreferrer nofollow", text: "Homepage" }),
       el("a", { href: path(name) + "/", text: "All files" })),
