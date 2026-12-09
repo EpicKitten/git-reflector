@@ -210,6 +210,8 @@ def config():
         "blocklist": etc / "blocklist.txt",
         # Its public copy, served by nginx at /blocklist.txt (gitreflector-tree.inc)
         "public_blocklist": Path(os.environ.get("GITREFLECTOR_PUBLIC_BLOCKLIST", "/srv/www/home/blocklist.txt")),
+        # The public copy of moved.txt, served at /moved.txt (write_redirects keeps it current)
+        "public_moved": Path(os.environ.get("GITREFLECTOR_PUBLIC_MOVED", "/srv/www/home/moved.txt")),
         "state": Path(c.get("STATE_DIR") or "/var/lib/gitreflector"),
         # The sync panel's live status, which gitreflector-sync rewrites before every repo
         "status": Path(c.get("TORRENT_ROOT") or "/srv/www/torrents") / "status.json",
@@ -1624,9 +1626,40 @@ def nginx_redirects(moved):
     return "\n".join(out)
 
 
+MOVED_HELP = """# Repos this mirror folded into another copy of the same work (gitreflector-admin trim).
+# One per line: the retired repo, the copy kept, and when. Every branch and tag of the
+# retired repo is kept in that copy, under refs/forks/<owner>/<repo>/, and its addresses
+# on this site lead there. A retired repo is not fetched on its own any more.
+#
+"""
+
+
+def publish_moved(cfg):
+    """Copies the entries of moved.txt to where nginx serves them (/moved.txt), so anyone can
+    see which repos were folded into which. Comment lines (notes by hand) are left out."""
+    dest = cfg["public_moved"]
+    if not dest.parent.is_dir():
+        return False
+    src = cfg["moved"]
+    lines = [l.rstrip() for l in src.read_text("utf-8", "replace").splitlines()] if src.is_file() else []
+    lines = [l for l in lines if l.split("#", 1)[0].strip()]
+    text = MOVED_HELP + ("".join(l + "\n" for l in lines) if lines else "# No repos have been retired.\n")
+    tmp = dest.with_name(f".{dest.name}.tmp")
+    try:
+        with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, dest)
+    except OSError as e:
+        print(f"PROBLEM  could not publish {dest}: {e}")
+        return False
+    return True
+
+
 def write_redirects(cfg):
     """Writes the nginx include from moved.txt, checks the config and reloads nginx. A config
-    that fails the check is put back as it was."""
+    that fails the check is put back as it was. Publishes moved.txt at /moved.txt too."""
+    publish_moved(cfg)
     moved = read_moved(cfg["moved"])
     path = cfg["nginx"]
     if not path.parent.is_dir():
@@ -2627,6 +2660,9 @@ def cmd_block(cfg, args, given=()):
                   + ("" if dry else f" (the old file is {path.name}.bak)"))
         if not dry and publish_blocklist(cfg):
             print(f"published at /blocklist.txt ({cfg['public_blocklist']})")
+        # The installers and update.sh run this to publish the public lists: moved.txt as well
+        if not dry:
+            publish_moved(cfg)
         return 0
     if (remove or yes or from_file) and not want:
         die("usage: gitreflector-admin block --remove [-n] [--yes] [--wait] ENTRY ... [-c CATEGORY] [-m \"why\"]", 2)
