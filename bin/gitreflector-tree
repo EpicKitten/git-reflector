@@ -41,6 +41,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from collections import Counter
 from datetime import datetime, timezone
@@ -79,6 +80,44 @@ SHARED_MAILS = re.compile(r"^$|^(noreply|no-reply|you|your|user|test|root|admin|
 
 def log(msg):
     print(f"{datetime.now(timezone.utc):%Y-%m-%dT%H:%M:%SZ} tree: {msg}", flush=True)
+
+
+def dur(s):
+    s = int(s)
+    if s >= 3600:
+        return f"{s // 3600}h{s % 3600 // 60:02d}m"
+    return f"{s // 60}m{s % 60:02d}s" if s >= 60 else f"{s}s"
+
+
+# A build can take hours on a big site: each step logs how long it took when it ends, and
+# a "still ..." line every minute while it runs, so the log shows where the time goes
+STEP = {"name": None, "since": 0.0}
+
+
+def phase(name):
+    """Ends the step running now, logging how long it took, and starts the next one
+    (None: no next one)."""
+    now = time.time()
+    if STEP["name"]:
+        log(f"{STEP['name']}: {dur(now - STEP['since'])}")
+    STEP["name"], STEP["since"] = name, now
+
+
+def heartbeat(stop):
+    while not stop.wait(60):
+        name, since = STEP["name"], STEP["since"]
+        if name:
+            log(f"still {name}, {dur(time.time() - since)} so far")
+
+
+def peak_memory():
+    """The most memory this build and the git it ran each used at once, for the log."""
+    try:
+        import resource   # Linux and other Unix systems only
+    except ImportError:
+        return None
+    gb = lambda who: resource.getrusage(who).ru_maxrss / 1e6   # ru_maxrss is in KB on Linux
+    return f"peak memory {gb(resource.RUSAGE_SELF):.1f} GB (the biggest git it ran: {gb(resource.RUSAGE_CHILDREN):.1f} GB)"
 
 
 def clean(text):
@@ -926,12 +965,14 @@ def refresh_pages(cfg):
 
 def build(cfg, force=False):
     start = time.time()
+    phase("finding the mirrors")
     mirrors = find_mirrors(cfg["mirrors"])
     if not mirrors:
         log("no mirrors yet, nothing to build")
         return 0
     cfg["work"].mkdir(parents=True, exist_ok=True)
     hub = cfg["work"] / "hub.git"
+    phase(f"reading the refs of {len(mirrors)} mirrors")
     changed = update_hub(hub, mirrors)
     git = Git(hub)
     refs, by_repo = read_state(hub)
@@ -940,6 +981,7 @@ def build(cfg, force=False):
     if not names:
         log("no branches in any mirror yet")
         return 0
+    phase("reading categories, milestones and news")
     died = deaths(cfg, set(names))
     # Repos placed automatically by the last full build (see auto_sections), until it runs again
     sections, every, listed, auto = placed_now(cfg, mirrors)
@@ -965,16 +1007,24 @@ def build(cfg, force=False):
     if not force and have and stamp.is_file() and stamp.read_text().strip() == fp:
         pages = cfg["work"] / "pages"
         if not pages.is_file() or pages.read_text().strip() != page_hash(cfg):
+            phase(None)
             return refresh_pages(cfg)
+        phase(None)
         log(f"unchanged ({len(names)} projects), nothing to do")
         return 0
 
+    phase("listing every commit (git log)")
     commits = read_commits(git, tips)
     at = {c["h"]: i for i, c in enumerate(commits)}
     oids = [c["h"] for c in commits]
+    phase(f"loading the last build's details of {len(commits)} commits")
     cached = old_shards(cfg["out"])
-    files = read_files(git, [h for h in oids if h not in cached])
+    new_oids = [h for h in oids if h not in cached]
+    phase(f"reading the files of {len(new_oids)} new {'commit' if len(new_oids) == 1 else 'commits'}")
+    files = read_files(git, new_oids)
+    phase("counting lines")
     stats, new_lines = line_counts(git, cfg["work"], oids)
+    phase("grouping commits by person")
     who, folks = people(stats, oids)
 
     authors = {}
@@ -983,6 +1033,7 @@ def build(cfg, force=False):
     ref_rows = [[e["kind"], i, clean(e["name"]), at[e["oid"]]] for i, r in enumerate(names) for e in by_repo[r]
                 if e["oid"] in at]
     gone = {d["repo"] for d in died}
+    phase(f"reading the hover cards of {len(names)} projects")
     # Hover-card facts only change when the main branch moves: cached by its tip.
     try:
         about_cache = json.loads((cfg["work"] / "about.json").read_text("utf-8"))
@@ -1006,12 +1057,14 @@ def build(cfg, force=False):
             "archived": len(archived[r]), "pulls": 0,
             "about": abouts[key]})
     write_json(cfg["work"] / "about.json", abouts)
+    phase("finding replaced histories")
     links = [l for l in replaced(git, {r: by_repo[r] for r in names}) if l["old"] in at and l["new"] in at]
 
     # Cross-project moments over main branches ("default") and over every branch ("all").
     parents = [(c["h"], c["p"], c["ct"]) for c in commits]
     cross = {}
     for mode in ("default", "all"):
+        phase(f"working out where projects meet ({'main branches' if mode == 'default' else 'every branch'})")
         tip_of = {}
         for r in names:
             default = next((e for e in branches[r] if e["name"] == repos[names.index(r)]["default"]), None)
@@ -1028,12 +1081,14 @@ def build(cfg, force=False):
         if mode == "default":
             main_tips = {r: sorted(v, key=lambda h: -commits[at[h]]["ct"]) for r, v in tip_of.items()}
     # Repos that are copies of each other, matching copied commits by what they are, not their hash
+    phase("finding copies and forks")
     groups = copies(commits)
     dups = duplicates(commits, at, groups, main_tips)
     for r in repos:
         if r["name"] in dups:
             r["dup"] = dups[r["name"]]
     # Unlisted repos go to the category of the repos they're forks or copies of
+    phase("placing unlisted repos in categories")
     if sections:
         parents = {}
         for r in names:
@@ -1058,6 +1113,7 @@ def build(cfg, force=False):
     data = {"repos": names, "authors": list(authors), "refs": ref_rows, "commits": rows, "copies": groups}
     lines = {"people": folks, "commits": [[who[h], *stats[h][:2]] for h in oids]}
 
+    phase("writing the data and pages")
     out = cfg["out"]
     new = out / ".build"
     if new.exists():
@@ -1086,6 +1142,7 @@ def build(cfg, force=False):
         os.chmod(f, 0o755 if f.is_dir() else 0o644)
 
     # Swap in piece by piece; data/ goes last, since it says which build the pages show.
+    phase("swapping in the new build")
     out.mkdir(parents=True, exist_ok=True)
     order = sorted(new.iterdir(), key=lambda p: p.name == "data")
     for p in order:
@@ -1103,6 +1160,10 @@ def build(cfg, force=False):
     stamp.write_text(fp + "\n")
     (cfg["work"] / "pages").write_text(page_hash(cfg) + "\n")
     size = sum(f.stat().st_size for f in out.rglob("*") if f.is_file())
+    phase(None)
+    mem = peak_memory()
+    if mem:
+        log(mem)
     log(f"{len(names)} projects, {len(commits)} commits ({len(files)} newly read, {new_lines} new line counts), {changed} ref changes, {size / 1e6:.1f} MB in {time.time() - start:.0f}s")
     return 0
 
@@ -1123,12 +1184,18 @@ def main():
         if flag.exists():
             log("full rebuild asked for (update.sh --refresh)")
             force = True
-        code = build(cfg, force)
+        stop = threading.Event()
+        threading.Thread(target=heartbeat, args=(stop,), daemon=True).start()
+        try:
+            code = build(cfg, force)
+        finally:
+            stop.set()
         if code == 0:
             flag.unlink(missing_ok=True)
         return code
     except (RuntimeError, OSError, subprocess.SubprocessError, ValueError) as e:
-        log(f"FAILED {e}")
+        step = f" while {STEP['name']}" if STEP["name"] else ""
+        log(f"FAILED{step}: {e}")
         return 1
 
 
