@@ -130,8 +130,11 @@
   .how p { margin: 0 0 6px; color: var(--muted); font-size: 0.93rem; }
   footer {
     margin-top: 36px; padding-top: 16px; border-top: 1px solid var(--line);
-    color: var(--muted); font-size: 0.85rem; display: flex; flex-wrap: wrap; gap: 6px 18px;
+    color: var(--muted); font-size: 0.85rem; display: grid; gap: 6px;
   }
+  /* One row per group: its name, then its links */
+  footer div { display: grid; grid-template-columns: 6em 1fr; }
+  footer nav { display: flex; flex-wrap: wrap; gap: 2px 18px; }
   footer a, .how a { color: var(--accent); }
 </style>
 </head>
@@ -246,16 +249,36 @@
   </section>
 
   <footer>
-    <a href="/repos/">Repositories</a>
-    <a href="/tree/">Tree view</a>
-    <a href="/timeline/">Timeline</a>
-    <a href="/contributors/">Contributors</a>
-    <a href="/archive/">Repo archive</a>
-    <a href="/torrents/">All torrents</a>
-    <a href="/snapshots/">Snapshot files (HTTP)</a>
-    <a href="/torrents/updates.xml">Updates RSS</a>
-    <a href="/torrents/feed.xml">Torrent RSS</a>
-    <a href="https://github.com/EpicKitten/git-reflector">Source code (git-reflector on GitHub)</a>
+    <div>
+      <span>Browse</span>
+      <nav aria-label="Browse">
+        <a href="/repos/">Repositories</a>
+        <a href="/tree/">Tree view</a>
+        <a href="/timeline/">Timeline</a>
+        <a href="/contributors/">Contributors</a>
+        <a href="/archive/">Repo archive</a>
+      </nav>
+    </div>
+    <div>
+      <span>Download</span>
+      <nav aria-label="Download">
+        <a href="/torrents/">All torrents</a>
+        <a href="/snapshots/">Snapshot files</a>
+      </nav>
+    </div>
+    <div>
+      <span>RSS feeds</span>
+      <nav aria-label="RSS feeds">
+        <a href="/torrents/updates.xml">Repository updates</a>
+        <a href="/torrents/feed.xml">Torrent snapshots</a>
+      </nav>
+    </div>
+    <div>
+      <span>About</span>
+      <nav aria-label="About">
+        <a href="https://github.com/EpicKitten/git-reflector">Source code</a>
+      </nav>
+    </div>
   </footer>
   <div class="page-end">
     <!-- Donation addresses (DONATIONS and DONATE_* in config.env), written in by tools/render-homepage.sh -->
