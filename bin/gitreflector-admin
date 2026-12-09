@@ -29,6 +29,10 @@
                                                         retire it, and redirect its addresses
   sudo gitreflector-admin trim --pick                   the same, choosing yourself which copy
                                                         to keep in each group
+  sudo gitreflector-admin trim ... --no-original        don't put the original first (the repo
+                                                        the others were forked from on its git
+                                                        host, kept by default even with fewer
+                                                        commits): the most commits wins
   sudo gitreflector-admin trim --redirects              write the redirects again from moved.txt
   gitreflector-admin trim --auto                        with AUTO_TRIM=1, run by the hourly service
                                                         after each sync: retire new repos that are
@@ -183,7 +187,7 @@ URL = re.compile(r"(?:https?://|git@)\S+")
 
 def config():
     path = os.environ.get("GITREFLECTOR_CONFIG", "/etc/gitreflector/config.env")
-    names = ["REPO_LIST", "CATEGORIES", "TORRENT_ROOT", "MIRROR_ROOT", "STATE_DIR", "TREE_ROOT", "ARCHIVE_ROOT", "AUTO_TRIM", "SYNC_JOBS"]
+    names = ["REPO_LIST", "CATEGORIES", "TORRENT_ROOT", "MIRROR_ROOT", "STATE_DIR", "TREE_ROOT", "ARCHIVE_ROOT", "AUTO_TRIM", "TRIM_ORIGINAL", "SYNC_JOBS"]
     script = 'set -a; . "$1" >/dev/null; shift; for n; do printf "%s=%s\\0" "$n" "${!n}"; done'
     out = subprocess.run([shutil.which("bash") or "bash", "-c", script, "config", path, *names],
                          capture_output=True, check=True).stdout
@@ -197,6 +201,8 @@ def config():
         "gone": Path(c.get("STATE_DIR") or "/var/lib/gitreflector") / "gone",
         "pending": Path(c.get("STATE_DIR") or "/var/lib/gitreflector") / "trim-pending",
         "auto_trim": (c.get("AUTO_TRIM") or "0").strip() == "1",
+        # Keep the original over its forks, in every trim and --auto (0 = trim --no-original)
+        "trim_original": (c.get("TRIM_ORIGINAL") or "1").strip() != "0",
         # How many mirrors trim reads or folds at once (the sync's setting)
         "jobs": max(1, int(c["SYNC_JOBS"])) if (c.get("SYNC_JOBS") or "").strip().isdigit() else 8,
         "meta": Path(c.get("TREE_ROOT") or "/srv/www/tree") / "data" / "meta.json",
@@ -1683,11 +1689,13 @@ def tips_key(lines):
     return hashlib.sha256("\n".join(tips).encode()).hexdigest()[:32]
 
 
-def trim_plan(cfg, only=None):
+def trim_plan(cfg, only=None, original=False):
     """[(keep, [(retire, kind)])] from the last tree build's findings: a repo whose main
     line is the same as another's, or wholly in another, goes to the copy with the most
     history among all those that hold it. With only (a set of lowercase names), the copy
-    to keep is worked out just for those repos (trim --auto: the new ones)."""
+    to keep is worked out just for those repos (trim --auto: the new ones). With original,
+    the original (the repo the others were forked from) comes first among the copies still
+    fetched, even with fewer commits."""
     if not cfg["meta"].is_file():
         die(f"no {cfg['meta']}: the tree view hasn't been built yet")
     meta = json.loads(cfg["meta"].read_text("utf-8"))
@@ -1698,7 +1706,7 @@ def trim_plan(cfg, only=None):
         if d.get("kind") in ("same", "copy"):
             holds[name] = [o for o in d.get("of", []) if o in repos]
     if not holds:
-        return [], {}, {"reach": {}, "score": None, "repos": repos}
+        return [], {}, {"reach": {}, "score": None, "origin": None, "repos": repos}
     listed = {r.lower() for _, _, r, active in read_repos(cfg["repos"]) if active and r}
     gone = {m.name.replace("@", "/", 1).lower() for m in cfg["gone"].iterdir()} if cfg["gone"].is_dir() else set()
     facts = {}
@@ -1769,6 +1777,20 @@ def trim_plan(cfg, only=None):
                            "key": (alive, commits, branches, r.get("latest") or 0, -born, name.lower())}
         return facts[name]["key"]
 
+    def origin(name):
+        """How sure it is that this copy is the original, from what the repo archive saved of
+        its git host (GitHub only): 4 not a fork, and others here are forks of it; 3 not a
+        fork; 2 not known; 1 a fork that others here are forks of; 0 a fork."""
+        h = facts[name]["host"]
+        if "fork" not in h:
+            return 2
+        return (1 if h["fork"] else 3) + (name.lower() in parents)
+
+    def rank(name):
+        """score, with the original first among the copies still fetched (original=True)."""
+        k = score(name)
+        return (k[0], origin(name)) + k[1:] if original else k
+
     keep_of, reach = {}, {}
     for name in holds:
         seen, stack = {name}, [name]
@@ -1789,10 +1811,12 @@ def trim_plan(cfg, only=None):
             auto_step(f"reading {plural(len(needed), 'mirror', 'mirrors')} to pick the copy to keep ({i} done)")
             progress(f"read {i} of {len(needed)} mirrors")
     progress(None)
+    # The repos here that the others were forked from, for origin()
+    parents = {f["host"]["parent"].lower() for f in facts.values() if isinstance(f["host"].get("parent"), str)}
     for name in wanted:
         if not (cfg["mirrors"] / f"{name}.git").is_dir():
             continue
-        best = max((n for n in reach[name] if (cfg["mirrors"] / f"{n}.git").is_dir()), key=score)
+        best = max((n for n in reach[name] if (cfg["mirrors"] / f"{n}.git").is_dir()), key=rank)
         if best != name and facts[best]["commits"] >= 0:
             keep_of[name] = best
     groups = {}
@@ -1808,7 +1832,7 @@ def trim_plan(cfg, only=None):
             os.replace(tmp, cache_file)
         except OSError:
             pass
-    return plan, facts, {"reach": reach, "score": score, "repos": repos}
+    return plan, facts, {"reach": reach, "score": rank, "origin": origin, "repos": repos}
 
 
 def day(t):
@@ -2133,7 +2157,8 @@ def trim_auto_run(cfg, path, pending, now):
     """The work of trim_auto, once it knows there are new repos: returns (retired, failed,
     {low: (name, since)} still pending)."""
     auto_step("reading the last tree build")
-    plan, facts, extra = trim_plan(cfg, only=set(pending))
+    original = cfg["trim_original"]
+    plan, facts, extra = trim_plan(cfg, only=set(pending), original=original)
     reach, score, built = extra["reach"], extra["score"], {n.lower(): n for n in extra["repos"]}
     stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     left, done, failed = {}, 0, 0
@@ -2161,7 +2186,14 @@ def trim_auto_run(cfg, path, pending, now):
             steps.append(("note", f"note: {real} is a copy of other new repos, or of mirrors no longer fetched, only; "
                           "nothing retired. Choose with: gitreflector-admin trim --pick"))
             continue
-        steps.append(("retire", low, name, since, real, max(holders, key=score)))
+        keep = max(holders, key=score)
+        if original and score(real) and extra["origin"](real) > extra["origin"](keep):
+            # TRIM_ORIGINAL=1: the new repo is the original and keep a fork of it; a repo that was
+            # here before is never retired on its own, so this is a choice for trim --pick
+            steps.append(("note", f"note: {real} (new) looks like the original of {keep}, which has everything it has; "
+                          "nothing retired. Choose with: gitreflector-admin trim --pick"))
+            continue
+        steps.append(("retire", low, name, since, real, keep))
     folds = retire_many(cfg, [(s[4], s[5]) for s in steps if s[0] == "retire"], stamp)
     for step in steps:
         if step[0] == "note":
@@ -2194,14 +2226,16 @@ def cmd_trim(cfg, args):
         return 0 if write_redirects(cfg) else 1
     if args == ["--auto"]:
         return trim_auto(cfg)
+    original = "--original" in args or (cfg["trim_original"] and "--no-original" not in args)
+    args = [a for a in args if a not in ("--original", "--no-original")]
     if args not in ([], ["--apply"], ["--pick"]):
-        die("usage: gitreflector-admin trim [--apply | --pick | --redirects] [--wait]", 2)
+        die("usage: gitreflector-admin trim [--apply | --pick | --redirects] [--no-original] [--wait]", 2)
     apply = args in (["--apply"], ["--pick"])
     if args == ["--pick"] and not sys.stdin.isatty():
         die("--pick asks questions: run it in a terminal")
     if apply:
         wait_for_hourly(cfg, "trim " + args[0])
-    plan, facts, _ = trim_plan(cfg)
+    plan, facts, _ = trim_plan(cfg, original=original)
     if not plan:
         print("nothing to trim: no repo is the same as, or a copy of, another (as of the last tree build)")
         return 0
@@ -2222,7 +2256,8 @@ def cmd_trim(cfg, args):
     n = sum(len(rest) for _, rest in plan)
     if not apply:
         print(f"\n{plural(n, 'repo', 'repos')} to retire into {plural(len(plan), 'kept copy', 'kept copies')}. "
-              "Run again with --apply to do it, or with --pick to choose which copy to keep in each group. "
+              "Run again with --apply to do it, or with --pick to choose which copy to keep in each group"
+              + (" (with --no-original again)" if not original and cfg["trim_original"] else "") + ". "
               "Their branches and tags are kept in the kept copy, under refs/forks/<owner>/<repo>/.")
         return 0
     if args == ["--pick"]:
