@@ -551,6 +551,8 @@ sudo gitreflector-admin block [-n] -f ~/bad-repos.txt     # every repo in a file
 sudo gitreflector-admin block --remove [-n] [--wait] owner/repo   # ... and delete them from disk
 sudo gitreflector-admin unblock owner/repo
 sudo gitreflector-admin unpack owner/archive [--map FILE] [--apply]   # split an archive of several projects
+sudo gitreflector-admin unpack owner/archive --remove-source --apply  # ...then delete the archive
+sudo gitreflector-admin unpack owner/archive --block-source --apply   # ...then block and delete it
 sudo gitreflector-admin config KEY VALUE                  # see Settings
 ```
 
@@ -626,6 +628,14 @@ sudo gitreflector-admin config KEY VALUE                  # see Settings
   `--apply` it only shows the plan; it waits for a running sync (see below), and it changes nothing
   in the archive itself, so afterwards the archive can be blocked without losing what it
   carried. Running it again only adds what's new.
+  `--remove-source` deletes the archive for good once every project is unpacked, as
+  `block --remove` does, and comments out its `repos.txt` line so the sync doesn't fetch
+  it again. It isn't blocked, so it can be added back. `--block-source` also blocks it
+  (as `duplicate`), so `gitreflector-add` and `REPO_SOURCES` never add it again. Before
+  changing anything both refuse while a project has no address or a blocked one, list
+  what goes (and the archive's branches and tags that belong to no project, or to one the
+  map skips), and ask you to type `yes` (`--yes` skips the question). If a project fails
+  to unpack, the archive is kept.
 - **Behind a running sync:** `trim --apply`/`--pick`, `block --remove` and `unpack
   --apply` move or delete mirrors, which would break the hourly sync or the publish run
   after it. If one is running, they say which (the self-update, the sync and how many

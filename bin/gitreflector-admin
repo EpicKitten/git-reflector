@@ -58,6 +58,12 @@
                                                         split a mirror that bundles several projects
                                                         (one per <project>/main branch) into the
                                                         projects' own mirrors, with their issues
+  sudo gitreflector-admin unpack OWNER/REPO --remove-source [--map FILE] [--apply] [--yes] [--wait]
+                                                        the same, then delete the archive for good
+                                                        and take it off repos.txt (asks first;
+                                                        --yes doesn't)
+  sudo gitreflector-admin unpack OWNER/REPO --block-source [--map FILE] [--apply] [--yes] [--wait]
+                                                        the same, and block it too
   gitreflector-admin config                             every setting in config.env
   gitreflector-admin config KEY                         one setting: what it does and its value
   sudo gitreflector-admin config KEY on|off|toggle      turn a setting on or off (1 or 0)
@@ -112,6 +118,14 @@ refs/imported/<archive owner>/<archive repo>/<project>/ (cgit shows only branche
 git clone --mirror gets them). Issues and comments the repo archive lacks are added to
 <ARCHIVE_ROOT>/<owner>/<repo>/issues.json. Nothing is removed, from the archive or anywhere
 else, so once it's done the archive can be blocked without losing anything it carried.
+
+unpack --remove-source deletes the archive for good once every project is unpacked, as block
+--remove does, and comments out its repos.txt line so the sync doesn't fetch it again; it isn't
+blocked, so it can be added back. unpack --block-source also blocks it (category duplicate), so
+gitreflector-add and REPO_SOURCES never add it again. Both refuse, before changing anything,
+while a project has no address or goes to a blocked one; they list what goes (and the archive's
+refs that belong to no project, or to one the map skips) and ask you to type yes. If unpacking
+a project fails, the archive is kept.
 
 trim --apply/--pick, block --remove and unpack --apply move or delete mirrors, so they don't
 run beside the hourly sync or the publish run after it. If one is running, they say which
@@ -2741,19 +2755,27 @@ def chown_like(path, like):
 
 
 def cmd_unpack(cfg, args):
-    usage = "usage: gitreflector-admin unpack OWNER/REPO [--map FILE] [--apply] [--wait]"
+    usage = ("usage: gitreflector-admin unpack OWNER/REPO [--map FILE] [--apply] [--remove-source|--block-source [--yes]]"
+             " [--wait]")
     apply, mapfile, rest = False, None, []
+    remove_source = block_source = yes = False
     it = iter(args)
     for a in it:
         if a == "--apply":
             apply = True
+        elif a == "--remove-source":
+            remove_source = True
+        elif a == "--block-source":   # remove, and block
+            remove_source = block_source = True
+        elif a == "--yes":
+            yes = True
         elif a in ("--map", "-m"):
             mapfile = next(it, None) or die(usage, 2)
         elif a.startswith("-"):
             die(usage, 2)
         else:
             rest.append(a)
-    if len(rest) != 1:
+    if len(rest) != 1 or (yes and not remove_source):
         die(usage, 2)
     name = rest[0].strip("/").removesuffix(".git")
     if not REPO.fullmatch(name):
@@ -2777,6 +2799,7 @@ def cmd_unpack(cfg, args):
               if l.split("#", 1)[0].strip()}
     stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     plan, problems = [], 0
+    held, passed = [], []   # skipped with no address or a blocked one; skipped because the map says so
     for p in projects:
         mine = {r: oid for r, oid in refs.items() if r.startswith((f"refs/heads/{p}/", f"refs/tags/{p}/"))
                 and r != f"refs/heads/{p}/github-export"}
@@ -2786,15 +2809,18 @@ def cmd_unpack(cfg, args):
         what = f"main, {plural(nbr, 'branch', 'branches')}, {plural(npr, 'pull request', 'pull requests')}, {plural(ntag, 'tag', 'tags')}"
         if p not in where:
             print(f"skip   {p}: no address for it (add '{p} <address>' to a --map file)")
+            held.append(p)
             continue
         url = where[p]
         if url is None:
             print(f"skip   {p}: the map says to")
+            passed.append(p)
             continue
         key = owner_repo(url)
         hit = next((b for b in blocks if covers(b.rule, url)), None)
         if hit:
             print(f"skip   {p} -> {key}: blocked ({hit.text}); unblock it, or map {p} to another address")
+            held.append(p)
             continue
         key = moved.get(key, key)
         dst = cfg["mirrors"] / f"{key}.git"
@@ -2812,10 +2838,24 @@ def cmd_unpack(cfg, args):
         else:
             print(f"new    {p} -> {key}: a new mirror with {what}" + ("" if key.lower() in listed else "; added to repos.txt"))
             plan.append((p, url, key, dst, "new", []))
+    if remove_source:
+        found, holders, total = unpack_removal(cfg, name, refs, plan, held, passed, block_source)
     if not apply:
         print(f"\nNothing changed. Run again with --apply to do it. Issues and comments are added to the repo archive"
               f" ({cfg['archive']}) as part of it.")
         return 0
+    flag = "--block-source" if block_source else "--remove-source"
+    if remove_source and not yes:
+        if not sys.stdin.isatty():
+            die(f"{flag} deletes the archive for good and asks first: run it in a terminal, or add --yes")
+        print(f"\nThis unpacks {name}, then deletes it ({human(total)}) for good: it can't be undone.")
+        try:
+            answer = input("Type yes to go on: ")
+        except (EOFError, KeyboardInterrupt):
+            answer = ""
+        if answer.strip().lower() != "yes":
+            print("nothing changed")
+            return 1
 
     print()
     added_urls = []
@@ -2889,10 +2929,83 @@ def cmd_unpack(cfg, args):
             f.write(("" if not text or text.endswith("\n") else "\n") + "\n".join(added_urls) + "\n")
     if any(k != "have" for *_, k, _ in plan):
         empty_cgit_cache(cfg)
-    print(f"\nDone{', with ' + plural(problems, 'problem', 'problems') if problems else ''}. {name} itself is unchanged. "
-          "New mirrors show in cgit now, and in the tree view after the next hourly build; the sync follows the ones "
+    gone = ""
+    if remove_source and problems:
+        gone = f" {name} was kept, because of the problems: fix them and run it again to delete it."
+    elif remove_source:
+        failed = remove_unpacked(cfg, name, found, holders, block_source)
+        problems += failed
+        gone = (f" {name} was {'blocked and ' if block_source else ''}deleted" + (f", but {plural(failed, 'step', 'steps')} failed (above)" if failed else "")
+                + "; the torrent snapshot keeps it until the next one.")
+    print(f"\nDone{', with ' + plural(problems, 'problem', 'problems') if problems else ''}."
+          + (gone or f" {name} itself is unchanged.") +
+          " New mirrors show in cgit now, and in the tree view after the next hourly build; the sync follows the ones "
           "still upstream and keeps the others as archived copies. Put them in categories with gitreflector-admin move.")
     return 1 if problems else 0
+
+
+def unpack_removal(cfg, name, refs, plan, held, passed, block):
+    """What unpack --remove-source (or --block-source) deletes: (found, holders, bytes) as
+    removal_plan gives them, after it shows them. Stops, with nothing changed, while a project
+    can't be unpacked."""
+    flag = "--block-source" if block else "--remove-source"
+    if held:
+        die(f"\n{flag}: nothing changed. {name} still holds {plural(len(held), 'project', 'projects')} with no "
+            f"address or a blocked one ({', '.join(held)}). Give each an address in a --map file, or '<project> -' "
+            "to let it go with the archive.")
+    owner, repo = name.split("/")
+    if any(key.lower() == name.lower() for _, _, key, *_ in plan):
+        die(f"\n{flag}: nothing changed. A project goes to {name} itself, so it can't be deleted.")
+    named = [p for p, *_ in plan] + passed   # what is left belongs to no project
+    left = [r for r in refs if not r.startswith(tuple(f"refs/{k}/{p}/" for p in named for k in ("heads", "tags")))]
+    found, holders = removal_plan(cfg, [(None, owner.lower(), repo.lower())])
+    total = 0
+    for key, folders in sorted(found.items(), key=lambda kv: kv[0].lower()):
+        size = sum(size_of(p) for p in folders) + (size_of(cfg["archive"] / key) if (cfg["archive"] / key).is_dir() else 0)
+        total += size
+        what = ", ".join(str(p.relative_to(cfg["mirrors"])) for p in folders) or "no folder of its own"
+        if (cfg["archive"] / key).is_dir():
+            what += ", its repo archive"
+        print(f"delete {key}: {what} ({human(size)}), once the projects are unpacked")
+    for keep, olds in holders.items():
+        print(f"delete the branches of {', '.join(olds)} kept in {keep} (by trim), and their objects")
+    if passed:
+        print(f"lose   {', '.join(passed)}: the map skips {'it' if len(passed) == 1 else 'them'}, so "
+              f"{'it goes' if len(passed) == 1 else 'they go'} with the archive")
+    if left:
+        print(f"lose   {plural(len(left), 'branch or tag', 'branches and tags')} of {name}, in no project "
+              f"(such as {', '.join(sorted(left)[:3])})")
+    if block:
+        print(f"block  {name} [duplicate], so it isn't added or fetched again")
+    else:
+        print(f"unlist {name} in repos.txt, so it isn't fetched again (it isn't blocked: --block-source does that)")
+    return found, holders, total
+
+
+def remove_unpacked(cfg, name, found, holders, block):
+    """Comments out the repos.txt lines of the archive unpack --remove-source has unpacked,
+    blocks it too for --block-source, and deletes it as block --remove does. Returns how many
+    steps failed."""
+    owner, repo = name.split("/")
+    rule = (None, owner.lower(), repo.lower())
+    stamp = time.strftime("%Y-%m-%dT%H:%MZ", time.gmtime())
+    repos = read_repos(cfg["repos"])
+    path = cfg["blocklist"]
+    if block and all(b.rule != rule for b in read_blocks(path)):
+        b = Block(0, "*", owner, repo, "-", "duplicate", stamp, f"unpacked into its projects' own mirrors {stamp[:10]}")
+        b.url = address_for(b, repos)
+        lines = path.read_text("utf-8").splitlines() if path.is_file() else BLOCK_HELP.splitlines() + [""]
+        write_blocklist(cfg, lines + [b.line()])
+        print(f"block  {b.url if b.url != '-' else b.text}   [duplicate]")
+    freeze = [n for n, url, _, active in repos if active and covers(rule, url)]
+    if freeze:
+        lines = cfg["repos"].read_text("utf-8").splitlines()
+        for n in freeze:
+            lines[n - 1] = f"# {lines[n - 1].strip()}   # {'blocked' if block else 'unpacked and deleted'} {stamp[:10]}"
+        with open(cfg["repos"], "w", encoding="utf-8", newline="\n") as f:
+            f.write("\n".join(lines) + "\n")
+        print(f"unlist repos.txt {'line' if len(freeze) == 1 else 'lines'} {', '.join(map(str, freeze))}")
+    return remove_repos(cfg, found, holders, stamp[:10]) if found or holders else 0
 
 
 COMMANDS = {"categories": cmd_categories, "move": cmd_move, "unsorted": cmd_unsorted, "check": cmd_check, "banner": cmd_banner,
