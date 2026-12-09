@@ -790,7 +790,9 @@ requests only), then downloads the release files still missing across all repos,
 release first, `GITHUB_DOWNLOAD_JOBS` at a time, with the time that is left. So a repo with
 gigabytes of releases can't hold up the checks of the others. Each run stops after
 `GITHUB_MAX_MINUTES` and carries on next time; a file cut off there is kept as `.part`
-and resumed. Each repo is checked every `GITHUB_EVERY_HOURS`. When a repo disappears, up to `FORK_RESCUE` of its
+and resumed. A file that GitHub no longer serves (removed, or answered with 404, 410 or
+451) isn't asked for every run: removed files are left alone, and refused ones are tried
+again once a day. Each repo is checked every `GITHUB_EVERY_HOURS`. When a repo disappears, up to `FORK_RESCUE` of its
 forks are fetched into its mirror under `refs/forks/<owner>/heads/`, and the archive page
 names the fork with the most new work. Release files and snapshots are served as
 downloads only, so an uploaded `.html` or `.svg` can never run as a page of the site.
