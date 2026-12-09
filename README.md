@@ -544,7 +544,7 @@ sudo gitreflector-admin unsorted                          # repos in no category
 sudo gitreflector-admin check [--online]                  # problems in the lists
 sudo gitreflector-admin banner "Maintenance at 22:00 UTC" --warning --link https://example.com/status
 sudo gitreflector-admin banner --clear
-sudo gitreflector-admin trim [--apply|--pick] [--wait]    # copies of other repos
+sudo gitreflector-admin trim [--apply|--pick] [--wait|--interrupt]   # copies of other repos
 sudo gitreflector-admin block [-c malware]                # what is blocked, when and why
 sudo gitreflector-admin block [-n] owner/repo https://host/owner -c spam -m "SEO pages"   # never mirror these
 sudo gitreflector-admin block [-n] -f ~/bad-repos.txt     # every repo in a file (- for stdin)
@@ -643,6 +643,13 @@ sudo gitreflector-admin config KEY VALUE                  # see Settings
   long, and offer to queue the task: it waits, showing that job's progress, and starts by
   itself when it ends (Ctrl-C stops waiting and changes nothing). `--wait` queues without
   asking, for scripts and cron; without a terminal and without `--wait` they stop instead.
+  While the sync is fetching, or the publish run is going, they also offer to stop it now
+  and start it again when the task is done (`--interrupt` does that without asking). The
+  sync then fetches every repo again from the start, and the publish run starts over; lock
+  files a stopped fetch left in its repos are deleted. They still wait for the self-update,
+  a torrent making its snapshot, and the short steps before and after the sync's fetching
+  (new repos from `REPO_SOURCES`, `trim --auto`, cgit's groups), which edit `repos.txt` or
+  move mirrors. Not in Docker, which has no systemd to stop them with.
   While the task runs it holds `$STATE_DIR/locks/admin.lock`, and a sync or publish run
   that starts meanwhile waits for it (up to an hour, then skips that hour).
   `sudo gitreflector-admin log` follows every job as it goes.
