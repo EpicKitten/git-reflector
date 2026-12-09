@@ -1,7 +1,7 @@
 # /etc/nginx/gitreflector-tree.inc
 # The tree view (/tree/), built hourly by gitreflector-tree, the stats page (/stats/), the repo archive
 # (/archive/, saved by gitreflector-github), /.well-known/ and the warrant canary in it,
-# and the public blocklist (/blocklist.txt).
+# and the public blocklist (/blocklist.txt) and list of trimmed repos (/moved.txt).
 # Included in each gitreflector server block, next to the /torrents/ location.
 
 location = /tree { return 301 /tree/; }
@@ -173,6 +173,18 @@ location = /keybase.txt {
 # What this mirror refuses to mirror, and why: a copy of /etc/gitreflector/blocklist.txt
 # that gitreflector-admin block writes after every change. Plain text, never cached.
 location = /blocklist.txt {
+    root /srv/www/home;
+    try_files $uri @gitreflector_rest;
+    types { }
+    default_type text/plain;
+    charset utf-8;
+    add_header Cache-Control "no-cache" always;
+    add_header X-Content-Type-Options nosniff always;
+    include /etc/nginx/gitreflector-hsts.inc;
+}
+# Repos folded into another copy by gitreflector-admin trim: a copy of the entries of
+# /etc/gitreflector/moved.txt, written whenever the redirects are. Plain text, never cached.
+location = /moved.txt {
     root /srv/www/home;
     try_files $uri @gitreflector_rest;
     types { }

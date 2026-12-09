@@ -781,6 +781,7 @@ if have curl && have nginx && [ -n "${DOMAIN:-}" ]; then
     paths="/ /repos/ /torrents/stats.json /tree/ /stats/ /archive/"
     [ -f "$HOME_ROOT/.well-known/canary.txt" ] && paths="$paths /.well-known/canary.txt"
     [ -f "$HOME_ROOT/blocklist.txt" ] && paths="$paths /blocklist.txt"
+    [ -f "$HOME_ROOT/moved.txt" ] && paths="$paths /moved.txt"
     for path in $paths; do
         step "fetching $path…"
         code=$(curl -sk -o /dev/null -w '%{http_code}' --max-time 15 --resolve "$DOMAIN:$port:127.0.0.1" "$web://$DOMAIN$path" 2>/dev/null)

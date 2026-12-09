@@ -319,6 +319,7 @@ the first tree build, copy another tool's `linestats.json` to
 | `/torrents/updates.xml` | RSS of repo updates (new backups, commits, removals, releases) |
 | `/torrents/stats.json`, `status.json`, `schedule.json` | homepage data: stats with last and next sync, the live sync panel, the snapshot schedule |
 | `/blocklist.txt` | what this mirror refuses to mirror, and why (a public copy of the blocklist) |
+| `/moved.txt` | repos trimmed into another copy of the same work, which copy was kept, and when |
 | `/.well-known/` | files in `/srv/www/home/.well-known/`, the warrant canary among them |
 
 The homepage's **sync panel** shows a running sync's progress, or how the last one ended
@@ -635,7 +636,8 @@ sudo gitreflector-admin config KEY VALUE                  # see Settings
   out of `repos.txt`, takes it out of `categories.txt`, moves its folder to
   `<MIRROR_ROOT>/.attic/` (delete it yourself to free space), and records it in
   `/etc/gitreflector/moved.txt` so its cgit pages, clone address and tree view links
-  redirect to the kept copy. Commit counts are cached and counted `SYNC_JOBS` at once,
+  redirect to the kept copy. That list is public at `/moved.txt` (linked from the
+  homepage), rewritten whenever the redirects are. Commit counts are cached and counted `SYNC_JOBS` at once,
   and copies at the same commits are counted once, so reruns are quick. All the copies
   going into one kept mirror are fetched into it together, in one fetch, and different
   kept mirrors are filled `SYNC_JOBS` at once; a long run prints a progress line every 30s. Forks with work of their own are left alone. To undo one, move its folder
@@ -917,4 +919,5 @@ tools/selinux-fix.sh      show (and optionally allow) SELinux denials
 ```
 
 Not in the checkout: `/etc/gitreflector/blocklist.txt` (made by `gitreflector-admin
-block`, published at `/blocklist.txt`) and `/etc/gitreflector/moved.txt` (made by `trim`).
+block`, published at `/blocklist.txt`) and `/etc/gitreflector/moved.txt` (made by `trim`,
+published at `/moved.txt`).
