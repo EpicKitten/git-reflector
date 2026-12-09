@@ -205,6 +205,20 @@ def progress(msg):
         log(msg)
 
 
+# trim --auto runs in the hourly service, after the sync's last line: what it is doing now,
+# for the "still ..." line it logs every minute, so the journal doesn't go quiet
+AUTO_STEP = {"now": None}
+
+
+def auto_step(text):
+    AUTO_STEP["now"] = text
+
+
+def heartbeat(stop, began):
+    while not stop.wait(60):
+        print(f"trim --auto: still {AUTO_STEP['now'] or 'working'}, {ago(time.monotonic() - began)} so far", flush=True)
+
+
 def plural(n, one, many):
     return f"{n} {one if n == 1 else many}"
 
@@ -1593,8 +1607,10 @@ def trim_plan(cfg, only=None):
     needed = {o for n in wanted for o in reach[n] if (cfg["mirrors"] / f"{o}.git").is_dir()}
     if len(needed) > 50:
         log(f"reading {plural(len(needed), 'mirror', 'mirrors')} that hold copies, {cfg['jobs']} at once")
+    auto_step(f"reading {plural(len(needed), 'mirror', 'mirrors')} to pick the copy to keep (0 done)")
     with ThreadPoolExecutor(cfg["jobs"]) as pool:
         for i, _ in enumerate(pool.map(score, sorted(needed)), 1):
+            auto_step(f"reading {plural(len(needed), 'mirror', 'mirrors')} to pick the copy to keep ({i} done)")
             progress(f"read {i} of {len(needed)} mirrors")
     progress(None)
     for name in wanted:
@@ -1836,6 +1852,8 @@ def retire_many(cfg, pairs, stamp):
         for new in sorted(groups, key=lambda n: -len(groups[n])):
             pool.submit(run, new, groups[new])
         for i, (old, new) in enumerate(pairs):
+            auto_step(f"folding {old} into {new} (git fetch; {sum(e.is_set() for e in done)} of "
+                      f"{plural(len(pairs), 'copy', 'copies')} done)")
             while not done[i].wait(5):
                 progress(f"{sum(e.is_set() for e in done)} of {len(pairs)} copies folded in so far")
             err = results[i] or retire_files(cfg, old, new, stamp)
@@ -1889,7 +1907,13 @@ def trim_auto(cfg):
     retires a repo that was here before; where a new repo is the better copy, or only other
     new repos hold it, it says so and leaves the choice to trim --pick."""
     path = cfg["pending"]
-    if not cfg["auto_trim"] or not path.is_file() or not cfg["meta"].is_file():
+    if not cfg["auto_trim"]:
+        return 0
+    if not cfg["meta"].is_file():
+        print("trim --auto: no tree build yet; new repos are checked after the first one", flush=True)
+        return 0
+    if not path.is_file():
+        print("trim --auto: no new repos to check", flush=True)
         return 0
     # The tree view and torrent of the last run may still be reading the mirrors: moving a
     # repo away under them would break their run. Next hour, then.
@@ -1908,7 +1932,28 @@ def trim_auto(cfg):
         if f and REPO.fullmatch(f[0]):
             pending.setdefault(f[0].lower(), (f[0], int(f[1]) if len(f) > 1 and f[1].isdigit() else now))
     if not pending:
+        print("trim --auto: no new repos to check", flush=True)
         return 0
+    began = time.monotonic()
+    print(f"trim --auto: checking {plural(len(pending), 'new repo', 'new repos')} against the mirrors "
+          "already here (from the last tree build); a copy is folded into the one kept, then retired", flush=True)
+    stop = threading.Event()
+    threading.Thread(target=heartbeat, args=(stop, began), daemon=True).start()
+    try:
+        done, failed, left = trim_auto_run(cfg, path, pending, now)
+    finally:
+        stop.set()
+    waiting = len(left) - failed
+    print(f"trim --auto done in {ago(time.monotonic() - began)}: {done} retired, "
+          f"{len(pending) - done - len(left)} kept (work of their own, or a choice for trim --pick), "
+          f"{waiting} not in a tree build yet, {failed} with problems", flush=True)
+    return 1 if failed else 0
+
+
+def trim_auto_run(cfg, path, pending, now):
+    """The work of trim_auto, once it knows there are new repos: returns (retired, failed,
+    {low: (name, since)} still pending)."""
+    auto_step("reading the last tree build")
     plan, facts, extra = trim_plan(cfg, only=set(pending))
     reach, score, built = extra["reach"], extra["score"], {n.lower(): n for n in extra["repos"]}
     stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
@@ -1958,10 +2003,11 @@ def trim_auto(cfg):
         f.write("".join(f"{n} {t}\n" for n, t in left.values()))
     os.replace(tmp, path)
     if done:
+        auto_step("writing the redirects and reloading nginx")
         write_redirects(cfg)
         print(f"auto-trim: {done} new {'repo was a copy' if done == 1 else 'repos were copies'} of repos already here, retired. "
-              "The tree view and cgit leave them out after the next build.")
-    return 1 if failed else 0
+              "The tree view and cgit leave them out after the next build.", flush=True)
+    return done, failed, left
 
 
 def cmd_trim(cfg, args):
