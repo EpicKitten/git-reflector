@@ -636,8 +636,9 @@ sudo gitreflector-admin config KEY VALUE                  # see Settings
 `sudo gitreflector-doctor` checks the whole install and prints a line per check, with a
 fix under each warning or problem (`-q` shows only those). It never changes anything and
 exits 1 when something is wrong. It covers settings, programs and versions, folders and
-permissions, disk space and leftovers (counting folder sizes with live progress in a
-terminal; `DOCTOR_DU_SECONDS` sets how long it may take), the services and their last
+permissions, disk space and leftovers (counting folder sizes, with live progress in a
+terminal; it gives up after 60 seconds in a terminal and 10 seconds elsewhere, and
+`DOCTOR_DU_SECONDS=600` waits longer), the services and their last
 runs, the last sync and torrent, the lists and the blocklist (by category, and whether
 `/blocklist.txt` is current), the GitHub token, nginx, cgit (including whether it can
 show SHA-256 repos, and per-domain settings on a split-domains server), the main pages
