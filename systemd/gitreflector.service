@@ -28,6 +28,10 @@ ExecStart=-/usr/local/bin/gitreflector-sync
 # the last tree build). As root ("+"), like the step before the sync: it edits repos.txt
 # and reloads nginx. Here, not in the publish run, so it never moves a repo mid-fetch.
 ExecStart=+-/usr/local/bin/gitreflector-admin trim --auto
+# cgit reads the mirrors directly, so what the sync fetched shows there now. Its groups
+# (categories.txt) and Idle dates are written here too, in seconds, rather than waiting
+# for the tree view in the publish run, which can take hours on a big site.
+ExecStart=-/usr/local/bin/gitreflector-tree --cgit
 # The slower steps (repo archive, tree view, stats, torrent) run in their own service, so
 # they never hold up the next hourly sync. --start doesn't wait: this run ends now. If the
 # last publish run is still going, it starts nothing new (the next sync starts another).

@@ -344,6 +344,21 @@ if grep -qE '^ExecStartPost=\+-[^ ]*systemctl start --no-block gitreflector-publ
     echo "    the sync's log now ends with a line saying whether the publish run was started"
 fi
 sed -i -E 's/^Description=Sync Git mirrors( \(|, ).*/Description=git-reflector sync: fetch the mirrors, then start the publish run/' "$UNIT"
+# cgit's groups and Idle dates right after each sync (gitreflector-tree --cgit), instead of
+# only when the tree view is built in the publish run, hours later on a big site
+if ! grep -q 'gitreflector-tree --cgit' "$UNIT"; then
+    cgit_step='# cgit reads the mirrors directly, so what the sync fetched shows there now. Its groups\n# (categories.txt) and Idle dates are written here too, in seconds, rather than waiting\n# for the tree view in the publish run, which can take hours on a big site.\nExecStart=-/usr/local/bin/gitreflector-tree --cgit'
+    if grep -q '^ExecStart=+-/usr/local/bin/gitreflector-admin trim --auto$' "$UNIT"; then
+        sed -i "s|^ExecStart=+-/usr/local/bin/gitreflector-admin trim --auto\$|&\n$cgit_step|" "$UNIT"
+    else
+        sed -i "s|^ExecStart=-/usr/local/bin/gitreflector-sync\$|&\n$cgit_step|" "$UNIT"
+    fi
+    if grep -q 'gitreflector-tree --cgit' "$UNIT"; then
+        echo "    cgit's groups and Idle dates are now brought up to date right after each sync"
+    else
+        echo "!!  could not add gitreflector-tree --cgit to $UNIT (no ExecStart=-/usr/local/bin/gitreflector-sync line)"
+    fi
+fi
 # Disk and network use in systemd's "Consumed ..." line at the end of each run. Added
 # once, before the sandboxing lines; a setting the operator already has is left alone.
 if ! grep -qE '^(IOAccounting|IPAccounting)=' "$UNIT"; then

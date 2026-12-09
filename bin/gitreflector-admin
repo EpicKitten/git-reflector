@@ -263,7 +263,7 @@ def sync_detail(cfg, ran):
     if started < time.time() - ran - 5:   # from the run before: this one hasn't reached the fetching yet
         return "getting ready (new repos from REPO_SOURCES)"
     if st.get("state") != "running":
-        return "finishing (trim --auto)"
+        return "finishing (trim --auto, cgit's groups and Idle dates)"
     now = f", now {st['current']}" if st.get("current") else ""
     return f"{st.get('done', 0)} of {st.get('total', '?')} repos done{now}"
 

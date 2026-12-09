@@ -9,8 +9,13 @@ Type=oneshot
 User=gitreflector
 Group=gitreflector
 UMask=0002
-Nice=10
+# The lowest priority: it runs beside the next hourly sync, which keeps the mirrors and
+# cgit current and comes first. The weights are the CPU and disk share it gets when the
+# sync (weight 100, the default) wants them too; alone, it still gets the whole machine.
+Nice=19
+CPUWeight=1
 IOSchedulingClass=idle
+IOWeight=1
 # A first torrent of a big mirror can checksum for hours; nothing waits on it
 TimeoutStartSec=6h
 TimeoutStopSec=30s
