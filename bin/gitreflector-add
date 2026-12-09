@@ -134,7 +134,8 @@ REPO_KEYS = {"repo", "repository", "full_name", "repo_url", "repository_url", "h
 # Lists a page keeps of repos it rejects or warns about (spam, malware, copies): never taken
 SKIP_KEYS = {"ignored", "ignore", "flagged", "blocked", "blocklist", "denylist", "blacklist", "spam", "malware",
              "excluded", "exclude", "rejected", "banned", "hidden"}
-OWNER_REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}")
+# owner/repo. Owners may have _ and . too: GitHub names cannot, but other git hosts allow them.
+OWNER_REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}/[A-Za-z0-9._-]{1,100}")
 # Of those, the ones that only mean "not tracked here" (--ignored may take what passes the filter)
 SOFT_SKIP_KEYS = {"ignored", "ignore", "excluded", "exclude", "hidden"}
 # A reason a page gives for an entry that marks it as junk: never taken, whatever list it's in
