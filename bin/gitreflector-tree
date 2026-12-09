@@ -65,7 +65,8 @@ BASE = "/tree/"
 LINKS = {"/tree": "/tree/graph/", "/contributors": "/contributors/", "/timeline": "/timeline/"}
 SITES = ("/tree/", "/timeline/", "/contributors/")
 ASSETS = ("app.js", "common.js", "static.js", "tree.js", "contributors.js", "timeline.js", "style.css")
-REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}")
+# owner/repo. Owners may have _ and . too: GitHub names cannot, but other git hosts allow them.
+REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}/[A-Za-z0-9._-]{1,100}")
 OTHER = {"key": "other", "label": "Other", "icon": "\U0001f4e6"}
 NOREPLY = re.compile(r"(?:\d+\+)?([^@]+)@users\.noreply\.github\.com")
 BOT = re.compile(r"\[bot\]|^(github-actions|dependabot|renovate|web-flow|github)$", re.I)
