@@ -1105,21 +1105,32 @@ def mirror_readme(path):
     return ""
 
 
-def screen_batch(infos, forks_ok, mirrors, active, rules):
+def screen_batch(infos, forks_ok, mirrors, active, rules, settled=False):
     """{url: why it's screened out, or None} for repos looked up together (infos: {url: info}),
     by the scout's rules. Some need the whole batch: a description on three or more repos (the
     oldest is the one copied, and passes), one name under three or more owners, and a README
     that is mostly another one's (the older one passes). active: owner/repo (lowered) of every
     repo the list still fetches, so a same-named mirror here can be compared. rules: SCREEN_RULES
-    numbers (0 turns a rule off)."""
+    numbers (0 turns a rule off). settled: the batch is every repo already mirrored here
+    (gitreflector-admin screen), so a repo is compared with the older ones of its name in the
+    batch instead of with the mirrors, and the oldest of a name is never a clone of the others."""
     least, clones = rules["SCREEN_MIN_SUBSTANCE"], rules["SCREEN_CLONES"]
     copy_pct, same_pct = rules["SCREEN_COPY_PERCENT"] / 100, rules["SCREEN_SAME_NAME_PERCENT"] / 100
     min_readme, fork_stars = rules["SCREEN_MIN_README"], rules["SCREEN_FORK_MIN_STARS"]
-    key = {u: normalize(u)[1] for u in infos}
+    key = {}
+    for u in infos:
+        try:
+            key[u] = normalize(u)[1]
+        except ValueError:   # file:// and other addresses the sync takes: owner/repo is the last two parts
+            key[u] = "/".join(u.rstrip("/").removesuffix(".git").split("/")[-2:])
     here = {}   # repo name (lowered) -> the mirrors here by that name, still fetched
-    for p in mirrors.glob("*/*.git"):
+    for p in [] if settled else mirrors.glob("*/*.git"):
         if not p.name.endswith(".wiki.git") and f"{p.parent.name}/{p.name[:-4]}".lower() in active:
             here.setdefault(p.name[:-4].lower(), []).append((f"{p.parent.name}/{p.name[:-4]}", p))
+    by_name = {}   # settled: repo name (lowered) -> the repos in the batch by that name
+    for u in infos:
+        by_name.setdefault(key[u].split("/")[1].lower(), []).append(u)
+    first_of_name = {min(us, key=lambda u: infos[u]["created"] or "9") for us in by_name.values()}
     by_desc = {}
     for u, i in infos.items():
         d = re.sub(r"[^a-z0-9]+", " ", i["description"].lower()).strip()
@@ -1150,7 +1161,15 @@ def screen_batch(infos, forks_ok, mirrors, active, rules):
             why = f"fork with {i['stars']} stars (needs {fork_stars})"
         elif i["stars"] < rules["SCREEN_MIN_STARS"]:
             why = f"{i['stars']} stars (needs {rules['SCREEN_MIN_STARS']})"
-        if not why and same_pct:
+        if not why and same_pct and settled:
+            for v in sorted(by_name[name.lower()], key=lambda v: infos[v]["created"] or "9"):
+                if v == u or (infos[v]["created"] or "9") >= (i["created"] or "9"):
+                    continue
+                o = overlap(sh[u], sh[v])
+                if o >= same_pct or len(readme) < min_readme:
+                    why = f"copy of {key[v]} here" + (f" ({round(o * 100)}% the same README)" if o else "")
+                    break
+        if not why and same_pct and not settled:
             for other, path in here.get(name.lower(), []):
                 if other.lower() == key[u].lower():
                     continue
@@ -1168,7 +1187,8 @@ def screen_batch(infos, forks_ok, mirrors, active, rules):
                 if v != u and (infos[v]["created"] or "9") < (i["created"] or "9") and overlap(sh[u], sh[v]) >= copy_pct:
                     why = f"copy of {key[v]} ({round(overlap(sh[u], sh[v]) * 100)}% the same README)"
                     break
-        if not why and clones and len(owners.get(name.lower(), ())) >= clones and (i["language"] in (None, "HTML") or sub < least):
+        if not why and clones and len(owners.get(name.lower(), ())) >= clones and not (settled and u in first_of_name) \
+                and (i["language"] in (None, "HTML") or sub < least):
             why = f"clone network (the same name under {len(owners[name.lower()])} owners)"
         if not why and name == ".github":
             why = "organization profile, not a project"

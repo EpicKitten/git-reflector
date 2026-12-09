@@ -605,6 +605,7 @@ sudo gitreflector-admin block [-n] owner/repo https://host/owner -c spam -m "SEO
 sudo gitreflector-admin block [-n] -f ~/bad-repos.txt     # every repo in a file (- for stdin)
 sudo gitreflector-admin block --remove [-n] [--wait] owner/repo   # ... and delete them from disk
 sudo gitreflector-admin unblock owner/repo
+sudo gitreflector-admin screen [-n] [--list] [--forks] [--again]   # screen the repos already here, block yes/no
 sudo gitreflector-admin unpack owner/archive [--map FILE] [--apply]   # split an archive of several projects
 sudo gitreflector-admin unpack owner/archive --remove-source --apply  # ...then delete the archive
 sudo gitreflector-admin unpack owner/archive --block-source --apply   # ...then block and delete it
@@ -667,6 +668,19 @@ sudo gitreflector-admin config KEY VALUE                  # see Settings
   question, `-n` only lists), and waits for a running sync (see below). The tree view drops it at the
   next build; the torrent snapshot keeps it until the next one, and torrents already
   published can't be changed.
+- **Screen** (`screen`) runs [Repo Screening](#repo-screening)'s rules over the repos
+  already mirrored (repos added by hand included) and asks about each repo it would have
+  turned away: its name, a short description, stars and forks, its first and last
+  commits, and the reason. `y` blocks it (with a category that fits the reason: lures as
+  `malware`, clone networks as `spam`, copies and forks as `duplicate`, thin repos as
+  `placeholder`), `n` keeps it, `q` stops asking and blocks the ones you said yes to. Blocking
+  freezes them as `block` does; nothing is deleted. Repos you keep are noted in
+  `$STATE_DIR/screen-kept.json` and not asked about again (`--again` asks). It asks each
+  host once per repo (stars, forks, description) and reads the rest from the mirror, so a
+  repo gone from its host is screened too, with its stars unknown. Same-named repos are
+  compared with the older ones, and the oldest of a name is never a clone. `--forks` leaves
+  out forks with few stars (on a mirror of forks, that is most of them), `--list` only
+  prints, and `-n` asks but changes nothing.
 
 - **Unpack** is for a mirror that is itself an archive of other projects, each on its own
   branches (`<project>/main`, `<project>/branch/<name>`, `<project>/pr/<n>`, tags
