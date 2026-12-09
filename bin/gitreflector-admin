@@ -29,9 +29,10 @@
                                                         retire it, and redirect its addresses
   sudo gitreflector-admin trim --pick                   the same, choosing yourself which copy
                                                         to keep in each group
-  sudo gitreflector-admin trim ... --original           keep the original (the repo the others
-                                                        were forked from on its git host) over
-                                                        its forks, even with fewer commits
+  sudo gitreflector-admin trim ... --no-original        don't put the original first (the repo
+                                                        the others were forked from on its git
+                                                        host, kept by default even with fewer
+                                                        commits): the most commits wins
   sudo gitreflector-admin trim --redirects              write the redirects again from moved.txt
   gitreflector-admin trim --auto                        with AUTO_TRIM=1, run by the hourly service
                                                         after each sync: retire new repos that are
@@ -200,8 +201,8 @@ def config():
         "gone": Path(c.get("STATE_DIR") or "/var/lib/gitreflector") / "gone",
         "pending": Path(c.get("STATE_DIR") or "/var/lib/gitreflector") / "trim-pending",
         "auto_trim": (c.get("AUTO_TRIM") or "0").strip() == "1",
-        # Keep the original over its forks (trim --original for every trim, --auto too)
-        "trim_original": (c.get("TRIM_ORIGINAL") or "0").strip() == "1",
+        # Keep the original over its forks, in every trim and --auto (0 = trim --no-original)
+        "trim_original": (c.get("TRIM_ORIGINAL") or "1").strip() != "0",
         # How many mirrors trim reads or folds at once (the sync's setting)
         "jobs": max(1, int(c["SYNC_JOBS"])) if (c.get("SYNC_JOBS") or "").strip().isdigit() else 8,
         "meta": Path(c.get("TREE_ROOT") or "/srv/www/tree") / "data" / "meta.json",
@@ -2190,7 +2191,7 @@ def trim_auto_run(cfg, path, pending, now):
             # TRIM_ORIGINAL=1: the new repo is the original and keep a fork of it; a repo that was
             # here before is never retired on its own, so this is a choice for trim --pick
             steps.append(("note", f"note: {real} (new) looks like the original of {keep}, which has everything it has; "
-                          "nothing retired. Choose with: gitreflector-admin trim --pick --original"))
+                          "nothing retired. Choose with: gitreflector-admin trim --pick"))
             continue
         steps.append(("retire", low, name, since, real, keep))
     folds = retire_many(cfg, [(s[4], s[5]) for s in steps if s[0] == "retire"], stamp)
@@ -2225,18 +2226,16 @@ def cmd_trim(cfg, args):
         return 0 if write_redirects(cfg) else 1
     if args == ["--auto"]:
         return trim_auto(cfg)
-    original = cfg["trim_original"] or "--original" in args
-    args = [a for a in args if a != "--original"]
+    original = "--original" in args or (cfg["trim_original"] and "--no-original" not in args)
+    args = [a for a in args if a not in ("--original", "--no-original")]
     if args not in ([], ["--apply"], ["--pick"]):
-        die("usage: gitreflector-admin trim [--apply | --pick | --redirects] [--original] [--wait]", 2)
+        die("usage: gitreflector-admin trim [--apply | --pick | --redirects] [--no-original] [--wait]", 2)
     apply = args in (["--apply"], ["--pick"])
     if args == ["--pick"] and not sys.stdin.isatty():
         die("--pick asks questions: run it in a terminal")
     if apply:
         wait_for_hourly(cfg, "trim " + args[0])
     plan, facts, _ = trim_plan(cfg, original=original)
-    if original:
-        print("keeping the original over its forks where its git host says which it is (--original)")
     if not plan:
         print("nothing to trim: no repo is the same as, or a copy of, another (as of the last tree build)")
         return 0
@@ -2258,7 +2257,7 @@ def cmd_trim(cfg, args):
     if not apply:
         print(f"\n{plural(n, 'repo', 'repos')} to retire into {plural(len(plan), 'kept copy', 'kept copies')}. "
               "Run again with --apply to do it, or with --pick to choose which copy to keep in each group"
-              + (" (with --original again)" if original and not cfg["trim_original"] else "") + ". "
+              + (" (with --no-original again)" if not original and cfg["trim_original"] else "") + ". "
               "Their branches and tags are kept in the kept copy, under refs/forks/<owner>/<repo>/.")
         return 0
     if args == ["--pick"]:

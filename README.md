@@ -391,7 +391,7 @@ commented-out one, and leaves `DOMAIN` and `SCHEME` to setup. Changes apply at t
 | `SCREEN_PASS_STARS` | `100` | a new repo with this many stars skips the README and substance rules; `0` = none skip |
 | `SCREEN_LURES` | `1` | turn away names and descriptions that promise a download; `0` = off |
 | `AUTO_TRIM` | `0` | `1` = `REPO_SOURCES` doesn't clone copies of repos already here, and new repos that turn out to be copies are retired after the next sync (see [trim](#gitreflector-admin)) |
-| `TRIM_ORIGINAL` | `0` | `1` = `trim` and `trim --auto` keep the original (the repo the others were forked from, per GitHub) over its forks, even with fewer commits; same as `trim --original` |
+| `TRIM_ORIGINAL` | `1` | `trim` and `trim --auto` keep the original (the repo the others were forked from, per GitHub) over its forks, even with fewer commits; `0` = the most commits wins, as `trim --no-original` |
 | **Sync** | | |
 | `SYNC_JOBS` | `8` | repos checked and fetched at once (and read at once by the stats step and by trim) |
 | `CHECK_FIRST` | `1` | ask the host for a repo's refs first (`git ls-remote`) and fetch only when they differ; `0` = fetch every repo every time |
@@ -600,7 +600,7 @@ sudo gitreflector-admin unsorted                          # repos in no category
 sudo gitreflector-admin check [--online]                  # problems in the lists
 sudo gitreflector-admin banner "Maintenance at 22:00 UTC" --warning --link https://example.com/status
 sudo gitreflector-admin banner --clear
-sudo gitreflector-admin trim [--apply|--pick] [--original] [--wait|--interrupt]   # copies of other repos
+sudo gitreflector-admin trim [--apply|--pick] [--no-original] [--wait|--interrupt]   # copies of other repos
 sudo gitreflector-admin block [-c malware]                # what is blocked, when and why
 sudo gitreflector-admin block [-n] owner/repo https://host/owner -c spam -m "SEO pages"   # never mirror these
 sudo gitreflector-admin block [-n] -f ~/bad-repos.txt     # every repo in a file (- for stdin)
@@ -625,12 +625,12 @@ sudo gitreflector-admin config KEY VALUE                  # see Settings
 - **Banner** is a note across the top of the homepage, tree view, timeline, contributors
   and archive, shown at once (not in cgit). `--warning` makes it red.
 - **Trim** finds repos the tree view marks as the same as, or a copy of, another, and
-  keeps one: the one still fetched with the most commits, then branches. Without
+  keeps one: the one still fetched, then the original (the repo its git host says the
+  others were forked from), then the most commits, then branches. Without
   `--apply` it only shows the plan; `--pick` lets you choose, listing what speaks for and
-  against each copy. `--original` (or `TRIM_ORIGINAL=1`, which `trim --auto` follows too)
-  keeps the original, the repo its git host says the others were forked from, ahead of
-  commit counts; it still gives way to a copy that is fetched when it isn't, and it only
-  knows for repos the repo archive has read from GitHub. For each other copy it fetches all its branches and tags into the
+  against each copy. Which is the original is only known for repos the repo archive has
+  read from GitHub; `--no-original` (or `TRIM_ORIGINAL=0`, which `trim --auto` follows
+  too) leaves it out, so the most commits wins. For each other copy it fetches all its branches and tags into the
   kept mirror under `refs/forks/<owner>/<repo>/` (and checks they arrived), comments it
   out of `repos.txt`, takes it out of `categories.txt`, moves its folder to
   `<MIRROR_ROOT>/.attic/` (delete it yourself to free space), and records it in
