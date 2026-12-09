@@ -97,7 +97,7 @@
   }
   .card.lapsed { border-color: var(--warn); }
   .card.lapsed .stat, .card.lapsed .stat b { color: var(--warn); }
-  /* Sync status: a small panel styled like the stats tiles above, with a coloured mark
+  /* Sync status: a small panel styled like the stats tiles below it, with a coloured mark
      for what the hourly sync is doing, or last did */
   .sync {
     --tone: var(--muted); background: var(--card); border: 1px solid var(--line);
@@ -137,14 +137,6 @@
   <h1><span class="host">@DOMAIN@</span></h1>
   <p class="lede">Read-only mirrors of public repositories from git hosts, synced hourly and also published as a torrent.</p>
 
-  <div class="stats" id="stats" hidden>
-    <div><b id="st-repos">&ndash;</b><span>repositories</span></div>
-    <div><b id="st-size">&ndash;</b><span id="st-size-label">mirrored</span></div>
-    <div><b id="st-sync">&ndash;</b><span>last sync</span></div>
-    <div id="st-next-box" hidden><b id="st-next">&ndash;</b><span>next sync</span></div>
-    <div id="st-gone-box" title="Deleted, made private or taken down on its git host"><b id="st-gone">&ndash;</b><span>inaccessible on its git host</span></div>
-  </div>
-
   <!-- What the hourly sync is doing now, or how its last run went (/torrents/status.json);
        shown once a sync has written it -->
   <section class="sync" id="sync" hidden aria-live="polite">
@@ -152,6 +144,14 @@
     <div class="sync-bar" id="sync-bar" hidden><i id="sync-fill"></i></div>
     <p id="sync-detail"></p>
   </section>
+
+  <div class="stats" id="stats" hidden>
+    <div><b id="st-repos">&ndash;</b><span>repositories</span></div>
+    <div><b id="st-size">&ndash;</b><span id="st-size-label">mirrored</span></div>
+    <div><b id="st-sync">&ndash;</b><span>last sync</span></div>
+    <div id="st-next-box" hidden><b id="st-next">&ndash;</b><span>next sync</span></div>
+    <div id="st-gone-box" title="Deleted, made private or taken down on its git host"><b id="st-gone">&ndash;</b><span>inaccessible on its git host</span></div>
+  </div>
 
   <div class="grid">
     <div class="card">
@@ -413,7 +413,7 @@
 
     clearTimeout(syncTimer);
     if (running) syncTimer = setTimeout(syncLoad, 30000);
-    // A sync just ended: the stats and cards above have new numbers
+    // A sync just ended: the stats and cards have new numbers
     if (syncWas === "running" && !running) { syncWas = s.state; load(); return; }
     syncWas = s.state;
   }
