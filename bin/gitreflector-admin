@@ -44,7 +44,9 @@
                                                         https://host/owner/repo, https://host/owner
                                                         or https://host; ones already listed are
                                                         frozen (commented out in repos.txt). The
-                                                        time is added for you
+                                                        time is added for you. On one already
+                                                        blocked, -m and -c change its reason and
+                                                        category (-m "" clears the reason)
   sudo gitreflector-admin block --remove [-n] [--wait] ENTRY ... [-c CATEGORY] [-m "why"]
                                                         block them, and delete them from disk for
                                                         good (asks first; --yes doesn't)
@@ -106,7 +108,8 @@ category | time (UTC) | comment. gitreflector-add reads it: a blocked repo is ne
 whether typed, from a file, --from or REPO_SOURCES, and the sync skips one that is still in
 repos.txt. A copy is published at /blocklist.txt on the site after every change. A frozen mirror is kept, like any repo taken off the list; nothing is deleted.
 -c (--category) is one of: malware, empty, placeholder, spam, duplicate, off-topic, legal,
-other (the default); -m (--comment) says why, in your words.
+other (the default); -m (--comment or --reason) says why, in your words. Naming a blocked
+entry again with -m or -c changes those and keeps its time; entries from -f never do.
 
 block --remove also deletes each repo the entries cover, for good: its mirror and wiki,
 copies in the attic, its repo archive, its branches that trim kept in another mirror
@@ -2510,11 +2513,12 @@ def empty_cgit_cache(cfg):
 
 
 def block_options(args):
-    """(flags, category, comment, entries) from block's arguments."""
+    """(flags, category, comment, entries, how many of them were typed) from block's arguments.
+    The typed ones come first, then those from files."""
     flags, category, comment, want, files = set(), None, None, [], []
     it = iter(args)
     for a in it:
-        if a in ("-c", "--category", "-m", "--comment", "-f", "--file"):
+        if a in ("-c", "--category", "-m", "--comment", "--reason", "-f", "--file"):
             v = next(it, None)
             if v is None:
                 die(f"{a} needs a value", 2)
@@ -2524,7 +2528,7 @@ def block_options(args):
                 files.append(v)
             else:
                 comment = v
-        elif a.startswith(("--category=", "--comment=", "--file=")):
+        elif a.startswith(("--category=", "--comment=", "--reason=", "--file=")):
             k, v = a.split("=", 1)
             if k == "--file":
                 files.append(v)
@@ -2544,9 +2548,10 @@ def block_options(args):
             die(f"category {category!r}: use one of {', '.join(BLOCK_CATEGORIES)} (block --categories says what each is for)", 2)
         category = c
     want = [(a, category, comment) for a in want]
+    typed = len(want)
     for f in files:
         want += read_block_file(f, category, comment)
-    return flags, category, comment, want, bool(files)
+    return flags, category, comment, want, typed
 
 
 def category_key(word):
@@ -2646,7 +2651,7 @@ def address_for(block, repos):
 def cmd_block(cfg, args, given=()):
     """given: more [(entry, category, comment)] to block, from another command (screen)."""
     path = cfg["blocklist"]
-    flags, category, comment, want, from_file = block_options(args)
+    flags, category, comment, want, typed = block_options(args)
     want += list(given)
     dry, remove, yes = "-n" in flags, "--remove" in flags, "--yes" in flags
     if "--categories" in flags:
@@ -2664,7 +2669,7 @@ def cmd_block(cfg, args, given=()):
         if not dry:
             publish_moved(cfg)
         return 0
-    if (remove or yes or from_file) and not want:
+    if (remove or yes) and not want:
         die("usage: gitreflector-admin block --remove [-n] [--yes] [--wait] ENTRY ... [-c CATEGORY] [-m \"why\"]", 2)
     if remove and not dry:
         wait_for_hourly(cfg, "block --remove")
@@ -2691,7 +2696,8 @@ def cmd_block(cfg, args, given=()):
         return 0
     stamp = time.strftime("%Y-%m-%dT%H:%MZ", time.gmtime())
     adding, every = [], []   # every: the rules given, new or not (blocking again freezes
-    for a, cat, why in want:   # repos put in repos.txt by hand since)
+    changes = {}             # repos put in repos.txt by hand since)
+    for i, (a, cat, why) in enumerate(want):   # changes: {line number: (Block, what changed)}
         try:
             h, o, r = entry_parts(a)
         except ValueError as e:
@@ -2701,6 +2707,21 @@ def cmd_block(cfg, args, given=()):
         if same:
             print(f"have    {a}: already blocked ({path} line {same.n}, {same.category})")
             every.append(rule)
+            # Only an entry typed here changes one: a list read with -f, or screen, never does
+            for b in entries if i < typed else []:
+                if b.rule != rule:
+                    continue
+                said = []
+                if cat is not None and cat != b.category:
+                    said.append(f"category {b.category} -> {cat}")
+                    b.category = cat
+                if why is not None and one_line(why) != b.comment:
+                    said.append(f"reason {b.comment or '(none)'} -> {one_line(why) or '(none)'}")
+                    b.comment = one_line(why)
+                if said:
+                    if b.url == "-":
+                        b.url = address_for(b, repos)
+                    changes[b.n] = (b, "; ".join(said))
         elif all(b.rule != rule for b in adding):
             b = Block(0, h or "*", o, r, "-", cat or "other", stamp, why or "")
             b.url = address_for(b, repos)
@@ -2712,6 +2733,8 @@ def cmd_block(cfg, args, given=()):
             freeze.append((n, url))
     for b in adding:
         print(f"block   {b.url if b.url != '-' else b.text}   [{b.category}]" + (f" {b.comment}" if b.comment else ""))
+    for b, said in changes.values():
+        print(f"change  {b.text}: {said}")
     for n, url in freeze:
         print(f"freeze  repos.txt line {n}: {url}: commented out; its mirror is kept as it is, no longer fetched")
     found, holders = removal_plan(cfg, every) if remove else ({}, {})
@@ -2733,10 +2756,11 @@ def cmd_block(cfg, args, given=()):
                   f"{'its branches go' if len(kept_for) == 1 else 'their branches go'} too, and the redirects to it")
         if not found and not holders:
             print("nothing on disk to delete for these entries")
-    if not adding and not freeze and not found and not holders:
+    if not adding and not changes and not freeze and not found and not holders:
         return 0
+    changed = f"{len(changes)} changed, " if changes else ""
     if dry:
-        print(f"\n{plural(len(adding), 'entry', 'entries')} would be added to {path}, "
+        print(f"\n{plural(len(adding), 'entry', 'entries')} would be added to {path}, {changed}"
               f"{plural(len(freeze), 'repo', 'repos')} frozen"
               + (f", {plural(len(found), 'repo', 'repos')} deleted from disk ({human(total)})" if remove else "")
               + " (nothing written)")
@@ -2752,8 +2776,10 @@ def cmd_block(cfg, args, given=()):
         if answer.strip().lower() != "yes":
             print("nothing changed")
             return 1
-    if adding:
+    if adding or changes:
         lines = path.read_text("utf-8").splitlines() if path.is_file() else BLOCK_HELP.splitlines() + [""]
+        for n, (b, _) in changes.items():   # the time it was blocked stays
+            lines[n - 1] = b.line()
         write_blocklist(cfg, lines + [b.line() for b in adding])
     if freeze:
         lines = cfg["repos"].read_text("utf-8").splitlines()
@@ -2761,13 +2787,16 @@ def cmd_block(cfg, args, given=()):
             lines[n - 1] = f"# {lines[n - 1].strip()}   # blocked {stamp[:10]}"
         with open(cfg["repos"], "w", encoding="utf-8", newline="\n") as f:
             f.write("\n".join(lines) + "\n")
+    if not remove and not adding and not freeze:
+        print(f"\n{plural(len(changes), 'entry', 'entries')} changed in {path} (and /blocklist.txt on the site)")
+        return 0
     if not remove:
-        print(f"\n{plural(len(adding), 'entry', 'entries')} added to {path} (and /blocklist.txt on the site), "
+        print(f"\n{plural(len(adding), 'entry', 'entries')} added to {path} (and /blocklist.txt on the site), {changed}"
               f"{plural(len(freeze), 'repo', 'repos')} frozen. Frozen mirrors stay in cgit, the tree view and the torrent; "
               "nothing is deleted (block --remove deletes them).")
         return 0
     failed = remove_repos(cfg, found, holders, stamp[:10]) if found or holders else 0
-    print(f"\n{plural(len(adding), 'entry', 'entries')} added to {path} (and /blocklist.txt on the site), "
+    print(f"\n{plural(len(adding), 'entry', 'entries')} added to {path} (and /blocklist.txt on the site), {changed}"
           f"{plural(len(found), 'repo', 'repos')} deleted"
           + (f", {plural(failed, 'step', 'steps')} failed (above)" if failed else "") + ".\n"
           "cgit's page cache was emptied; the tree view drops them at its next hourly build. The torrent "

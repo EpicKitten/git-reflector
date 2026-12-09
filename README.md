@@ -604,6 +604,7 @@ sudo gitreflector-admin banner --clear
 sudo gitreflector-admin trim [--apply|--pick] [--no-original] [--wait|--interrupt]   # copies of other repos
 sudo gitreflector-admin block [-c malware]                # what is blocked, when and why
 sudo gitreflector-admin block [-n] owner/repo https://host/owner -c spam -m "SEO pages"   # never mirror these
+sudo gitreflector-admin block owner/repo -m "New reason"  # change why a blocked one is blocked (or -c)
 sudo gitreflector-admin block [-n] -f ~/bad-repos.txt     # every repo in a file (- for stdin)
 sudo gitreflector-admin block --remove [-n] [--wait] owner/repo   # ... and delete them from disk
 sudo gitreflector-admin unblock owner/repo
@@ -657,7 +658,11 @@ sudo gitreflector-admin config KEY VALUE                  # see Settings
     `* | ArcherEsteem | * | - | malware | 2026-12-08T05:10Z | GTA 6 "PC port" lure`.
     `-c` is one of `malware`, `empty`, `placeholder`, `spam`, `duplicate`, `off-topic`,
     `legal` or `other` (the default; `block --categories` lists them), and `-m` the
-    comment. You can edit the file by hand; `check` names lines it can't read.
+    comment (`--reason` works too). You can edit the file by hand; `check` names lines it
+    can't read.
+  - To change the reason or category of something already blocked, block it again with `-m`
+    or `-c`, naming the entry as `block` lists it. Its time stays, and `-m ""` clears the
+    reason. Entries read with `-f` never change one that is already there.
   - `-f FILE` takes one or more entries per line, optionally followed by a category word
     and `# why` (`ArcherEsteem/* malware # GTA 6 lure`), which win over `-c` and `-m`.
     Lines split by `|` are read like `blocklist.txt`, so another server's list can be
