@@ -374,6 +374,7 @@ elif have systemctl; then
         grep -q 'gitreflector-tree' "$steps" || lacks="$lacks, the tree view (gitreflector-tree)"
         grep -q 'gitreflector-stats' "$steps" || lacks="$lacks, the stats page (gitreflector-stats)"
         grep -q 'gitreflector-admin trim --auto' "$unit" || lacks="$lacks, AUTO_TRIM (gitreflector-admin trim --auto)"
+        grep -q 'gitreflector-tree --cgit' "$unit" || lacks="$lacks, cgit's groups and Idle dates after each sync (gitreflector-tree --cgit)"
         grep -q 'gitreflector-update.service' "$unit" || lacks="$lacks, the self-update before each run"
         for need in "$TREE_ROOT" "$ARCHIVE_ROOT"; do
             covered=0

@@ -21,7 +21,8 @@ case "${1:-}" in
         exec 9>"$RUN/publish.lock"
         if ! flock -n 9; then log "the archive, tree view and torrent of the last run are still being made; skipping"; exit 0; fi
         rm -f "$RUN/publish.result"
-        prio=(nice -n 10)
+        # The lowest priority: the next hourly sync, which keeps cgit current, comes first
+        prio=(nice -n 19)
         ionice -c 3 true 2>/dev/null && prio+=(ionice -c 3)
         "${prio[@]}" timeout -k 30s 6h "$0" --publish-steps
         rc=$?
@@ -57,6 +58,7 @@ esac
 /usr/local/bin/gitreflector-add --sources || log "gitreflector-add --sources failed (going on)"
 /usr/local/bin/gitreflector-sync || log "gitreflector-sync failed for some repos (going on)"
 /usr/local/bin/gitreflector-admin trim --auto || log "gitreflector-admin trim --auto failed (going on)"
+/usr/local/bin/gitreflector-tree --cgit || log "gitreflector-tree --cgit failed (going on)"
 # The rest in the background, apart from this run: setsid so the 3-hour limit above does not
 # reach it, and without this run's lock (fd 9), so the next run can start while it goes on
 log "starting the publish run in the background: archive, tree view, stats, torrent (skipped if the last one is still going)"

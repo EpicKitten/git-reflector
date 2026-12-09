@@ -428,11 +428,14 @@ sudo gitreflector-doctor                                   # what is wrong, and 
 ```
 
 A run is: the self-update (only with new commits upstream), `REPO_SOURCES`, the sync
-(`SYNC_JOBS` repos at once, skipping those whose refs haven't changed), and
-`trim --auto` (with `AUTO_TRIM=1`). It then starts `gitreflector-publish.service`: the
+(`SYNC_JOBS` repos at once, skipping those whose refs haven't changed),
+`trim --auto` (with `AUTO_TRIM=1`), and cgit's groups and Idle dates
+(`gitreflector-tree --cgit`, a few seconds). cgit reads the mirrors directly, so it is up
+to date when the run ends. It then starts `gitreflector-publish.service`: the
 repo archive (repos that are due), the tree view, the stats page and the torrent (only
-in a new 12-hour window, and only if something changed). That runs on its own; if the
-last one is still going, the next sync doesn't start another. Only one sync runs at a
+in a new 12-hour window, and only if something changed). That runs on its own, at the
+lowest priority, beside the next sync; if the last one is still going, the next sync
+doesn't start another. Only one sync runs at a
 time, and Ctrl+C stops following the log, not the run.
 
 The log shows `NEW`, `GONE`, `EMPTY` and `FAIL` lines per repo, progress every
@@ -715,7 +718,8 @@ downloads only, so an uploaded `.html` or `.svg` can never run as a page of the 
 
 ### Tree view
 
-`bin/gitreflector-tree` rebuilds `/tree/` after each sync, reading only new commits:
+`bin/gitreflector-tree` rebuilds `/tree/` in the publish run after each sync, reading only
+new commits (on a big site this takes hours; cgit doesn't wait for it):
 
 - **List** (`/tree/`): every commit of every project, newest first, with a categorized
   project sidebar and search
@@ -735,7 +739,8 @@ Three optional files next to `config.env` are read at every build:
 
 - `categories.txt`: `[key] Label | icon` starts a category, `owner/repo` lines under it
   belong to it, the rest go under Other (or the category of the repos they are tied to).
-  cgit is grouped the same way, in the same order; `owner/repo.wiki` places a wiki.
+  cgit is grouped the same way, in the same order, right after each sync;
+  `owner/repo.wiki` places a wiki.
 - `milestones.txt`: `<time> | <name> | <note>`, drawn across every view.
 - `news.txt`: `<time> | good, bad or neutral | <title> | <link or note>`, drawn as a
   coloured dashed line and listed in the timeline's News panel.
@@ -782,7 +787,7 @@ canary-statement.txt      the warrant canary's wording
 bin/gitreflector-sync     hourly: fetch what changed, record events, write stats and the updates feed
 bin/gitreflector-publish  the publish run: the four steps below in order, logged as each ends
 bin/gitreflector-github   publish run: the repo archive (GitHub API, time-limited)
-bin/gitreflector-tree     publish run: the tree view's pages and data
+bin/gitreflector-tree     publish run: the tree view's pages and data; --cgit, after each sync: cgit's groups and Idle dates
 bin/gitreflector-stats    publish run: the stats page's data (TREE_ROOT/stats/data.json)
 bin/gitreflector-torrent  publish run, every 12h: snapshot, torrent, magnet link, torrent feed
 bin/gitreflector-add      add repos to the list
