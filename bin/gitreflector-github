@@ -58,6 +58,9 @@ REPO_FIELDS = ("full_name", "description", "homepage", "topics", "stargazers_cou
 PROGRESS_EVERY = 60
 # Downloads at least this big get a line when they start, and progress while they run
 BIG_FILE = 50 << 20
+# A release file the host answered 404, 410 or 451 for is tried again only this often
+# (seconds), not every run: it is usually gone for good, but may come back
+UNAVAILABLE_RETRY = 24 * 3600
 
 
 class RateLimited(Exception):
@@ -317,7 +320,7 @@ class Archiver:
                                    "content_type": a.get("content_type"), "digest": a.get("digest"),
                                    "downloads": a.get("download_count"), "created_at": a.get("created_at"),
                                    "url": a.get("browser_download_url"), "file": prev.get("file"),
-                                   "skipped": prev.get("skipped")})
+                                   "skipped": prev.get("skipped"), "unavailable": prev.get("unavailable")})
                 for gone in old_assets.values():  # removed upstream: keep the record (and the file)
                     assets.append({**gone, "removed_upstream": gone.get("removed_upstream") or now_iso()})
                 saved[r["id"]] = {
@@ -348,8 +351,15 @@ class Archiver:
 
     @staticmethod
     def wanted(d, a):
-        """Not saved yet (or its file went missing)."""
-        return bool(a.get("url")) and not (a.get("file") and (d / a["file"]).is_file())
+        """Not saved yet (or its file went missing), and still there to fetch: not removed
+        upstream, and not refused by the host (404, 410, 451) within UNAVAILABLE_RETRY."""
+        if not a.get("url") or a.get("removed_upstream") or (a.get("file") and (d / a["file"]).is_file()):
+            return False
+        try:
+            since = datetime.fromisoformat(a["unavailable"].replace("Z", "+00:00")).timestamp()
+        except (KeyError, AttributeError, ValueError):
+            return True
+        return time.time() - since >= UNAVAILABLE_RETRY
 
     def fits(self, a):
         return a["size"] <= self.cfg["max_bytes"]
@@ -366,7 +376,8 @@ class Archiver:
             d = self.cfg["out"] / name
             order = read_json(d / "releases.json", [])
             mine = [(r.get("published_at") or r.get("created_at") or "", name, r, a)
-                    for r in order for a in r.get("assets", []) if self.wanted(d, a)]
+                    for r in order if not r.get("removed_upstream")
+                    for a in r.get("assets", []) if self.wanted(d, a)]
             if mine:
                 repos[name] = {"d": d, "st": st, "order": order, "left": len(mine)}
                 todo += mine
@@ -427,6 +438,7 @@ class Archiver:
             if not want or want == digest:
                 a["file"], a["sha256"] = rel.as_posix(), digest
                 a.pop("skipped", None)
+                a.pop("unavailable", None)
                 return
         have = tmp.stat().st_size if tmp.is_file() else 0
         if have > a["size"] > 0:
@@ -478,6 +490,17 @@ class Archiver:
         except urllib.error.HTTPError as e:
             if e.code == 416:   # the part is already whole, or the host can't resume
                 tmp.unlink(missing_ok=True)
+            if e.code in (404, 410, 451):
+                # Taken down or deleted: wait UNAVAILABLE_RETRY before asking again, and
+                # say so only the first time, so the log doesn't repeat it every run
+                with self.lock:
+                    first = not a.get("unavailable")
+                    a["unavailable"] = now_iso()
+                    a["skipped"] = f"the git host answers HTTP {e.code}"
+                if first:
+                    log(f"{name}: could not download {a['name']}: HTTP {e.code}; "
+                        f"trying again every {UNAVAILABLE_RETRY // 3600} hours")
+                return
             log(f"{name}: could not download {a['name']}: HTTP {e.code}")
             return
         except (urllib.error.URLError, TimeoutError, OSError) as e:
@@ -501,6 +524,7 @@ class Archiver:
         with self.lock:
             a["file"], a["sha256"] = rel.as_posix(), digest
             a.pop("skipped", None)
+            a.pop("unavailable", None)
             self.saved_files += 1
             self.saved_bytes += size - have
         if big:
@@ -514,7 +538,10 @@ class Archiver:
             r = by_id.get(rid)
             if not r:
                 continue
-            if any(not a.get("file") and not a.get("skipped") and a.get("url") for a in r["assets"]):
+            # Wait for files still to come; one removed upstream never will
+            if not r.get("removed_upstream") and any(
+                    not a.get("file") and not a.get("skipped") and a.get("url") and not a.get("removed_upstream")
+                    for a in r["assets"]):
                 left.append(rid)
                 continue
             files = [a for a in r["assets"] if a.get("file")]
