@@ -2296,7 +2296,8 @@ def drop_json_key(path, key):
 
 def removal_plan(cfg, rules):
     """What block --remove deletes for the rules given: (repos, holders), where repos is
-    {owner/repo: [folders]} for every mirror, attic copy or retired copy the rules cover,
+    {owner/repo: [folders]} for every mirror, attic copy, retired copy or repo archive the
+    rules cover (a repo archive is deleted by key, so it isn't in the folder list),
     and holders is {kept mirror: [owner/repo whose branches it keeps under refs/forks/]}.
     A repo's host comes from its lines in repos.txt; one with none there is covered only
     by rules that name no host."""
@@ -2327,6 +2328,16 @@ def removal_plan(cfg, rules):
             m = re.fullmatch(r"(.+?)\.git(\..*)?", p.name)
             if m and p.is_dir() and hit(f"{p.parent.name}/{m[1]}"):
                 repos.setdefault(f"{p.parent.name}/{m[1]}", []).append(p)
+    # A repo archive whose mirror is gone, or never was: remove_repos deletes it by key
+    arch = cfg["archive"]
+    if arch.is_dir():
+        for o in arch.iterdir():
+            if not o.is_dir() or o.name.startswith("."):
+                continue
+            for p in o.iterdir():
+                key = f"{o.name}/{p.name}"
+                if p.is_dir() and not p.name.startswith(".") and REPO.fullmatch(key) and hit(key):
+                    repos.setdefault(key, [])
     holders = {}
     for old, new in read_moved(cfg["moved"]).items():
         if hit(old):
@@ -2637,9 +2648,10 @@ def cmd_block(cfg, args, given=()):
         for key, folders in sorted(found.items(), key=lambda kv: kv[0].lower()):
             size = sum(size_of(p) for p in folders) + (size_of(cfg["archive"] / key) if (cfg["archive"] / key).is_dir() else 0)
             total += size
-            what = ", ".join(str(p.relative_to(cfg["mirrors"])) for p in folders) or "no folder of its own"
+            what = [str(p.relative_to(cfg["mirrors"])) for p in folders]
             if (cfg["archive"] / key).is_dir():
-                what += ", its repo archive"
+                what.append("its repo archive")
+            what = ", ".join(what) or "no folder of its own"
             print(f"delete  {key}: {what} ({human(size)})")
         for keep, olds in holders.items():
             print(f"delete  the branches of {', '.join(olds)} kept in {keep} (by trim), and their objects")
