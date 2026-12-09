@@ -10,7 +10,7 @@ A minimal, read-only mirror of public repositories from any git host.
 - **cgit** web viewer and read-only **`git clone`** over HTTPS, served by **nginx**
 - **Homepage** with live stats and a sync panel, plus **RSS feeds** of repo updates and
   torrent snapshots
-- **Torrent snapshot** of every repo every 12 hours, hard-linked to the mirrors, with an
+- **Torrent snapshot** of every repo every 24 hours, hard-linked to the mirrors, with an
   HTTP **web seed**, that clients can **update in place**
 - **Tree view** (`/tree/`): every project's history side by side as a list, a zoomable
   tree, a timeline and a contributors table, with forks and merges between projects
@@ -395,7 +395,7 @@ commented-out one, and leaves `DOMAIN` and `SCHEME` to setup. Changes apply at t
 | `DISK_ALERT_PERCENT` | `10` | warn in the sync's log and the doctor below this much free disk; `0` = off |
 | `MIN_FREE_MB` | `2048` | skip new repos and release files below this much free space |
 | **Torrents** | | |
-| `TORRENT_EVERY_HOURS` | `12` | hours between torrent snapshots, from midnight UTC |
+| `TORRENT_EVERY_HOURS` | `24` | hours between torrent snapshots, from midnight UTC |
 | `KEEP_SNAPSHOTS` | `1` | snapshots to keep |
 | `TORRENT_NAME` | `git-mirrors` | folder name inside every torrent |
 | `TORRENT_ARCHIVE` | `1` | put the repo archive in the torrent |
@@ -431,7 +431,7 @@ A run is: the self-update (only with new commits upstream), `REPO_SOURCES`, the 
 (`SYNC_JOBS` repos at once, skipping those whose refs haven't changed), and
 `trim --auto` (with `AUTO_TRIM=1`). It then starts `gitreflector-publish.service`: the
 repo archive (repos that are due), the tree view, the stats page and the torrent (only
-in a new 12-hour window, and only if something changed). That runs on its own; if the
+in a new 24-hour window, and only if something changed). That runs on its own; if the
 last one is still going, the next sync doesn't start another. Only one sync runs at a
 time, and Ctrl+C stops following the log, not the run.
 
@@ -687,8 +687,8 @@ same owner and name on different hosts would share one mirror (a GitLab subgroup
 
 ### Snapshots and torrents
 
-`bin/gitreflector-torrent` builds a snapshot once every `TORRENT_EVERY_HOURS` (after
-00:00 and 12:00 UTC), only if something changed. A snapshot is a folder of bare repos
+`bin/gitreflector-torrent` builds a snapshot once every `TORRENT_EVERY_HOURS` (by
+default once a day, after 00:00 UTC), only if something changed. A snapshot is a folder of bare repos
 whose object files are hard links to the mirrors, so it costs a few MB; mirrors and
 snapshots must be on the same filesystem and mount. Each repo is locked while it is
 linked, so a snapshot never catches a fetch half done. Every torrent holds a folder with
@@ -784,7 +784,7 @@ bin/gitreflector-publish  the publish run: the four steps below in order, logged
 bin/gitreflector-github   publish run: the repo archive (GitHub API, time-limited)
 bin/gitreflector-tree     publish run: the tree view's pages and data
 bin/gitreflector-stats    publish run: the stats page's data (TREE_ROOT/stats/data.json)
-bin/gitreflector-torrent  publish run, every 12h: snapshot, torrent, magnet link, torrent feed
+bin/gitreflector-torrent  publish run, every 24h: snapshot, torrent, magnet link, torrent feed
 bin/gitreflector-add      add repos to the list
 bin/gitreflector-admin    categories, list check, banner, trim, blocklist, settings, log
 bin/gitreflector-doctor   health check with a fix for each problem
