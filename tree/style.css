@@ -351,3 +351,15 @@ a.event-name:hover { text-decoration: underline; }
   border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .busy::before { animation-duration: 2.5s; } }
+/* While a page loads, its "Loading…" line sits in a small box in the middle of the screen,
+   above the page, and goes back to its place in the header once loading is done. The list
+   page puts the commit count's "Loading…" in the middle of the commit list instead, and
+   leaves its header line where it is, so two boxes never sit on top of each other. */
+:is(.tree-page, .time-page, .people-page) #status.busy, #log-count.busy {
+  position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); z-index: 20; margin: 0;
+  padding: 10px 16px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel);
+  color: var(--text); box-shadow: 0 4px 18px #0003; pointer-events: none; max-width: calc(100vw - 32px); }
+#log { position: relative; }
+#log-count.busy { position: absolute; max-width: calc(100% - 32px); }
+/* A commit's changes, while they load: in the middle of the space under the commit */
+.diff > .busy:only-child { text-align: center; padding: 15vh 10px; min-width: 0; }
