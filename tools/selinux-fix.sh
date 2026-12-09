@@ -9,7 +9,11 @@
 # denials have actually happened before you run this.
 set -euo pipefail
 [ "$(id -u)" -eq 0 ] || { echo "run as root"; exit 1; }
-command -v audit2allow >/dev/null || dnf install -y policycoreutils-python-utils
+if ! command -v audit2allow >/dev/null; then
+    # shellcheck source=tools/distro.sh
+    . "$(dirname "$0")/distro.sh"
+    pkg_install semanage
+fi
 
 # Processes in the mirror stack (comm is truncated to 15 chars by the kernel)
 pattern='comm="(nginx|fcgiwrap|cgit|git[^"]*|gitreflector-[^"]*|mktorrent|transmission[^"]*)"'

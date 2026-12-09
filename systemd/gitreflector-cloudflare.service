@@ -1,0 +1,11 @@
+[Unit]
+Description=git-reflector: get Cloudflare's current addresses for nginx and the firewall
+Documentation=file://@CHECKOUT@/README.md
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+# Root: it rewrites an nginx file and the firewall's rules. Uses the copy it has when
+# cloudflare.com can't be reached.
+ExecStart=@CHECKOUT@/tools/cloudflare.sh refresh

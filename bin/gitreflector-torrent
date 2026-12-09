@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build a snapshot torrent of all mirrors, every TORRENT_EVERY_HOURS (default 12).
+# Build a snapshot torrent of all mirrors, every TORRENT_EVERY_HOURS (default 24).
 #
 # Each repo is published as a ready-to-clone bare repo folder whose object
 # files are hard links to the mirror's, so a snapshot costs almost no disk.
@@ -10,7 +10,7 @@
 #
 # Cheap by design:
 #   - runs after every hourly sync, but builds once per TORRENT_EVERY_HOURS window
-#     (12: one build after 00:00 UTC and one after 12:00 UTC)
+#     (24: one build a day, after 00:00 UTC; 12: one after 00:00 and one after 12:00)
 #   - if no refs changed since the last build, nothing happens
 #   - object files are hard-linked from the mirrors, never copied
 #   - old snapshots are pruned (KEEP_SNAPSHOTS)
@@ -21,18 +21,37 @@ CONFIG=${GITREFLECTOR_CONFIG:-/etc/gitreflector/config.env}
 . "$CONFIG"
 
 log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*"; }
-umask 002
-mkdir -p "$SNAPSHOT_ROOT" "$TORRENT_ROOT" "$STATE_DIR/hashes"
 
 # --- 0. Once per window ---------------------------------------------------------
 # Windows are counted from midnight UTC, so builds stay on the same hours each day
 # however long the syncs take. The time of the last build is last-snapshot's mtime.
-every=${TORRENT_EVERY_HOURS:-12}
+every=${TORRENT_EVERY_HOURS:-24}
 if ! [[ "$every" =~ ^[0-9]+$ ]] || [ "$every" -lt 1 ]; then
-    log "TORRENT_EVERY_HOURS=$every is not a whole number of hours; using 12"; every=12
+    log "TORRENT_EVERY_HOURS=$every is not a whole number of hours; using 24"; every=24
 fi
 last=$(stat -c %Y "$STATE_DIR/last-snapshot" 2>/dev/null || echo 0)
 window=$(( every * 3600 ))
+# --due: whether a new window has begun since the last snapshot (exit 0) or not (exit 1),
+# and nothing else. gitreflector-publish --start asks this, as root, before it starts
+# gitreflector-torrent.service, so nothing may be created or written above this line.
+if [ "${1:-}" = --due ]; then
+    if [ "${FORCE_TORRENT:-0}" = 1 ] || [ $(( last / window )) -ne $(( $(date +%s) / window )) ]; then
+        echo "a new ${every}-hour window has begun since the last snapshot"; exit 0
+    fi
+    echo "built $(date -u -d "@$last" +%FT%TZ); next one after $(date -u -d "@$(( (last / window + 1) * window ))" +%FT%TZ)"
+    exit 1
+fi
+
+umask 002
+mkdir -p "$SNAPSHOT_ROOT" "$TORRENT_ROOT" "$STATE_DIR/hashes"
+# What it is doing, for gitreflector-admin: "snapshot" while it reads the mirrors (until
+# the snapshot is made, mirrors must not be moved or removed), then "checksums" while
+# mktorrent reads the snapshot, which no longer needs the mirrors. Gone when it ends.
+STEP_FILE="$STATE_DIR/torrent-step"
+step() { echo "$1 $(date +%s)" > "$STEP_FILE" 2>/dev/null || true; }
+tmp=""
+cleanup() { [ -z "$tmp" ] || rm -rf "$tmp"; rm -f "$STEP_FILE"; }
+trap cleanup EXIT
 # Public: when the last snapshot was built and from when the next may be (shown on the
 # homepage). Written on every run, so it is right whether or not one is built.
 schedule() {
@@ -49,6 +68,19 @@ if [ "${FORCE_TORRENT:-0}" != 1 ] && [ $(( last / window )) -eq $(( $(date +%s) 
 fi
 
 refs_hash() { git -C "$1" for-each-ref --format='%(objectname) %(refname)' | sha256sum | cut -c1-64; }
+
+# A gitreflector-admin task that moves or deletes mirrors holds this lock while it works:
+# wait for it, up to an hour, rather than read the mirrors under it. The step is written
+# first, so a task that starts from now on sees it and waits for the snapshot instead.
+step snapshot
+ADMIN_LOCK="$STATE_DIR/locks/admin.lock"
+if command -v flock >/dev/null && [ -r "$ADMIN_LOCK" ] && ! flock -s -n "$ADMIN_LOCK" true; then
+    log "waiting for gitreflector-admin ($(head -c 200 "$ADMIN_LOCK" 2>/dev/null)) to finish"
+    if ! flock -s -w 3600 "$ADMIN_LOCK" true; then
+        log "SKIP the gitreflector-admin task still runs after an hour; the next sync starts the torrent again"
+        exit 0
+    fi
+fi
 
 # --- 1. Fingerprint current state --------------------------------------------
 # Visible *.git folders only (hidden .partial/.broken ones are skipped), and
@@ -102,8 +134,7 @@ find "$SNAPSHOT_ROOT" -mindepth 1 -maxdepth 1 -type d -name '.git-mirrors-*.tmp'
 content_name=${TORRENT_NAME:-git-mirrors}
 content="$tmp/$content_name"
 mkdir -p "$content"
-# Clean up on any exit, including being stopped (systemctl stop, shutdown)
-trap 'rm -rf "$tmp"' EXIT
+# Cleaned up on any exit (cleanup, above), including being stopped (systemctl stop, shutdown)
 trap 'log "stopped, cleaning up"; exit 143' TERM INT HUP
 
 # Each snapshot repo is a small bare repo whose object files are HARD LINKS to
@@ -113,20 +144,30 @@ trap 'log "stopped, cleaning up"; exit 143' TERM INT HUP
 # are real copies, because git rewrites those.
 # Hard links only work within one mount. Comparing device numbers isn't enough
 # (systemd's ReadWritePaths= gives each listed folder its own bind mount), so
-# just try, and fall back to copying with a warning if the kernel refuses.
-same_fs=1
+# just try. A link can also be refused for one file only: with the kernel's
+# fs.protected_hardlinks=1 (the default), a file this user doesn't own and can't
+# write, such as a pack file left by a git run as root. So each file is tried on its
+# own, and only the files that can't be linked are copied; the first copy is
+# explained in the log, with the likely reason.
+same_fs=1 copied=0
 link_tree() {   # link_tree <src dir> <dst dir>: hard-link (or copy) all files, skipping temp files
-    local src=$1 dst=$2 f
+    local src=$1 dst=$2 f why
     [ -d "$src" ] || return 0
     mkdir -p "$dst"
     while IFS= read -r -d '' f; do
         mkdir -p "$dst/$(dirname "$f")"
-        if [ "$same_fs" = 1 ] && ln "$src/$f" "$dst/$f" 2>/dev/null; then continue; fi
-        if [ "$same_fs" = 1 ]; then
-            same_fs=0
-            log "WARN cannot hard-link $MIRROR_ROOT -> $SNAPSHOT_ROOT (different filesystems or mounts):" \
-                "copying instead, which uses full disk space. If running under systemd, set" \
-                "ReadWritePaths= to one folder containing both (e.g. /srv)."
+        # After 200 refusals in a row nothing links (another mount): stop trying
+        if [ "$same_fs" = 1 ] && ln "$src/$f" "$dst/$f" 2>/dev/null; then fails=0; continue; fi
+        copied=$((copied + 1)) fails=$((${fails:-0} + 1))
+        [ "$fails" -lt 200 ] || same_fs=0
+        if [ "$copied" = 1 ]; then
+            if [ "$(stat -c %u "$src/$f")" != "$(id -u)" ] && [ ! -w "$src/$f" ]; then
+                why="it is owned by $(stat -c %U "$src/$f"), not $(id -un) (fs.protected_hardlinks); fix with: sudo chown -R $(id -un): $MIRROR_ROOT"
+            else
+                why="different filesystems or mounts; if running under systemd, set ReadWritePaths= to one folder containing both (e.g. /srv)"
+            fi
+            log "WARN cannot hard-link $src/$f into $SNAPSHOT_ROOT: $why." \
+                "Files that can't be linked are copied, which uses full disk space."
         fi
         cp -p "$src/$f" "$dst/$f"
     done < <(cd "$src" && find . -type f ! -name 'tmp_*' ! -name '*.lock' ! -name '.tmp-*' ! -name '*.part' -printf '%P\0')
@@ -151,10 +192,26 @@ snapshot_repo() {   # snapshot_repo <mirror repo> <snapshot repo> <upstream url>
     mkdir -p "$dst/$(dirname "$ref")"
     printf '%s\n' "$sha" > "$dst/$ref"
     [ -f "$src/description" ] && cat "$src/description" > "$dst/description"
-    printf '[core]\n\trepositoryformatversion = 0\n\tbare = true\n[remote "origin"]\n\turl = %s\n' "$upstream" > "$dst/config"
+    if [ "$(git --git-dir="$src" rev-parse --show-object-format 2>/dev/null)" = sha256 ]; then
+        # A SHA-256 repository: git needs to be told, or it can't read the snapshot
+        printf '[core]\n\trepositoryformatversion = 1\n\tbare = true\n[extensions]\n\tobjectformat = sha256\n[remote "origin"]\n\turl = %s\n' "$upstream" > "$dst/config"
+    else
+        printf '[core]\n\trepositoryformatversion = 0\n\tbare = true\n[remote "origin"]\n\turl = %s\n' "$upstream" > "$dst/config"
+    fi
     # Lets people clone straight from the web seed URL over plain HTTP too
     git --git-dir="$dst" update-server-info
 }
+
+# lock_repo <owner/repo>: the per-repo lock gitreflector-sync takes (flock, util-linux).
+# After LOCK_WAIT seconds the snapshot goes ahead without it, with a warning.
+LOCK_DIR="$STATE_DIR/locks"
+mkdir -p "$LOCK_DIR" 2>/dev/null || true
+lock_repo() {
+    command -v flock >/dev/null && [ -d "$LOCK_DIR" ] || return 0
+    exec 8>"$LOCK_DIR/${1%%/*}@${1#*/}.lock" || return 0
+    flock -w "${LOCK_WAIT:-600}" 8 || log "WARN $1 stayed busy for ${LOCK_WAIT:-600}s; snapshotting it anyway"
+}
+unlock_repo() { exec 8>&-; }
 
 printf 'repo\trefs_sha256\tupstream\n' > "$content/MANIFEST.tsv"
 count=0
@@ -164,7 +221,13 @@ for r in "${repos[@]}"; do
         log "skip empty repo $rel"; continue
     fi
     upstream=$(git --git-dir="$r" config --get remote.origin.url || true)
+    # The sync may run at the same time (this step no longer holds it up): take the repo's
+    # lock, which the sync holds while it fetches and repacks, so the files and refs
+    # copied here are from one moment. The refs are fingerprinted again under it.
+    lock_repo "$rel"
+    rhash[$rel]=$(refs_hash "$r")
     snapshot_repo "$r" "$content/$rel.git" "$upstream"
+    unlock_repo
     printf '%s\t%s\t%s\n' "$rel" "${rhash[$rel]}" "$upstream" >> "$content/MANIFEST.tsv"
     count=$((count+1))
 done
@@ -188,19 +251,49 @@ $( [ -n "$archive" ] && printf '%s\n' "archive/<owner>/<repo>/ holds what git do
 EOF
 
 mv "$tmp" "$SNAPSHOT_ROOT/$name"
-trap - EXIT
+tmp=""   # it is the snapshot now: kept
+# The mirrors are no longer read: gitreflector-admin tasks may go ahead from here
+step checksums
 # The snapshot is usable (and HTTP-cloneable) right away; don't make it wait for
 # the torrent below, which has to checksum every file and can take a while.
 ln -sfn "$name/$content_name" "$SNAPSHOT_ROOT/latest"
-log "snapshot $name: $count repos ($([ "$same_fs" = 1 ] && echo hard-linked || echo COPIED), $(du -sh --apparent-size "$SNAPSHOT_ROOT/$name" | cut -f1))"
+log "snapshot $name: $count repos ($([ "$copied" = 0 ] && echo hard-linked || echo "$copied files COPIED, could not hard-link them"), $(du -sh --apparent-size "$SNAPSHOT_ROOT/$name" | cut -f1))"
 
 # --- 3. Create torrent ---------------------------------------------------------
 torrent="$TORRENT_ROOT/$name.torrent"
 args=(-n "$content_name" -o "$torrent" -c "Git mirrors snapshot $stamp UTC")
 for t in $TRACKERS; do args+=(-a "$t"); done
-# Web seed points at this torrent's own snapshot: clients append <name>/<file>
-[ "${WEBSEED:-0}" = 1 ] && args+=(-w "$SCHEME://$DOMAIN/snapshots/$name/")
-log "creating torrent (checksums every file; can take a while for large mirrors)"
+# Web seed points at this torrent's own snapshot: clients append <name>/<file>. With
+# several domains (tools/split-domains.sh) every domain is a web seed, DOMAIN first, so
+# the torrent still downloads when one of them stops answering. The web seeds are not
+# part of the info hash: the torrent is the same one whichever domains it names.
+webseeds=()
+if [ "${WEBSEED:-0}" = 1 ]; then
+    seed_hosts=("$DOMAIN")
+    if [ -f /etc/nginx/gitreflector-common.inc ] && [ -r /etc/nginx/conf.d/gitreflector.conf ]; then
+        mapfile -t -O 1 seed_hosts < <(sed -n 's/^[[:space:]]*server_name[[:space:]]\+\([^;]*\);.*/\1/p' /etc/nginx/conf.d/gitreflector.conf |
+                                       tr ' ' '\n' | grep -E '^[A-Za-z0-9.-]+$' | grep -v '^git\.' | grep -vxF "$DOMAIN" | awk '!seen[$0]++')
+    fi
+    for h in "${seed_hosts[@]}"; do
+        webseeds+=("$SCHEME://$h/snapshots/$name/")
+        args+=(-w "$SCHEME://$h/snapshots/$name/")
+    done
+fi
+# The checksums on several CPUs at once, where this mktorrent can (1.1, built with threads,
+# which then uses every CPU by default): TORRENT_THREADS of them, or one per CPU (0).
+# Older ones checksum on one CPU. Captured first: with pipefail, grep -q stopping early
+# would make the pipe fail.
+threads=${TORRENT_THREADS:-0}
+[[ $threads =~ ^[0-9]+$ ]] || threads=0
+[ "$threads" -gt 0 ] || threads=$(nproc 2>/dev/null || echo 1)
+mk_help=$(mktorrent -h 2>&1 || true)
+if [[ $mk_help == *--threads* || $mk_help =~ [[:space:]]-t[[:space:],] ]]; then
+    args+=(-t "$threads")
+    how="$threads threads"
+else
+    how="one thread: this mktorrent can't use more"
+fi
+log "creating torrent (checksums every file, $how; can take a while for large mirrors)"
 mktorrent "${args[@]}" "$SNAPSHOT_ROOT/$name/$content_name" >/dev/null
 
 ln -sfn "$name.torrent" "$TORRENT_ROOT/latest.torrent"
@@ -208,9 +301,9 @@ ln -sfn "$name.torrent" "$TORRENT_ROOT/latest.torrent"
 # link to the .torrent file (xs=), so clients that support xs= can start even
 # when no peer is around to hand out the torrent's metadata.
 torrent_url="$SCHEME://$DOMAIN/torrents/$name.torrent"
-webseed_url=""; [ "${WEBSEED:-0}" = 1 ] && webseed_url="$SCHEME://$DOMAIN/snapshots/$name/"
+# Web seeds go in as one space-separated argument (URLs have no spaces)
 # shellcheck disable=SC2086  # TRACKERS is a space-separated list on purpose
-if python3 - "$torrent" "$name" "$torrent_url" "$webseed_url" $TRACKERS > "$TORRENT_ROOT/latest.magnet.tmp" <<'MAGNET'
+if python3 - "$torrent" "$name" "$torrent_url" "${webseeds[*]}" $TRACKERS > "$TORRENT_ROOT/latest.magnet.tmp" <<'MAGNET'
 import hashlib, sys
 from urllib.parse import quote
 path, name, xs, ws, *trackers = sys.argv[1:]
@@ -244,8 +337,7 @@ else:
 
 parts = ["xt=urn:btih:" + infohash, "dn=" + quote(name)]
 parts += ["tr=" + quote(t, safe="") for t in trackers]
-if ws:
-    parts.append("ws=" + quote(ws, safe=""))
+parts += ["ws=" + quote(w, safe="") for w in ws.split()]
 parts.append("xs=" + quote(xs, safe=""))
 print("magnet:?" + "&".join(parts))
 MAGNET

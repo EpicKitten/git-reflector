@@ -101,30 +101,27 @@
   }
   .card.lapsed { border-color: var(--warn); }
   .card.lapsed .stat, .card.lapsed .stat b { color: var(--warn); }
-  /* Sync status: a coloured mark and line for what the hourly sync is doing, or last did */
+  /* Sync status: a small panel styled like the stats tiles below it, with a coloured mark
+     for what the hourly sync is doing, or last did */
   .sync {
     --tone: var(--muted); background: var(--card); border: 1px solid var(--line);
-    border-left: 4px solid var(--tone); border-radius: 10px; padding: 12px 16px; margin: 0 0 24px;
+    border-radius: 10px; padding: 12px 16px; margin: 0 0 24px; width: fit-content; max-width: 100%;
   }
   .sync[hidden] { display: none; }
   .sync.good, .sync.run { --tone: var(--accent); }
   .sync.caution { --tone: var(--caution); }
   .sync.bad { --tone: var(--warn); }
-  .sync-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; }
-  .sync-head b { color: var(--tone); }
-  .sync .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--tone); align-self: center; flex: none; }
+  .sync-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; }
+  .sync-head b { color: var(--tone); font-weight: 600; }
+  .sync .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--tone); align-self: center; flex: none; }
   .sync.run .dot { animation: pulse 1.6s ease-in-out infinite; }
   @keyframes pulse { 50% { opacity: .25; } }
   @media (prefers-reduced-motion: reduce) { .sync.run .dot { animation: none; } }
-  #sync-when { font-size: 0.85rem; color: var(--muted); }
-  .sync p { margin: 4px 0 0; color: var(--muted); font-size: 0.9rem; }
-  .sync-bar { height: 6px; border-radius: 3px; background: var(--code); overflow: hidden; margin-top: 8px; }
-  .sync-bar[hidden], .sync details[hidden] { display: none; }
+  #sync-when { font-size: 0.8rem; color: var(--muted); }
+  .sync p { margin: 2px 0 0; color: var(--muted); font-size: 0.8rem; }
+  .sync-bar { height: 4px; border-radius: 2px; background: var(--code); overflow: hidden; margin-top: 6px; }
+  .sync-bar[hidden] { display: none; }
   .sync-bar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .4s; }
-  .sync details { margin-top: 6px; font-size: 0.88rem; }
-  .sync summary { cursor: pointer; color: var(--accent); }
-  .sync ul { margin: 6px 0 0; padding-left: 20px; max-height: 14em; overflow-y: auto; color: var(--muted); }
-  .sync li b { color: var(--fg); font-weight: 600; overflow-wrap: anywhere; }
   section.how { margin-top: 36px; }
   section.how h2 { font-size: 1.05rem; margin: 0 0 10px; }
   pre {
@@ -152,6 +149,14 @@
   <h1><span class="host">@DOMAIN@</span></h1>
   <p class="lede">Read-only mirrors of public repositories from git hosts, synced hourly and also published as a torrent.</p>
 
+  <!-- What the hourly sync is doing now, or how its last run went (/torrents/status.json);
+       shown once a sync has written it -->
+  <section class="sync" id="sync" hidden aria-live="polite">
+    <div class="sync-head"><span class="dot" aria-hidden="true"></span><b id="sync-title"></b><span id="sync-when"></span></div>
+    <div class="sync-bar" id="sync-bar" hidden><i id="sync-fill"></i></div>
+    <p id="sync-detail"></p>
+  </section>
+
   <div class="stats" id="stats" hidden>
     <div><b id="st-repos">&ndash;</b><span>repositories</span></div>
     <div><b id="st-size">&ndash;</b><span id="st-size-label">mirrored</span></div>
@@ -159,15 +164,6 @@
     <div id="st-next-box" hidden><b id="st-next">&ndash;</b><span>next sync</span></div>
     <div id="st-gone-box" title="Deleted, made private or taken down on its git host"><b id="st-gone">&ndash;</b><span>inaccessible on its git host</span></div>
   </div>
-
-  <!-- What the hourly sync is doing now, or how its last run went (/torrents/status.json);
-       shown once a sync has written it -->
-  <section class="sync" id="sync" hidden aria-live="polite">
-    <div class="sync-head"><span class="dot" aria-hidden="true"></span><b id="sync-title"></b><span id="sync-when"></span></div>
-    <div class="sync-bar" id="sync-bar" hidden><i id="sync-fill"></i></div>
-    <p id="sync-detail"></p>
-    <details id="sync-fails" hidden><summary id="sync-fails-sum"></summary><ul id="sync-list"></ul></details>
-  </section>
 
   <div class="grid">
     <div class="card">
@@ -206,6 +202,13 @@
       <p>Who wrote how many lines, across all projects or one, for any period. Bots and bulk commits can be left out.</p>
       <div class="stat" id="people-stat">&nbsp;</div>
       <div class="actions"><a class="btn primary" href="/contributors/"><span class="emo" aria-hidden="true">👥</span> Open contributors</a></div>
+    </div>
+
+    <div class="card">
+      <h2>Stats</h2>
+      <p>How many repos there are and how big, the latest commit, the repos added and removed most recently, and how the last sync went.</p>
+      <div class="stat" id="stats-stat">&nbsp;</div>
+      <div class="actions"><a class="btn primary" href="/stats/"><span class="emo" aria-hidden="true">📊</span> Open stats</a></div>
     </div>
 
     <div class="card">
@@ -301,7 +304,7 @@
   </div>
 </main>
 
-<script>
+<script data-cfasync="false">
 (function () {
   // Each domain gets its own copy of this page with its address written in
   // (tools/render-homepage.sh), never read from the browser: a copy kept by
@@ -423,7 +426,7 @@
     }
     if (running) parts.push(s.done.toLocaleString() + " of " + count(s.total, "repository", "repositories") + " checked");
     parts.push(count(s.ok, "repository", "repositories") + " up to date" + (running ? " so far" : ""));
-    if (failed) parts.push(count(failed, "failed", "failed") + (running ? " so far" : "") + " (their last copies stay here)");
+    if (failed) parts.push(count(failed, "failed", "failed") + (running ? " so far" : ""));
     if (s.gone) parts.push(count(s.gone, "repository", "repositories") + " inaccessible on " + (s.gone === 1 ? "its" : "their") + " git host");
     if (s.state === "interrupted") parts.push("stopped after " + s.done.toLocaleString() + " of " + s.total.toLocaleString());
     if (s.skipped) parts.push(count(s.skipped, "repository", "repositories") + " not checked this time");
@@ -435,26 +438,11 @@
     set("sync-when", when);
     document.getElementById("sync-when").title = tip;
     set("sync-detail", parts.join(" · "));
-    var list = document.getElementById("sync-list"), fails = s.failures || [];
-    list.textContent = "";
-    fails.forEach(function (f) {
-      var li = document.createElement("li");
-      li.append(bold(f.repo), ": " + f.why);
-      list.append(li);
-    });
-    var more = s.failed - (s.skipped || 0) - fails.length;
-    if (more > 0) {
-      var li = document.createElement("li");
-      li.textContent = "and " + more.toLocaleString() + " more; the server's log lists them all";
-      list.append(li);
-    }
-    document.getElementById("sync-fails").hidden = !fails.length;
-    set("sync-fails-sum", fails.length === 1 && more <= 0 ? "Which one failed" : "Which ones failed");
     box.hidden = false;
 
     clearTimeout(syncTimer);
     if (running) syncTimer = setTimeout(syncLoad, 30000);
-    // A sync just ended: the stats and cards above have new numbers
+    // A sync just ended: the stats and cards have new numbers
     if (syncWas === "running" && !running) { syncWas = s.state; load(); return; }
     syncWas = s.state;
   }
@@ -542,6 +530,16 @@
       pe.textContent = "";
       pe.append(bold(meta.contributors.toLocaleString()), " contributors");
     }
+  }).catch(function () {});
+
+  // Stats page: the latest commit across every mirror, from its data (made after each sync)
+  text("/stats/data.json").then(function (t) {
+    var l = JSON.parse(t).latest, el = document.getElementById("stats-stat");
+    if (!l) return;
+    var at = new Date(l.t * 1000);
+    el.textContent = "";
+    el.append("Latest commit ", bold(ago(at)), " in ", bold(l.repo));
+    el.title = "Committed " + stamp(at);
   }).catch(function () {});
 
   // Repo archive: shown once gitreflector-github has saved something

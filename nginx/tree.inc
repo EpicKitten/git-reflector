@@ -1,6 +1,7 @@
 # /etc/nginx/gitreflector-tree.inc
-# The tree view (/tree/), built hourly by gitreflector-tree, the repo archive
-# (/archive/, saved by gitreflector-github), /.well-known/ and the warrant canary in it.
+# The tree view (/tree/), built hourly by gitreflector-tree, the stats page (/stats/), the repo archive
+# (/archive/, saved by gitreflector-github), /.well-known/ and the warrant canary in it,
+# and the public blocklist (/blocklist.txt) and list of trimmed repos (/moved.txt).
 # Included in each gitreflector server block, next to the /torrents/ location.
 
 location = /tree { return 301 /tree/; }
@@ -16,6 +17,7 @@ location /tree/ {
     charset utf-8;
     add_header Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" always;
     add_header X-Content-Type-Options nosniff always;
+    include /etc/nginx/gitreflector-hsts.inc;
     add_header Referrer-Policy no-referrer always;
 }
 
@@ -29,6 +31,7 @@ location ^~ /timeline/ {
     charset utf-8;
     add_header Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" always;
     add_header X-Content-Type-Options nosniff always;
+    include /etc/nginx/gitreflector-hsts.inc;
     add_header Referrer-Policy no-referrer always;
 }
 location ^~ /contributors/ {
@@ -37,6 +40,24 @@ location ^~ /contributors/ {
     charset utf-8;
     add_header Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" always;
     add_header X-Content-Type-Options nosniff always;
+    include /etc/nginx/gitreflector-hsts.inc;
+    add_header Referrer-Policy no-referrer always;
+}
+# Stats page: its page and the data.json gitreflector-stats writes after each sync.
+# Never cached for long, so a new sync's numbers and an updated page show at once.
+location = /stats { return 301 /stats/; }
+location ^~ /stats/ {
+    alias @TREE_ROOT@/stats/;
+    index index.html;
+    charset utf-8;
+    types { text/html html; application/javascript js; text/css css; application/json json; }
+    default_type application/octet-stream;
+    gzip on;
+    gzip_types application/json application/javascript text/css;
+    add_header Cache-Control "no-cache" always;
+    add_header Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" always;
+    add_header X-Content-Type-Options nosniff always;
+    include /etc/nginx/gitreflector-hsts.inc;
     add_header Referrer-Policy no-referrer always;
 }
 # Their old addresses inside the tree view (links shared before they moved)
@@ -53,6 +74,7 @@ location ^~ /tree/data/ {
     gzip_types application/json;
     gzip_min_length 1024;
     add_header X-Content-Type-Options nosniff always;
+    include /etc/nginx/gitreflector-hsts.inc;
 }
 
 # Scripts and styles are linked with ?v=<hash>, so they can be cached for long.
@@ -63,6 +85,7 @@ location ~ ^/tree/([a-z]+\.(?:js|css))$ {
     gzip_types application/javascript text/css;
     add_header Content-Security-Policy "default-src 'none'" always;
     add_header X-Content-Type-Options nosniff always;
+    include /etc/nginx/gitreflector-hsts.inc;
 }
 
 # Repo archive: the archive page, its JSON files and a plain listing of every folder
@@ -79,6 +102,7 @@ location /archive/ {
     add_header Cache-Control "no-cache" always;
     add_header Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" always;
     add_header X-Content-Type-Options nosniff always;
+    include /etc/nginx/gitreflector-hsts.inc;
     add_header Referrer-Policy no-referrer always;
 }
 # Release files are whatever upstream uploaded: always downloads, never pages
@@ -99,6 +123,7 @@ location ^~ /.well-known/ {
     charset utf-8;
     add_header Content-Security-Policy "sandbox; default-src 'none'" always;
     add_header X-Content-Type-Options nosniff always;
+    include /etc/nginx/gitreflector-hsts.inc;
     add_header Referrer-Policy no-referrer always;
 }
 # Warrant canary: signed on the operator's own computer with tools/sign-canary.sh and
@@ -111,6 +136,7 @@ location = /.well-known/canary.txt {
     charset utf-8;
     add_header Cache-Control "no-cache" always;
     add_header X-Content-Type-Options nosniff always;
+    include /etc/nginx/gitreflector-hsts.inc;
 }
 location = /.well-known/canary-key.asc {
     root /srv/www/home;
@@ -119,6 +145,7 @@ location = /.well-known/canary-key.asc {
     default_type text/plain;
     charset utf-8;
     add_header X-Content-Type-Options nosniff always;
+    include /etc/nginx/gitreflector-hsts.inc;
 }
 # Keybase proofs, one per domain: /srv/www/home/keybase/<host>.txt (git.<domain> can have
 # its own), else one shared /srv/www/home/.well-known/keybase.txt. Keybase reads either
@@ -131,6 +158,7 @@ location = /.well-known/keybase.txt {
     charset utf-8;
     add_header Cache-Control "no-cache" always;
     add_header X-Content-Type-Options nosniff always;
+    include /etc/nginx/gitreflector-hsts.inc;
 }
 location = /keybase.txt {
     root /srv/www/home;
@@ -140,6 +168,31 @@ location = /keybase.txt {
     charset utf-8;
     add_header Cache-Control "no-cache" always;
     add_header X-Content-Type-Options nosniff always;
+    include /etc/nginx/gitreflector-hsts.inc;
+}
+# What this mirror refuses to mirror, and why: a copy of /etc/gitreflector/blocklist.txt
+# that gitreflector-admin block writes after every change. Plain text, never cached.
+location = /blocklist.txt {
+    root /srv/www/home;
+    try_files $uri @gitreflector_rest;
+    types { }
+    default_type text/plain;
+    charset utf-8;
+    add_header Cache-Control "no-cache" always;
+    add_header X-Content-Type-Options nosniff always;
+    include /etc/nginx/gitreflector-hsts.inc;
+}
+# Repos folded into another copy by gitreflector-admin trim: a copy of the entries of
+# /etc/gitreflector/moved.txt, written whenever the redirects are. Plain text, never cached.
+location = /moved.txt {
+    root /srv/www/home;
+    try_files $uri @gitreflector_rest;
+    types { }
+    default_type text/plain;
+    charset utf-8;
+    add_header Cache-Control "no-cache" always;
+    add_header X-Content-Type-Options nosniff always;
+    include /etc/nginx/gitreflector-hsts.inc;
 }
 # Where the canary was before
 location = /canary.txt { return 301 /.well-known/canary.txt; }

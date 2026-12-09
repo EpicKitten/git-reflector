@@ -7,16 +7,26 @@ does and how to run it; this file covers how to change it safely.
 
 A read-only mirror server for public git repos from any git host. There is no
 database, no build step and no package manager. The only daemon is nginx; the rest is
-one hourly systemd oneshot (`gitreflector.service`) that runs, in order:
-`gitreflector-sync` → `gitreflector-github` → `gitreflector-tree` → `gitreflector-torrent`.
+an hourly systemd oneshot (`gitreflector.service`): `gitreflector-sync` (repos in parallel,
+`SYNC_JOBS`) → `gitreflector-admin trim --auto` → `gitreflector-tree --cgit` (cgit's groups and
+Idle dates, so cgit is current every hour), which then starts a second oneshot
+(`gitreflector-publish.service`, which runs `gitreflector-publish`): `gitreflector-github` → `gitreflector-tree` →
+`gitreflector-stats`, and once per `TORRENT_EVERY_HOURS` a third (`gitreflector-torrent.service`,
+`gitreflector-torrent`; in Docker it is the publish run's last step). Those two run beside
+the next sync, so anything in them must cope with mirrors changing underneath; the sync and the torrent take
+a per-repo lock (`$STATE_DIR/locks/<owner>@<repo>.lock`, flock) around fetching and linking.
 
 - `bin/`: the hourly jobs, and the admin commands (`gitreflector-add`, `gitreflector-admin`,
-  `gitreflector-doctor`). Bash (`gitreflector-sync`, `gitreflector-torrent`) and
-  Python 3 with the standard library only (`gitreflector-tree`, `gitreflector-github`).
+  `gitreflector-doctor`). Bash (`gitreflector-sync`, `gitreflector-torrent`, `gitreflector-publish`) and
+  Python 3 with the standard library only (`gitreflector-tree`, `gitreflector-github`,
+  `gitreflector-stats`).
 - `web/`: the homepage. `tree/`: tree view, timeline and contributors pages.
-  `archive/`: the repo archive page. All plain HTML, CSS and JavaScript, no frameworks.
+  `archive/`: the repo archive page. `stats/`: the stats page. All plain HTML, CSS and JavaScript, no frameworks.
 - `nginx/`, `cgit/`, `systemd/`: config templates the installers fill in.
-- `setup-debian.sh`, `setup-fedora.sh`: fresh installs. `update.sh`: updates a running
+- `setup.sh`: fresh installs on any Linux system (`setup-debian.sh` and
+  `setup-fedora.sh` are kept as wrappers that run it). What differs between systems
+  (packages, paths, SELinux, firewall) is detected there, and package names live in
+  `tools/distro.sh`. `update.sh`: updates a running
   server. `tools/install-tree.sh`: brings an older install up to date (config, nginx,
   folders). `tools/`: one-off helpers.
 
@@ -25,9 +35,11 @@ one hourly systemd oneshot (`gitreflector.service`) that runs, in order:
 Servers with `AUTO_UPDATE=1` pull `main` and run `update.sh --auto` before every
 hourly sync. A push to `main` is a release: don't push anything that is half done or
 breaks a running server. Every change has to work on an existing install, not just a
-fresh one. If it needs new config, folders or nginx changes, add them to `update.sh`
-or `tools/install-tree.sh` so they are applied in place, and don't overwrite what the
-operator already has.
+fresh one. A new setting only needs to go in `config.env`: every update adds settings an
+install's config.env lacks, with their comment and default (`gitreflector-admin config
+--fill`, run by `tools/install-tree.sh`), and never changes a value already there. If it
+needs new folders or nginx changes, add them to `update.sh` or `tools/install-tree.sh` so
+they are applied in place, and don't overwrite what the operator already has.
 
 ## Rules
 
@@ -43,13 +55,14 @@ operator already has.
 - **Keep the two homepages in step.** `web/index.html` (one site) and
   `web/index-multi.html` (several domains) share most of their markup, CSS and script.
   A change to one almost always belongs in both.
-- **Keep pages CSP-clean.** The tree view, timeline, contributors and archive are
+- **Keep pages CSP-clean.** The tree view, timeline, contributors, stats and archive are
   served with a strict Content-Security-Policy (`nginx/tree.inc`): no inline scripts,
   no inline styles, no outside requests. Scripts and styles go in their own files under
-  `tree/` or `archive/`. A file added under `tree/` also goes in `ASSETS` or `PAGES`
+  `tree/`, `archive/` or `stats/`. A file added under `tree/` also goes in `ASSETS` or `PAGES`
   in `bin/gitreflector-tree`, so it is installed and its version hash changes.
 - **No new dependencies.** Bash, coreutils, git, curl and Python's standard library
-  are what's there. Both Debian/Ubuntu and Fedora/RHEL must keep working.
+  are what's there. Debian/Ubuntu and Fedora/RHEL must keep working, and nothing new may assume one
+  package manager or path: detect it in `setup.sh` or `tools/distro.sh`.
 - **Mirrors are never deleted or rewritten.** Work that upstream rewrites or deletes is
   kept (`refs/archive/`, `refs/forks/`), and repos that disappear are frozen, not
   removed. Don't add pruning. The exceptions are run by an operator, by hand:
@@ -76,9 +89,9 @@ operator already has.
 There is no test suite. Before committing:
 
 ```sh
-for f in bin/gitreflector-sync bin/gitreflector-torrent bin/gitreflector-doctor update.sh setup-*.sh tools/*.sh; do bash -n "$f"; done
-python3 -B -m py_compile bin/gitreflector-tree bin/gitreflector-github bin/gitreflector-add bin/gitreflector-admin tools/nginx-well-known.py
-node --check tree/*.js archive/archive.js
+for f in bin/gitreflector-sync bin/gitreflector-torrent bin/gitreflector-publish bin/gitreflector-doctor update.sh setup*.sh onboard.sh tools/*.sh; do bash -n "$f"; done
+python3 -B -m py_compile bin/gitreflector-tree bin/gitreflector-github bin/gitreflector-stats bin/gitreflector-add bin/gitreflector-admin tools/nginx-well-known.py
+node --check tree/*.js archive/archive.js stats/stats.js
 ```
 
 - **Sync:** run it against a few local repos: put `file://` URLs in a test `repos.txt`

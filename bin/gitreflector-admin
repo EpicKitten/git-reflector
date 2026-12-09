@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Site admin: categories, a check of the repo list, a banner on the site, a blocklist, and settings.
+"""Site admin: categories, a check of the repo list, a banner on the site, a banlist, settings, and one log of every service.
 
   sudo gitreflector-admin categories                    each category and how many repos it has
   sudo gitreflector-admin categories add KEY "Label" [ICON]
@@ -11,6 +11,10 @@
   sudo gitreflector-admin categories auto [--apply | --pick]
                                                         categories for repos in none: from their
                                                         forks and copies, or their name
+  sudo gitreflector-admin categories import FILE [-n] [--no-regroup]
+                                                        replace categories.txt with FILE (- for
+                                                        stdin): checks it, keeps the old one as a
+                                                        .bak, and regroups cgit at once
   sudo gitreflector-admin move KEY owner/repo ...       put repos in category KEY
   sudo gitreflector-admin unsorted                      repos that no category lists
   sudo gitreflector-admin check [--online]              problems in repos.txt and categories.txt;
@@ -21,30 +25,76 @@
   sudo gitreflector-admin banner --clear                take it down
   sudo gitreflector-admin trim                          repos that are the same as, or a copy of,
                                                         another, and which copy would be kept
-  sudo gitreflector-admin trim --apply                  fold each extra copy into the kept one,
+  sudo gitreflector-admin trim --apply [--wait]         fold each extra copy into the kept one,
                                                         retire it, and redirect its addresses
   sudo gitreflector-admin trim --pick                   the same, choosing yourself which copy
                                                         to keep in each group
+  sudo gitreflector-admin trim ... --no-original        don't put the original first (the repo
+                                                        the others were forked from on its git
+                                                        host, kept by default even with fewer
+                                                        commits): the most commits wins
   sudo gitreflector-admin trim --redirects              write the redirects again from moved.txt
   gitreflector-admin trim --auto                        with AUTO_TRIM=1, run by the hourly service
-                                                        after the build: retire new repos that are
+                                                        after each sync: retire new repos that are
                                                         copies of repos already here
-  sudo gitreflector-admin block                         what is blocked (blocklist.txt)
-  sudo gitreflector-admin block [-n] ENTRY ...          never mirror these: owner/repo, owner/*,
+  sudo gitreflector-admin block [-c CATEGORY]           what is blocked (blocklist.txt): site,
+                                                        owner, repo, address, category, when, why
+  sudo gitreflector-admin block [-n] ENTRY ... [-c CATEGORY] [-m "why"]
+                                                        never mirror these: owner/repo, owner/*,
                                                         https://host/owner/repo, https://host/owner
                                                         or https://host; ones already listed are
-                                                        frozen (commented out in repos.txt)
-  sudo gitreflector-admin block --remove [-n] ENTRY ... block them, and delete them from disk for
+                                                        frozen (commented out in repos.txt). The
+                                                        time is added for you. On one already
+                                                        blocked, -m and -c change its reason and
+                                                        category (-m "" clears the reason)
+  sudo gitreflector-admin block --remove [-n] [--wait] ENTRY ... [-c CATEGORY] [-m "why"]
+                                                        block them, and delete them from disk for
                                                         good (asks first; --yes doesn't)
+  sudo gitreflector-admin block [--remove] [-n] -f FILE [-c CATEGORY] [-m "why"]
+                                                        the same for every repo in FILE (- for
+                                                        stdin): entries one or more to a line,
+                                                        each line may add a category word and
+                                                        "# why"; # lines and blank lines skipped
+  sudo gitreflector-admin block --categories            the categories a block can have
+  sudo gitreflector-admin block --migrate               rewrite older lines (only an entry) with
+                                                        all the fields, and publish the list
+                                                        (update.sh does this for you)
   sudo gitreflector-admin unblock ENTRY ...             allow them again
+  sudo gitreflector-admin screen [-n] [--list] [--forks] [--again]
+                                                        run Repo Screening's rules over the repos
+                                                        already here, and ask about each one it
+                                                        would turn away: block it, or keep it
+  sudo gitreflector-admin unpack OWNER/REPO [--map FILE] [--apply] [--wait]
+                                                        split a mirror that bundles several projects
+                                                        (one per <project>/main branch) into the
+                                                        projects' own mirrors, with their issues
+  sudo gitreflector-admin unpack OWNER/REPO --remove-source [--map FILE] [--apply] [--yes] [--wait]
+                                                        the same, then delete the archive for good
+                                                        and take it off repos.txt (asks first;
+                                                        --yes doesn't)
+  sudo gitreflector-admin unpack OWNER/REPO --block-source [--map FILE] [--apply] [--yes] [--wait]
+                                                        the same, and block it too
   gitreflector-admin config                             every setting in config.env
   gitreflector-admin config KEY                         one setting: what it does and its value
   sudo gitreflector-admin config KEY on|off|toggle      turn a setting on or off (1 or 0)
   sudo gitreflector-admin config KEY VALUE              set a setting
   sudo gitreflector-admin config KEY --default          comment it out: the scripts' default
+  sudo gitreflector-admin config --fill                 add every setting config.env lacks, at its
+                                                        default (update.sh does this for you)
+  sudo gitreflector-admin log                           one log of everything git-reflector runs:
+                                                        the self-update, sync, trim, publish
+                                                        (archive, tree, stats), torrent, firewall
+                                                        and Cloudflare jobs; the last 50 lines,
+                                                        then new lines as they come (Ctrl-C ends)
+  sudo gitreflector-admin log sync|publish|torrent|update  only that service
+  sudo gitreflector-admin log [-n N] [--since WHEN] [--no-follow]
+                                                        more lines, or from a time ("today",
+                                                        "1 hour ago", "2026-12-08 09:00"), or
+                                                        print them and stop
 
 Categories show in the tree view and cgit after the next hourly build (or run
-sudo -u gitreflector gitreflector-tree). The banner shows at once, on the homepage, the
+sudo -u gitreflector gitreflector-tree). categories import regroups cgit straight away;
+the tree view still follows at the next build. The banner shows at once, on the homepage, the
 tree view, timeline, contributors and archive.
 
 trim keeps every commit: each retired copy's branches and tags are fetched into the kept
@@ -53,9 +103,13 @@ mirror under refs/forks/<owner>/<repo>/, and its folder is moved to <MIRROR_ROOT
 what was retired into what; cgit pages, clone addresses and tree view links of a retired
 copy go to the kept one.
 
-block writes /etc/gitreflector/blocklist.txt, which gitreflector-add reads: a blocked repo
-is never added, whether typed, from a file, --from or REPO_SOURCES. A frozen mirror is
-kept, like any repo taken off the list; nothing is deleted.
+block writes /etc/gitreflector/blocklist.txt, one per line: site | owner | repo | address |
+category | time (UTC) | comment. gitreflector-add reads it: a blocked repo is never added,
+whether typed, from a file, --from or REPO_SOURCES, and the sync skips one that is still in
+repos.txt. A copy is published at /blocklist.txt on the site after every change. A frozen mirror is kept, like any repo taken off the list; nothing is deleted.
+-c (--category) is one of: malware, empty, placeholder, spam, duplicate, off-topic, legal,
+other (the default); -m (--comment or --reason) says why, in your words. Naming a blocked
+entry again with -m or -c changes those and keeps its time; entries from -f never do.
 
 block --remove also deletes each repo the entries cover, for good: its mirror and wiki,
 copies in the attic, its repo archive, its branches that trim kept in another mirror
@@ -63,13 +117,56 @@ copies in the attic, its repo archive, its branches that trim kept in another mi
 page cache. The tree view drops it at its next build; the torrent snapshot keeps it until
 the next one. It shows what it will delete and asks you to type yes.
 
+screen shows each repo the screen would turn away (its name, a short description, stars and
+forks, first and last commits, and why) and asks: y blocks it, with a category that fits why
+(and freezes it, as block does), n keeps it, q stops asking and blocks the ones said yes to.
+Kept repos are noted in STATE_DIR/screen-kept.json and not asked about again (--again asks).
+--forks leaves out forks with few stars, --list only prints, -n asks but changes nothing.
+
+unpack is for a mirror that is itself an archive of other projects, each kept on its own
+branches: <project>/main, <project>/branch/<name>, <project>/pr/<n> and tags <project>/<tag>,
+with issues in github-export/<project>/data/ (GitHub API objects, gzipped JSON Lines). Each
+project goes to the address its map gives (a --map file of "<project> <address>" lines, - to
+skip one; without it, the archive's README table). A project with no mirror here becomes one:
+main, its branches, pull requests and tags as the original had them, its address added to
+repos.txt, so the sync follows it if it's still up and keeps it as an archived copy if not. A
+project already mirrored gets the archive's refs it lacks under
+refs/imported/<archive owner>/<archive repo>/<project>/ (cgit shows only branches and tags;
+git clone --mirror gets them). Issues and comments the repo archive lacks are added to
+<ARCHIVE_ROOT>/<owner>/<repo>/issues.json. Nothing is removed, from the archive or anywhere
+else, so once it's done the archive can be blocked without losing anything it carried.
+
+unpack --remove-source deletes the archive for good once every project is unpacked, as block
+--remove does, and comments out its repos.txt line so the sync doesn't fetch it again; it isn't
+blocked, so it can be added back. unpack --block-source also blocks it (category duplicate), so
+gitreflector-add and REPO_SOURCES never add it again. Both refuse, before changing anything,
+while a project has no address or goes to a blocked one; they list what goes (and the archive's
+refs that belong to no project, or to one the map skips) and ask you to type yes. If unpacking
+a project fails, the archive is kept.
+
+trim --apply/--pick, block --remove and unpack --apply move or delete mirrors, so they don't
+run beside the hourly sync or the publish run after it. If one is running, they say which
+(and which step, and for how long) and offer to queue the task: it waits, showing that
+job's progress, and starts by itself when it ends. --wait queues without asking (for
+scripts); with no terminal and no --wait they stop instead. While the sync is fetching, or
+the publish run is going, they also offer to stop it now and start it again when the task is
+done (--interrupt does that without asking): the sync fetches every repo again from the start,
+and a stopped publish run starts over. Not the self-update, a torrent making its snapshot,
+or the short steps before and after the sync's fetching: those it still waits for. A sync
+that starts while the task runs waits for it. Follow every job with: sudo gitreflector-admin log
+
 config only knows the settings in the repository's config.env (installed as
 /usr/local/share/gitreflector/config.env), so a misspelt name is caught; a setting your
-config.env lacks is added with its comment. Settings that setup also writes into nginx,
+config.env lacks is added with its comment. config --fill adds every setting it lacks at
+once, with its default; values already there are never changed. Settings that setup also writes into nginx,
 cgit and the service (DOMAIN, SCHEME, the folders, REPO_LIST, SEED_WITH_TRANSMISSION)
 are changed by running setup again, not here.
 """
+import atexit
+import fcntl
 import fnmatch
+import gzip
+import hashlib
 import json
 import os
 import re
@@ -77,20 +174,23 @@ import shlex
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+import urllib.parse
 from urllib.parse import urlsplit
 
 SECTION = re.compile(r"\[([a-z][a-z0-9-]{0,30})\]\s*([^|]{1,40}?)\s*(?:\|\s*(\S{1,8}))?")
 KEY = re.compile(r"[a-z][a-z0-9-]{0,30}")
-REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}")
+# owner/repo. Owners may have _ and . too: GitHub names cannot, but other git hosts allow them.
+REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}/[A-Za-z0-9._-]{1,100}")
 URL = re.compile(r"(?:https?://|git@)\S+")
 
 
 def config():
     path = os.environ.get("GITREFLECTOR_CONFIG", "/etc/gitreflector/config.env")
-    names = ["REPO_LIST", "CATEGORIES", "TORRENT_ROOT", "MIRROR_ROOT", "STATE_DIR", "TREE_ROOT", "ARCHIVE_ROOT", "AUTO_TRIM"]
+    names = ["REPO_LIST", "CATEGORIES", "TORRENT_ROOT", "MIRROR_ROOT", "STATE_DIR", "TREE_ROOT", "ARCHIVE_ROOT", "AUTO_TRIM", "TRIM_ORIGINAL", "SYNC_JOBS"]
     script = 'set -a; . "$1" >/dev/null; shift; for n; do printf "%s=%s\\0" "$n" "${!n}"; done'
     out = subprocess.run([shutil.which("bash") or "bash", "-c", script, "config", path, *names],
                          capture_output=True, check=True).stdout
@@ -104,18 +204,384 @@ def config():
         "gone": Path(c.get("STATE_DIR") or "/var/lib/gitreflector") / "gone",
         "pending": Path(c.get("STATE_DIR") or "/var/lib/gitreflector") / "trim-pending",
         "auto_trim": (c.get("AUTO_TRIM") or "0").strip() == "1",
+        # Keep the original over its forks, in every trim and --auto (0 = trim --no-original)
+        "trim_original": (c.get("TRIM_ORIGINAL") or "1").strip() != "0",
+        # How many mirrors trim reads or folds at once (the sync's setting)
+        "jobs": max(1, int(c["SYNC_JOBS"])) if (c.get("SYNC_JOBS") or "").strip().isdigit() else 8,
         "meta": Path(c.get("TREE_ROOT") or "/srv/www/tree") / "data" / "meta.json",
         "moved": etc / "moved.txt",
         "blocklist": etc / "blocklist.txt",
+        # Its public copy, served by nginx at /blocklist.txt (gitreflector-tree.inc)
+        "public_blocklist": Path(os.environ.get("GITREFLECTOR_PUBLIC_BLOCKLIST", "/srv/www/home/blocklist.txt")),
+        # The public copy of moved.txt, served at /moved.txt (write_redirects keeps it current)
+        "public_moved": Path(os.environ.get("GITREFLECTOR_PUBLIC_MOVED", "/srv/www/home/moved.txt")),
         "state": Path(c.get("STATE_DIR") or "/var/lib/gitreflector"),
+        # The sync panel's live status, which gitreflector-sync rewrites before every repo
+        "status": Path(c.get("TORRENT_ROOT") or "/srv/www/torrents") / "status.json",
         "cgitrc": Path(os.environ.get("GITREFLECTOR_CGITRC", "/etc/cgitrc")),
         "archive": Path(c.get("ARCHIVE_ROOT") or "/srv/archive"),
         "nginx": Path(os.environ.get("GITREFLECTOR_NGINX_MOVED", "/etc/nginx/gitreflector-moved.inc")),
     }
 
 
+# A progress line at most this often (seconds) in a long trim, so it shows it is moving
+PROGRESS_EVERY = 30
+_progress = {"last": None}
+
+
+def log(msg):
+    print(f"trim: {msg}", flush=True)
+
+
+def progress(msg):
+    """Prints msg if PROGRESS_EVERY seconds have passed since the last one (or since the
+    step began). progress(None) ends a step."""
+    now = time.monotonic()
+    if msg is None:
+        _progress["last"] = None
+    elif _progress["last"] is None:
+        _progress["last"] = now
+    elif now - _progress["last"] >= PROGRESS_EVERY:
+        _progress["last"] = now
+        log(msg)
+
+
+# trim --auto runs in the hourly service, after the sync's last line: what it is doing now,
+# for the "still ..." line it logs every minute, so the journal doesn't go quiet
+AUTO_STEP = {"now": None}
+
+
+def auto_step(text):
+    AUTO_STEP["now"] = text
+
+
+def heartbeat(stop, began):
+    while not stop.wait(60):
+        print(f"trim --auto: still {AUTO_STEP['now'] or 'working'}, {ago(time.monotonic() - began)} so far", flush=True)
+
+
 def plural(n, one, many):
     return f"{n} {one if n == 1 else many}"
+
+
+# The hourly units, in the order they run: the self-update, the sync (with trim --auto after
+# it), then the publish run. While any of them runs, mirrors must not be moved or removed.
+# The torrent counts only while it makes its snapshot (torrent_snapshotting, below).
+HOURLY_UNITS = ("gitreflector-update.service", "gitreflector.service", "gitreflector-publish.service")
+PUBLISH_WHAT = {"github": "saving GitHub releases, issues and repo info", "tree": "building the tree view",
+                "stats": "writing the stats page", "torrent": "publishing the snapshot torrent"}
+
+
+def ago(seconds):
+    s = max(0, int(seconds))
+    if s >= 3600:
+        return f"{s // 3600}h{s % 3600 // 60:02d}m"
+    return f"{s // 60}m{s % 60:02d}s" if s >= 60 else f"{s}s"
+
+
+def unit_running(unit):
+    """How many seconds ago unit started, while it is starting or running; else None. Read
+    from the monotonic clock, which every systemd version has (--timestamp=unix is newer)."""
+    p = subprocess.run(["systemctl", "show", unit, "-p", "ActiveState", "-p", "InactiveExitTimestampMonotonic"],
+                       capture_output=True, text=True)
+    props = dict(l.split("=", 1) for l in p.stdout.splitlines() if "=" in l)
+    if props.get("ActiveState") not in ("active", "activating", "reloading", "deactivating"):
+        return None
+    try:
+        with open("/proc/uptime") as f:
+            up = float(f.read().split()[0])
+        return max(0.0, up - int(props.get("InactiveExitTimestampMonotonic") or 0) / 1e6)
+    except (OSError, ValueError):
+        return 0.0
+
+
+def sync_detail(cfg, ran):
+    """What the running sync is doing, from the sync panel's status.json."""
+    try:
+        st = json.loads(cfg["status"].read_text("utf-8"))
+        started = time.mktime(time.strptime(st["started"], "%Y-%m-%dT%H:%M:%SZ")) - time.timezone
+    except (OSError, ValueError, KeyError, TypeError):
+        return ""
+    if started < time.time() - ran - 5:   # from the run before: this one hasn't reached the fetching yet
+        return "getting ready (new repos from REPO_SOURCES)"
+    if st.get("state") != "running":
+        return "finishing (trim --auto, cgit's groups and Idle dates)"
+    now = f", now {st['current']}" if st.get("current") else ""
+    return f"{st.get('done', 0)} of {st.get('total', '?')} repos done{now}"
+
+
+def publish_detail(cfg, ran):
+    """Which step the running publish run is on, from the file gitreflector-publish keeps."""
+    path = cfg["state"] / "publish-step"
+    try:
+        i, n, step, since = path.read_text("utf-8").split()[:4]
+        if path.stat().st_mtime < time.time() - ran - 5:
+            raise ValueError("left over from an earlier run")
+        return (f"step {i} of {n}, {step} ({PUBLISH_WHAT.get(step, step)}), "
+                f"for the last {ago(time.time() - int(since))}")
+    except (OSError, ValueError):
+        return "archive, tree view, stats, torrent"
+
+
+TORRENT_UNIT = "gitreflector-torrent.service"
+
+
+def torrent_snapshotting(cfg):
+    """While gitreflector-torrent.service builds its snapshot (it reads the mirrors then):
+    what it is doing, for the "has to wait" line; else None. Once the snapshot is made it
+    only checksums that, which takes hours, and mirrors may be moved or removed again. It
+    writes the step before it reads a mirror, and waits for the admin lock after, so a task
+    that sees "checksums" here, or no run at all, can't catch it mid-snapshot."""
+    ran = unit_running(TORRENT_UNIT) if shutil.which("systemctl") else None
+    if ran is None:
+        return None
+    path = cfg["state"] / "torrent-step"
+    try:
+        step, since = path.read_text("utf-8").split()[:2]
+        fresh = path.stat().st_mtime >= time.time() - ran - 5
+    except (OSError, ValueError):
+        step, since, fresh = "", "0", False
+    if fresh and step != "snapshot":
+        return None
+    detail = f"making the snapshot, for the last {ago(time.time() - int(since))}" if fresh and since.isdigit() else "starting"
+    return f"the torrent, running {ago(ran)}: {detail}"
+
+
+def hourly_busy(cfg):
+    """[(name, what it is doing)] for each hourly unit running now: the self-update, the sync,
+    the publish run after it, or the torrent while it makes its snapshot. Each reads and
+    writes the mirrors (or starts the sync), so repos must not be moved or removed under
+    them. [] when none runs, or without systemd."""
+    if not shutil.which("systemctl"):
+        return []
+    busy = []
+    for unit in HOURLY_UNITS:
+        ran = unit_running(unit)
+        if ran is None:
+            continue
+        if unit == "gitreflector-update.service":
+            name, what = "the self-update before the hourly sync", "update.sh --auto"
+        elif unit == "gitreflector.service":
+            name, what = "the hourly sync", sync_detail(cfg, ran)
+        else:
+            name, what = "the publish run", publish_detail(cfg, ran)
+        busy.append((name, f"{name}, running {ago(ran)}" + (f": {what}" if what else "")))
+    torrent = torrent_snapshotting(cfg)
+    if torrent:
+        busy.append(("the torrent", torrent))
+    return busy
+
+
+def admin_lock_path(cfg):
+    return cfg["state"] / "locks" / "admin.lock"
+
+
+def admin_lock_free(cfg):
+    """False while a gitreflector-admin task holds the admin lock (see wait_for_hourly)."""
+    try:
+        fd = os.open(admin_lock_path(cfg), os.O_RDONLY)
+    except OSError:
+        return True
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        return True
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+
+
+ADMIN_LOCK = None   # held until this command exits
+WAIT = False        # --wait: queue behind a running hourly job without asking
+INTERRUPT = False   # --interrupt: stop a running sync or publish run, and start it again after
+SYNC_UNIT, PUBLISH_UNIT = "gitreflector.service", "gitreflector-publish.service"
+
+
+def sync_fetching(cfg, ran):
+    """True while the sync started ran seconds ago is fetching repos (its status.json says
+    running, and is from this run), not adding new repos before or trimming after."""
+    try:
+        st = json.loads(cfg["status"].read_text("utf-8"))
+        started = time.mktime(time.strptime(st["started"], "%Y-%m-%dT%H:%M:%SZ")) - time.timezone
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+    return started >= time.time() - ran - 5 and st.get("state") == "running"
+
+
+def interruptible(cfg):
+    """The units --interrupt may stop, when every hourly job running now is one it may stop;
+    else []. The sync only while it is fetching: stopped then, it only leaves repos it can
+    fetch again (new ones are made in a .partial folder), and the steps after it (trim --auto,
+    cgit's groups, starting the publish run) don't run. The publish run at any step: it
+    writes its files whole and starts over next time. Never the self-update (it installs
+    files), the steps around the sync's fetching (they edit repos.txt and move mirrors), or
+    a torrent making its snapshot. Only as root, with systemd (not in Docker)."""
+    if os.geteuid() != 0 or not Path("/run/systemd/system").is_dir() or not shutil.which("systemctl"):
+        return []
+    if torrent_snapshotting(cfg) or unit_running("gitreflector-update.service") is not None:
+        return []
+    units = []
+    ran = unit_running(SYNC_UNIT)
+    if ran is not None:
+        if not sync_fetching(cfg, ran):
+            return []
+        units.append(SYNC_UNIT)
+    if unit_running(PUBLISH_UNIT) is not None:
+        units.append(PUBLISH_UNIT)
+    return units
+
+
+def locked_repos(cfg):
+    """owner/repo for each per-repo lock someone holds now: the repos the sync is fetching."""
+    held = []
+    folder = cfg["state"] / "locks"
+    for path in folder.glob("*@*.lock") if folder.is_dir() else []:
+        try:
+            fd = os.open(path, os.O_RDONLY)
+        except OSError:
+            continue
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except OSError:
+            held.append(path.name[:-len(".lock")].replace("@", "/", 1))
+        finally:
+            os.close(fd)
+    return held
+
+
+def stop_hourly(cfg, units):
+    """Stops the units (systemctl stop waits for them, 30 seconds at most, then kills), deletes
+    the lock files a killed git fetch leaves in the repos it was fetching (they would make the
+    next fetch of those repos fail), and starts the job again when this command ends: the
+    sync, which starts the publish run itself when it ends, or else the publish run. True if
+    they stopped."""
+    names = " and ".join("the hourly sync" if u == SYNC_UNIT else "the publish run" for u in units)
+    fetching = locked_repos(cfg) if SYNC_UNIT in units else []
+    print(f"Stopping {names}; {'it starts' if len(units) == 1 else 'they start'} again when this is done.", file=sys.stderr)
+    p = subprocess.run(["systemctl", "stop", *units], capture_output=True, text=True)
+    if p.returncode:
+        print(f"could not stop {names}: {(p.stderr or p.stdout).strip()[-300:]}", file=sys.stderr)
+        return False
+    for key in fetching:
+        owner, repo = key.split("/", 1)
+        for name in (f"{repo}.git", f"{repo}.wiki.git"):
+            folder = cfg["mirrors"] / owner / name
+            for lock in folder.rglob("*.lock") if folder.is_dir() else []:
+                try:
+                    lock.unlink()
+                except OSError:
+                    pass
+    again = SYNC_UNIT if SYNC_UNIT in units else PUBLISH_UNIT
+
+    def start_again():
+        if ADMIN_LOCK is not None:   # let go first, so the job doesn't wait for this command
+            os.ftruncate(ADMIN_LOCK, 0)
+            fcntl.flock(ADMIN_LOCK, fcntl.LOCK_UN)
+        what = "the hourly sync" if again == SYNC_UNIT else "the publish run"
+        q = subprocess.run(["systemctl", "start", "--no-block", again], capture_output=True, text=True)
+        if q.returncode:
+            print(f"could not start {what} again ({(q.stderr or q.stdout).strip()[-300:]}); the next hourly run "
+                  f"does it, or now: sudo systemctl start {again}", file=sys.stderr)
+        else:
+            print(f"Started {what} again. Follow it with: sudo gitreflector-admin log", file=sys.stderr)
+    atexit.register(start_again)
+    return True
+
+
+def wait_for_hourly(cfg, task):
+    """Called before a task that moves or deletes mirrors (trim --apply, block --remove, unpack
+    --apply). Says which hourly job is running, if one is, and queues the task behind it:
+    with --wait, or when the operator says so at the prompt, it shows that job's progress
+    until it ends, then goes on. It then holds $STATE_DIR/locks/admin.lock to the end, and
+    the hourly jobs wait for that lock before they start, so none starts under the task."""
+    global ADMIN_LOCK
+    path = admin_lock_path(cfg)
+    fd = None
+    try:
+        if not path.parent.is_dir():
+            path.parent.mkdir(parents=True)
+            st = cfg["state"].stat()
+            os.chown(path.parent, st.st_uid, st.st_gid)
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
+    except OSError:
+        pass   # not root, or no STATE_DIR: the units are still checked
+    tty = sys.stdout.isatty()
+    waiting_since, shown, last_print = None, None, 0.0
+    interrupt = INTERRUPT
+    try:
+        while True:
+            busy = []
+            if fd is not None:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except OSError:
+                    holder = os.pread(fd, 300, 0).decode("utf-8", "replace").strip()
+                    name = f"another gitreflector-admin task ({holder})" if holder else "the hourly sync, starting"
+                    busy = [(name, name)]
+            # Checked with the lock held: a job that starts from now on waits for it
+            busy = busy or hourly_busy(cfg)
+            if not busy:
+                break
+            # Asked only when it matters: at the first look, and while --interrupt waits for a step it may stop
+            stoppable = interruptible(cfg) if (interrupt or waiting_since is None) and \
+                not busy[0][0].startswith("another") else []
+            if interrupt and stoppable and fd is not None:
+                # Stopped with the lock held, so a sync the timer starts meanwhile waits for it
+                os.ftruncate(fd, 0)
+                os.pwrite(fd, f"{task}, pid {os.getpid()}".encode(), 0)
+                if stop_hourly(cfg, stoppable):
+                    interrupt = False
+                    continue
+                interrupt = False   # it said why; wait instead
+            if fd is not None:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            line = "; ".join(w for _, w in busy)
+            if waiting_since is None:
+                print(f"{task} has to wait: {line}.", file=sys.stderr)
+                print("Moving or deleting mirrors while it runs would break that run. "
+                      "Follow it with: sudo gitreflector-admin log", file=sys.stderr)
+                if interrupt:
+                    print("It can't be stopped at this step (--interrupt): waiting until it can be, or it ends.",
+                          file=sys.stderr)
+                elif not WAIT:
+                    if not sys.stdin.isatty():
+                        die("nothing changed. Run it again with --wait to queue it: it starts by itself when that ends"
+                            + (", or --interrupt to stop it now and start it again after." if stoppable else "."))
+                    try:
+                        if stoppable:
+                            answer = input("Queue it, so it starts by itself as soon as that ends (q), or stop that now "
+                                           "and start it again when this is done (s)? [Q/s/n] ")
+                        else:
+                            answer = input("Queue it, so it starts by itself as soon as that ends? [Y/n] ")
+                    except EOFError:
+                        answer = "n"
+                    a = answer.strip().lower()
+                    if stoppable and a in ("s", "stop"):
+                        interrupt = True
+                        continue
+                    if a not in ("", "y", "yes", "q", "queue"):
+                        die("nothing changed")
+                print("Waiting (Ctrl-C stops waiting and changes nothing).", file=sys.stderr)
+                waiting_since = time.time()
+            status = f"waiting {ago(time.time() - waiting_since)}: {line}"
+            if tty:
+                cols = shutil.get_terminal_size((100, 20)).columns
+                print("\r\033[K" + status[:cols - 1], end="", flush=True)
+            elif [n for n, _ in busy] != shown or time.time() - last_print >= 300:
+                print(status, flush=True)   # a log or a pipe: when another job holds it up, or every 5 minutes
+                shown, last_print = [n for n, _ in busy], time.time()
+            time.sleep(5)
+    except KeyboardInterrupt:
+        print("", file=sys.stderr)
+        die("stopped waiting; nothing changed", 130)
+    if waiting_since is not None:
+        print(("\r\033[K" if tty else "") + f"done waiting after {ago(time.time() - waiting_since)}; "
+              f"going on with {task}" + ("\a" if tty else ""), flush=True)
+    if fd is not None:
+        os.ftruncate(fd, 0)
+        os.pwrite(fd, f"{task}, pid {os.getpid()}, since {time.strftime('%H:%M:%SZ', time.gmtime())}".encode(), 0)
+        ADMIN_LOCK = fd
+        atexit.register(os.ftruncate, fd, 0)   # empty again once done: no one holds it
 
 
 def die(msg, code=1):
@@ -151,59 +617,165 @@ def read_repos(path):
 
 BROWSE = {"-", "tree", "blob", "commit", "commits", "issues", "pull", "pulls", "merge_requests", "releases",
           "tags", "branches", "wiki", "wikis", "actions", "src", "archive", "raw", "compare", "network", "graphs"}
-BLOCK_HELP = """# Repos that are never mirrored here: gitreflector-add refuses them, from the command
-# line, a file, --from or REPO_SOURCES. One entry per line; * matches anything.
-#   owner/repo                   that repo, on any git host
-#   owner/*                      every repo of that owner, on any git host
-#   https://host/owner/repo      that repo on that host only
-#   https://host/owner           every repo of that owner on that host
-#   https://host                 everything on that host
-# Change it with gitreflector-admin block and unblock, or by hand.
+BLOCK_HELP = """# Repos that are never mirrored here: gitreflector-add refuses them (typed, from a file,
+# --from or REPO_SOURCES) and the sync skips any still in repos.txt. One per line:
+#
+#   site | owner | repo | address | category | blocked (UTC) | comment
+#
+# site, owner and repo decide what is blocked, and * in them matches anything:
+#   * | owner | repo           that repo, on any git host
+#   * | owner | *              every repo of that owner, on any git host
+#   host | owner | repo        that repo on that host only
+#   host | owner | *           every repo of that owner on that host
+#   host | * | *               everything on that host
+# address is the repo's full address where it is known (- where not). category is one of
+# malware (lures, fake downloads, malware), empty (no commits), placeholder (a stub with no
+# code), spam, duplicate, off-topic, legal (DMCA and the like) or other. The comment says why.
+# gitreflector-admin block and unblock change it and fill in the time; you can edit it by hand.
+# Older lines that are only an entry (owner/repo, or an address) still work;
+# gitreflector-admin block --migrate rewrites them in this form.
 """
+BLOCK_CATEGORIES = {
+    "malware": "lures, fake downloads and malware",
+    "empty": "no commits at all",
+    "placeholder": "a stub README, .gitkeep or LICENSE, no code",
+    "spam": "advertising, SEO pages, auto-commit spam",
+    "duplicate": "a copy of a repo already here (trim folds most copies in instead)",
+    "off-topic": "nothing to do with what this mirror is for",
+    "legal": "taken down: a DMCA notice or another legal request",
+    "other": "anything else (say why in the comment)",
+}
+BLOCK_ALIASES = {"lure": "malware", "lures": "malware", "offtopic": "off-topic", "dmca": "legal", "dupe": "duplicate"}
+ANY_HOST = ("", "*", "-")
 
 
-def block_rule(text):
-    """(host or None, owner, repo), lowered and with * wildcards, for a blocklist entry, or
-    raises ValueError. The same rule as gitreflector-add's."""
-    t = text.strip().strip("<>\"'").lower()
-    m = re.fullmatch(r"(?:ssh://)?git@([^:/]+)[:/](.+)", t)
+def entry_parts(text):
+    """(host or None, owner, repo) for a ban given as owner/repo, host/owner/repo or an address,
+    with * wildcards and the case kept as typed (matching ignores case), or raises ValueError.
+    The parts left out of an address mean every one."""
+    t = text.strip().strip("<>\"'")
+    m = re.fullmatch(r"(?:ssh://)?git@([^:/]+)[:/](.+)", t, re.I)
     if m:
         t = f"https://{m[1]}/{m[2]}"
     host = None
-    if re.match(r"https?://", t):
+    if re.match(r"https?://", t, re.I):
         u = urlsplit(t)
-        host, parts = u.netloc, [p for p in u.path.split("/") if p]
+        host, parts = u.netloc.lower(), [p for p in u.path.split("/") if p]
         if not re.fullmatch(r"[a-z0-9.*-]+(:[0-9]{1,5})?", host or ""):
             raise ValueError("no host name in it")
     else:
         parts = [p for p in t.split("/") if p]
         if len(parts) == 3:
-            host, parts = parts[0], parts[1:]
+            host, parts = parts[0].lower(), parts[1:]
         elif len(parts) != 2:
             raise ValueError("give owner/repo, or an address: https://host/owner/repo, https://host/owner or https://host")
     for i, p in enumerate(parts):
-        if i >= 2 and p in BROWSE:
+        if i >= 2 and p.lower() in BROWSE:
             parts = parts[:i]
             break
     parts = parts[-2:] if len(parts) > 2 else parts + ["*"] * (2 - len(parts))
-    parts[1] = parts[1][:-4] if parts[1].endswith(".git") else parts[1]
-    if not all(re.fullmatch(r"[a-z0-9._*-]{1,100}", p) for p in parts):
+    parts[1] = parts[1][:-4] if parts[1].lower().endswith(".git") else parts[1]
+    if not all(re.fullmatch(r"[A-Za-z0-9._*-]{1,100}", p) for p in parts):
         raise ValueError("a name has characters a repo can't have")
-    return host, parts[0], parts[1]
+    return (None if host in ANY_HOST else host), parts[0], parts[1]
 
 
-def read_blocklist(path):
-    """[(line number, entry, rule or None if it can't be read)] from blocklist.txt."""
+def block_rule(text):
+    """(host or None, owner, repo), lowered and with * wildcards, for a ban, or raises
+    ValueError. The same rule as gitreflector-add's."""
+    h, o, r = entry_parts(text)
+    return h, o.lower(), r.lower()
+
+
+def ban_spec(host, owner, repo):
+    """The shortest way to type a ban again (what block and unblock take): owner/repo for any
+    host, else an address without the parts that are *."""
+    if host is None:
+        return f"{owner}/{repo}"
+    return "https://" + "/".join(p for p in (host, owner, repo) if p != "*") if owner != "*" or repo != "*" else f"https://{host}"
+
+
+class Block:
+    """One line of blocklist.txt: site | owner | repo | address | category | time | comment,
+    or an older line that is only an entry (owner/repo or an address), perhaps with
+    "# blocked <date>" after it. rule is None for a line that can't be read."""
+
+    def __init__(self, n, site, owner, repo, url="-", category="", when="", comment="", old=False):
+        self.n, self.old = n, old
+        self.site, self.owner, self.repo = site or "*", owner, repo
+        self.url, self.category, self.when, self.comment = url or "-", category or "other", when or "-", one_line(comment)
+        try:
+            host = None if self.site.strip() in ANY_HOST else self.site.strip().lower()
+            if host and not re.fullmatch(r"[a-z0-9.*-]+(:[0-9]{1,5})?", host):
+                raise ValueError
+            parts = [owner.strip(), repo.strip().removesuffix(".git")]
+            if not all(re.fullmatch(r"[A-Za-z0-9._*-]{1,100}", p) for p in parts):
+                raise ValueError
+            self.rule = (host, parts[0].lower(), parts[1].lower())
+            self.text = ban_spec(host, *parts)
+        except ValueError:
+            self.rule = None
+            self.text = " | ".join(x for x in (site, owner, repo) if x)
+
+    def line(self):
+        return " | ".join([self.site, self.owner, self.repo, self.url, self.category, self.when, self.comment]).rstrip(" |")
+
+
+def one_line(text):
+    return " ".join((text or "").split())
+
+
+def parse_block(n, line):
+    """A Block for one line of blocklist.txt, or None for a blank or comment line."""
+    if not line.strip() or line.lstrip().startswith("#"):
+        return None
+    f = [x.strip() for x in line.split("|", 6)]
+    if len(f) >= 3:
+        f += [""] * (7 - len(f))
+        return Block(n, f[0], f[1], f[2], f[3], f[4].lower(), f[5], f[6])
+    # An older line: only the entry
+    text, _, note = line.partition("#")
+    text = text.strip()
+    m = re.search(r"blocked (\d{4}-\d\d-\d\d)", note)
+    note = re.sub(r"\s*blocked \d{4}-\d\d-\d\d\s*", " ", note).strip(" #")
+    try:
+        h, o, r = entry_parts(text)
+    except ValueError:
+        b = Block(n, "*", "", "", comment=note, old=True)
+        b.rule, b.text = None, text
+        return b
+    return Block(n, h or "*", o, r, ban_spec(h, o, r) if h else "-", "other", m[1] if m else "", note, old=True)
+
+
+def read_blocks(path):
+    """[Block] from blocklist.txt."""
     out = []
     if path.is_file():
         for n, line in enumerate(path.read_text("utf-8").splitlines(), 1):
-            text = line.split("#", 1)[0].strip()
-            if text:
-                try:
-                    out.append((n, text, block_rule(text)))
-                except ValueError:
-                    out.append((n, text, None))
+            b = parse_block(n, line)
+            if b:
+                out.append(b)
     return out
+
+
+def publish_blocklist(cfg):
+    """Copies blocklist.txt to where nginx serves it (/blocklist.txt), so anyone can see what
+    this mirror leaves out and why. With none yet, the copy is only the explanation."""
+    dest = cfg["public_blocklist"]
+    if not dest.parent.is_dir():
+        return False
+    src = cfg["blocklist"]
+    text = src.read_text("utf-8") if src.is_file() else BLOCK_HELP + "#\n# Nothing is blocked.\n"
+    tmp = dest.with_name(f".{dest.name}.tmp")
+    try:
+        with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, dest)
+    except OSError as e:
+        print(f"PROBLEM  could not publish {dest}: {e}")
+        return False
+    return True
 
 
 def covers(rule, url):
@@ -220,9 +792,11 @@ def covers(rule, url):
 class Categories:
     """categories.txt, kept line by line so comments and blank lines survive edits."""
 
-    def __init__(self, path):
+    def __init__(self, path, text=None):
         self.path = path
-        self.lines = path.read_text("utf-8").splitlines() if path.is_file() else []
+        if text is None:
+            text = path.read_text("utf-8") if path.is_file() else ""
+        self.lines = text.splitlines()
 
     def sections(self):
         """[(line index, key, label, icon)] in file order."""
@@ -314,6 +888,8 @@ def cmd_categories(cfg, args):
         return 0
     if args and args[0] == "auto":
         return categories_auto(cfg, cats, args[1:])
+    if args and args[0] == "import":
+        return categories_import(cfg, cats, args[1:])
     if args and args[0] in ("up", "down", "top", "bottom"):
         if len(args) not in (2, 3) or (len(args) == 3 and (args[0] in ("top", "bottom") or not args[2].isdigit())):
             die(f"usage: gitreflector-admin categories {args[0]} KEY" + (" [N]" if args[0] in ("up", "down") else ""), 2)
@@ -335,7 +911,7 @@ def cmd_categories(cfg, args):
         print(f"moved [{key}] to place {place + 1} of {len(keys)}. The tree view and cgit show it after the next hourly build.\n")
     if args:
         die("usage: gitreflector-admin categories [add KEY \"Label\" [ICON] | up KEY [N] | down KEY [N] | top KEY | bottom KEY"
-            " | auto [--apply | --pick]]", 2)
+            " | auto [--apply | --pick] | import FILE [-n] [--no-regroup]]", 2)
     if not cats.lines:
         print(f"no categories yet ({cfg['categories']}). Make one with: sudo gitreflector-admin categories add KEY \"Label\"")
     members, seen = cats.members(), set()
@@ -434,6 +1010,134 @@ def categories_auto(cfg, cats, args):
     return 0
 
 
+def categories_import(cfg, old, args):
+    """Replaces categories.txt with another file, after checking it: lines that would be
+    ignored, keys used twice or no category at all stop it. Repo addresses are turned into
+    owner/repo. The old file is kept next to it, and cgit is regrouped at once."""
+    dry, regroup = "-n" in args, "--no-regroup" not in args
+    rest = [a for a in args if a not in ("-n", "--no-regroup")]
+    if len(rest) != 1 or (rest[0].startswith("-") and rest[0] != "-"):
+        die("usage: gitreflector-admin categories import FILE [-n] [--no-regroup]   (FILE - reads stdin)", 2)
+    src, dest = rest[0], cfg["categories"]
+    if src == "-":
+        raw = sys.stdin.buffer.read()
+    else:
+        f = Path(src)
+        if not f.is_file():
+            die(f"no file {src}")
+        if dest.exists() and f.resolve() == dest.resolve():
+            die(f"{src} is the categories.txt in use; give another file")
+        raw = f.read_bytes()
+    try:
+        text = raw.decode("utf-8-sig")   # a BOM from a Windows editor is dropped
+    except UnicodeDecodeError as e:
+        die(f"{src}: not UTF-8 text (byte {e.start}); save it as UTF-8 and try again")
+    new = Categories(dest, text.replace("\r\n", "\n").replace("\r", "\n"))
+
+    problems, notes, key = [], [], None
+    for i, line in enumerate(new.lines):
+        body, _, comment = line.partition("#")
+        t = body.strip()
+        if t and not SECTION.fullmatch(t) and not REPO.fullmatch(t) and URL.fullmatch(t) and owner_repo(t):
+            r = owner_repo(t)
+            new.lines[i] = r + (f"  #{comment}" if comment else "")
+            notes.append(f"line {i + 1}: {t} is written as {r}")
+            t = r
+        if not t:
+            continue
+        m = SECTION.fullmatch(t)
+        if m:
+            key = m[1]
+        elif not REPO.fullmatch(t):
+            hint = " (a label is up to 40 characters, an icon up to 8)" if t.startswith("[") else ""
+            problems.append(f"line {i + 1}: {t!r} is neither a [key] Label line nor owner/repo{hint}")
+        elif key is None:
+            problems.append(f"line {i + 1}: {t} comes before the first [key] Label line, so it is in no category")
+    heads = new.sections()
+    keys = [k for _, k, *_ in heads]
+    if not heads:
+        problems.append("it has no [key] Label line, so it would put every repo under Other")
+    for k in sorted({k for k in keys if keys.count(k) > 1}):
+        problems.append(f"[{k}] is there {keys.count(k)} times; only the first would count")
+    in_list = {r.lower() for _, _, r, active in read_repos(cfg["repos"]) if active and r}
+    first, missing = {}, []
+    for k, rs in new.members().items():
+        for i, r in rs:
+            if r.lower() in first:
+                notes.append(f"line {i + 1}: {r} is also in [{first[r.lower()]}], which wins")
+            else:
+                first[r.lower()] = k
+                if in_list and r.lower().removesuffix(".wiki") not in in_list:   # a wiki: its repo
+                    missing.append(r)
+    if missing:
+        notes.append(f"{plural(len(missing), 'repo is', 'repos are')} not in {cfg['repos'].name} (kept, in case you add them): "
+                     + ", ".join(missing[:5]) + (" ..." if len(missing) > 5 else ""))
+    for p in problems:
+        print(f"PROBLEM  {p}")
+    for p in notes:
+        print(f"note     {p}")
+    if problems:
+        die(f"\n{src}: {plural(len(problems), 'problem', 'problems')}; nothing changed. Fix them and import it again.")
+
+    # What changes, against the file in use
+    def place(cats):
+        out = {}
+        for k, rs in cats.members().items():
+            for _, r in rs:
+                out.setdefault(r.lower(), (r, k))
+        return out
+    was, now = place(old), place(new)
+    was_heads = {k: (lab, icon) for _, k, lab, icon in old.sections()}
+    added = [k for k in dict.fromkeys(keys) if k not in was_heads]
+    dropped = [k for k in was_heads if k not in keys]
+    relabelled = [k for _, k, lab, icon in heads if k in was_heads and was_heads[k] != (lab, icon)]
+    order = [k for k in dict.fromkeys(keys) if k in was_heads] != [k for k in was_heads if k in keys]
+    moved = [(now[r][0], was[r][1], now[r][1]) for r in now if r in was and was[r][1] != now[r][1]]
+    sorted_in = [now[r][0] for r in now if r not in was]
+    left = [was[r][0] for r in was if r not in now]
+    print(f"{src}: {plural(len(dict.fromkeys(keys)), 'category', 'categories')}, {plural(len(now), 'repo', 'repos')} sorted.")
+    for what, items in (("new categories", [f"[{k}]" for k in added]), ("categories dropped", [f"[{k}]" for k in dropped]),
+                        ("labels or icons changed", [f"[{k}]" for k in relabelled]),
+                        ("repos moved", [f"{r} [{a}] -> [{b}]" for r, a, b in moved]),
+                        ("repos put in a category", sorted_in),
+                        ("repos no longer in any category (they go under Other)", left)):
+        if items:
+            print(f"  {len(items)} {what}: " + ", ".join(items[:8]) + (" ..." if len(items) > 8 else ""))
+    if order:
+        print("  the categories are in a new order")
+    if old.lines == new.lines:
+        print("It is the same as the categories.txt in use; nothing to do.")
+        return 0
+    if dry:
+        print(f"\n-n: nothing written. Run it again without -n to replace {dest}.")
+        return 0
+
+    if dest.is_file():
+        bak = dest.with_name(f"{dest.name}.{time.strftime('%Y%m%d-%H%M%S')}.bak")
+        shutil.copy2(dest, bak)
+        new.save()   # into the same file: its owner and mode stay
+    else:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        new.save()
+        os.chmod(dest, 0o644)
+        bak = None
+    print(f"\nWrote {dest}" + (f" (the old one is {bak.name})." if bak else "."))
+    if not regroup:
+        print("The tree view and cgit show it after the next hourly build.")
+        return 0
+    tree = shutil.which("gitreflector-tree") or "/usr/local/bin/gitreflector-tree"
+    if not cfg["mirrors"].is_dir() or not Path(tree).is_file():
+        print("No mirrors or no gitreflector-tree here: the next hourly build groups them.")
+        return 0
+    r = subprocess.run([*as_owner(cfg["mirrors"]), tree, "--sections"])
+    if r.returncode:
+        print("cgit could not be regrouped now; the next hourly build does it.", file=sys.stderr)
+        return 1
+    empty_cgit_cache(cfg)
+    print("cgit is regrouped. The tree view shows the new categories after the next hourly build.")
+    return 0
+
+
 def cmd_move(cfg, args):
     if len(args) < 2:
         die("usage: gitreflector-admin move KEY owner/repo ...", 2)
@@ -502,15 +1206,28 @@ def cmd_check(cfg, args):
     for n, u, r, a in entries:
         if not a and r and r.lower() in by_key:
             notes.append(f"repos.txt line {n}: {r} is both commented out and listed")
-    blocks = read_blocklist(cfg["blocklist"])
-    for b, text, rule in blocks:
-        if rule is None:
-            problems.append(f"blocklist.txt line {b}: {text!r} is not owner/repo or an address; it blocks nothing")
+    retired = {o.lower(): k for o, k in read_moved(cfg["moved"]).items()}
     for n, u, r in active:
-        hit = next(((b, text) for b, text, rule in blocks if covers(rule, u)), None)
+        if r and r.lower() in retired:
+            problems.append(f"repos.txt line {n}: {r} was trimmed into {retired[r.lower()]} (moved.txt) but is listed again; "
+                            "the sync skips it. Comment the line out, or to mirror it on its own again, delete its line "
+                            "in moved.txt and run gitreflector-admin trim --redirects")
+    blocks = read_blocks(cfg["blocklist"])
+    for b in blocks:
+        if b.rule is None:
+            problems.append(f"blocklist.txt line {b.n}: {b.text!r} is not site | owner | repo, owner/repo or an address; "
+                            "it blocks nothing")
+        elif b.category not in BLOCK_CATEGORIES:
+            notes.append(f"blocklist.txt line {b.n}: category {b.category!r} is not one of {', '.join(BLOCK_CATEGORIES)}")
+    old = [b for b in blocks if b.old and b.rule]
+    if old:
+        notes.append(f"blocklist.txt: {plural(len(old), 'line is', 'lines are')} only an entry, with no category or time; "
+                     "sudo gitreflector-admin block --migrate fills in the fields")
+    for n, u, r in active:
+        hit = next((b for b in blocks if covers(b.rule, u)), None)
         if hit:
-            problems.append(f"repos.txt line {n}: {u} is blocked (blocklist.txt line {hit[0]}: {hit[1]}) but still fetched; "
-                            f"sudo gitreflector-admin block {shlex.quote(hit[1])} freezes it")
+            problems.append(f"repos.txt line {n}: {u} is blocked (blocklist.txt line {hit.n}: {hit.text}) but still fetched; "
+                            f"sudo gitreflector-admin block {shlex.quote(hit.text)} freezes it")
 
     cats = Categories(cfg["categories"])
     in_list = {r.lower() for _, _, r, _ in entries if r}
@@ -524,7 +1241,7 @@ def cmd_check(cfg, args):
                 notes.append(f"categories.txt line {i + 1}: {r} is also in [{first[r.lower()]}], which wins")
                 continue
             first[r.lower()] = key
-            if r.lower() not in in_list:
+            if r.lower().removesuffix(".wiki") not in in_list:   # owner/repo.wiki: its repo's wiki
                 notes.append(f"categories.txt line {i + 1}: {r} is in [{key}] but not in repos.txt")
     for i, line in enumerate(cats.lines):
         text = line.split("#", 1)[0].strip()
@@ -623,6 +1340,8 @@ AT_SETUP = {"DOMAIN", "SCHEME", "MIRROR_ROOT", "SNAPSHOT_ROOT", "TORRENT_ROOT", 
             "STATE_DIR", "REPO_LIST", "SEED_WITH_TRANSMISSION"}
 # Written into the homepage when it is made: changing one puts a new page up
 HOMEPAGE = {"SITE_TITLE", "SITE_SUBTITLE", "DONATIONS"}
+# Written into nginx by tools/install-security.sh, which setup and every update run
+SECURITY = {"HSTS_MAX_AGE", "BEHIND_CLOUDFLARE"}
 ON = {"1", "on", "yes", "true", "enable", "enabled"}
 OFF = {"0", "off", "no", "false", "disable", "disabled"}
 DOCKER_TAIL = "# Docker: settings given to the container"
@@ -694,6 +1413,8 @@ def cmd_config(cfg, args):
     text = path.read_text("utf-8")
     lines = text.splitlines()
     have, known = settings_in(lines), example_config()
+    if args and args[0] == "--fill":
+        return config_fill(path, text, lines, have, known)
     force = "--force" in args
     args = [a for a in args if a != "--force"]
 
@@ -755,7 +1476,7 @@ def cmd_config(cfg, args):
     if key in AT_SETUP and not force:
         die(f"{key} is also written into nginx, cgit and the service at setup, so changing it here alone "
             "would leave them out of step. Change it in your checkout's config.env and run setup again "
-            "(sudo ./setup-debian.sh or ./setup-fedora.sh). Add --force to change only config.env.")
+            "(sudo ./setup.sh). Add --force to change only config.env.")
 
     if new is None:   # back to the default: comment it out
         if not s or not s["on"]:
@@ -776,6 +1497,26 @@ def cmd_config(cfg, args):
             lines[at:at] = block + ([""] if at < len(lines) else [])
         said = f"{key}={new}" + (f" (was {current})" if s and s["on"] and current else "")
 
+    write_config(path, lines)
+    now = effective(path, key)
+    if now is None:   # bash can't read it any more: put it back
+        path.write_text(text, "utf-8", newline="\n")
+        die(f"{path} didn't read back cleanly after the change; it's as it was")
+    print(said)
+    if new is not None and now != new:
+        print(f"note: the scripts still see {now!r}: a later line in {path}, or the container's environment, sets it")
+    if key in HOMEPAGE or key.startswith("DONATE_"):
+        return homepage_again()
+    if key in SECURITY:
+        print("It takes effect when nginx is set up again: sudo tools/install-security.sh in your")
+        print("git-reflector checkout (the next update runs it too).")
+        return 0
+    print("It takes effect at the next hourly run.")
+    return 0
+
+
+def write_config(path, lines):
+    """Replace config.env with lines, keeping its owner and mode, in one step."""
     tmp = path.with_name(".config.env.tmp")
     tmp.write_text("\n".join(lines) + "\n", "utf-8", newline="\n")
     st = path.stat()
@@ -786,16 +1527,45 @@ def cmd_config(cfg, args):
         except PermissionError:
             pass
     os.replace(tmp, path)
-    now = effective(path, key)
-    if now is None:   # bash can't read it any more: put it back
+
+
+# Never filled in: setup writes them, and the example's values (git.example.com) would be wrong
+NOT_FILLED = {"DOMAIN", "SCHEME"}
+
+
+def config_fill(path, text, lines, have, known):
+    """config --fill (update.sh runs it): add each setting of the repository's config.env
+    that this one lacks, with its comment and the example's value, so new settings show up
+    with their defaults. A setting already there, set, empty or commented out, is left as it
+    is; settings commented out in the example are added commented out."""
+    if not known:
+        die("no copy of the repository's config.env was found, so there is nothing to fill in from")
+    in_docker = any(l.startswith(DOCKER_TAIL) for l in lines) or Path("/usr/local/lib/gitreflector/entrypoint").exists()
+    skip = NOT_FILLED | ({"AUTO_UPDATE"} if in_docker else set())   # a new image is the container's update
+    missing = sorted((k for k in known if k not in have and k not in skip), key=lambda k: known[k]["line"])
+    if not missing:
+        print(f"every setting is in {path}")
+        return 0
+    block = ["", f"# Added {time.strftime('%Y-%m-%d', time.gmtime())} by gitreflector-admin config --fill (run by update.sh):",
+             "# settings git-reflector has gained since this file was written, at their defaults"]
+    last_help = None
+    for key in missing:
+        k = known[key]
+        if k["help"] != last_help:   # SAVE_RELEASES, SAVE_ISSUES and SAVE_FORKS share one comment
+            block += [""] + k["help"]
+            last_help = k["help"]
+        block.append(f"{'' if k['on'] else '#'}{key}={k['value']}")
+    at = next((i for i, l in enumerate(lines) if l.startswith(DOCKER_TAIL)), len(lines))
+    if at == 0 or not lines[at - 1].strip():
+        block = block[1:]
+    new = lines[:at] + block + ([""] if at < len(lines) else []) + lines[at:]
+    write_config(path, new)
+    if effective(path, "DOMAIN") is None:   # bash can't read it any more: put it back
         path.write_text(text, "utf-8", newline="\n")
-        die(f"{path} didn't read back cleanly after the change; it's as it was")
-    print(said)
-    if new is not None and now != new:
-        print(f"note: the scripts still see {now!r}: a later line in {path}, or the container's environment, sets it")
-    if key in HOMEPAGE or key.startswith("DONATE_"):
-        return homepage_again()
-    print("It takes effect at the next hourly run.")
+        die(f"{path} didn't read back cleanly with the new settings; it's as it was")
+    for key in missing:
+        k = known[key]
+        print(f"added {key}={unquote(k['value'])}" if k["on"] else f"added {key} (commented out, as in the example)")
     return 0
 
 
@@ -859,9 +1629,40 @@ def nginx_redirects(moved):
     return "\n".join(out)
 
 
+MOVED_HELP = """# Repos this mirror folded into another copy of the same work (gitreflector-admin trim).
+# One per line: the retired repo, the copy kept, and when. Every branch and tag of the
+# retired repo is kept in that copy, under refs/forks/<owner>/<repo>/, and its addresses
+# on this site lead there. A retired repo is not fetched on its own any more.
+#
+"""
+
+
+def publish_moved(cfg):
+    """Copies the entries of moved.txt to where nginx serves them (/moved.txt), so anyone can
+    see which repos were folded into which. Comment lines (notes by hand) are left out."""
+    dest = cfg["public_moved"]
+    if not dest.parent.is_dir():
+        return False
+    src = cfg["moved"]
+    lines = [l.rstrip() for l in src.read_text("utf-8", "replace").splitlines()] if src.is_file() else []
+    lines = [l for l in lines if l.split("#", 1)[0].strip()]
+    text = MOVED_HELP + ("".join(l + "\n" for l in lines) if lines else "# No repos have been retired.\n")
+    tmp = dest.with_name(f".{dest.name}.tmp")
+    try:
+        with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, dest)
+    except OSError as e:
+        print(f"PROBLEM  could not publish {dest}: {e}")
+        return False
+    return True
+
+
 def write_redirects(cfg):
     """Writes the nginx include from moved.txt, checks the config and reloads nginx. A config
-    that fails the check is put back as it was."""
+    that fails the check is put back as it was. Publishes moved.txt at /moved.txt too."""
+    publish_moved(cfg)
     moved = read_moved(cfg["moved"])
     path = cfg["nginx"]
     if not path.parent.is_dir():
@@ -905,8 +1706,9 @@ def as_owner(folder):
     return []
 
 
-def git_out(folder, *args):
-    p = subprocess.run([*as_owner(folder), "git", "--git-dir", str(folder), *args], capture_output=True)
+def git_out(folder, *args, input=None):
+    p = subprocess.run([*as_owner(folder), "git", "--git-dir", str(folder), *args], capture_output=True,
+                       input=input.encode() if input is not None else None)
     if p.returncode:
         raise RuntimeError(p.stderr.decode("utf-8", "replace").strip()[-400:])
     return p.stdout.decode("utf-8", "replace")
@@ -917,10 +1719,19 @@ def ref_part(name):
     return "_" + name if name.startswith(".") or name.endswith(".lock") else name
 
 
-def trim_plan(cfg):
+def tips_key(lines):
+    """A key for the set of commits a repo's refs point to (and its replace refs, by name)."""
+    tips = sorted({l.split(" ", 1)[0] for l in lines} | {l for l in lines if " refs/replace/" in l})
+    return hashlib.sha256("\n".join(tips).encode()).hexdigest()[:32]
+
+
+def trim_plan(cfg, only=None, original=False):
     """[(keep, [(retire, kind)])] from the last tree build's findings: a repo whose main
     line is the same as another's, or wholly in another, goes to the copy with the most
-    history among all those that hold it."""
+    history among all those that hold it. With only (a set of lowercase names), the copy
+    to keep is worked out just for those repos (trim --auto: the new ones). With original,
+    the original (the repo the others were forked from) comes first among the copies still
+    fetched, even with fewer commits."""
     if not cfg["meta"].is_file():
         die(f"no {cfg['meta']}: the tree view hasn't been built yet")
     meta = json.loads(cfg["meta"].read_text("utf-8"))
@@ -931,11 +1742,52 @@ def trim_plan(cfg):
         if d.get("kind") in ("same", "copy"):
             holds[name] = [o for o in d.get("of", []) if o in repos]
     if not holds:
-        return [], {}, {"reach": {}, "score": None, "repos": repos}
+        return [], {}, {"reach": {}, "score": None, "origin": None, "repos": repos}
     listed = {r.lower() for _, _, r, active in read_repos(cfg["repos"]) if active and r}
     gone = {m.name.replace("@", "/", 1).lower() for m in cfg["gone"].iterdir()} if cfg["gone"].is_dir() else set()
     facts = {}
     label = {x.get("key"): x.get("label") for x in meta.get("sections") or [] if isinstance(x, dict)}
+    # Counting every commit of a big repo takes a while, and most repos don't change between
+    # runs: the counts are kept with the refs they were made from, and reused while those
+    # stay the same.
+    cache_file = cfg["state"] / "trim-counts.json"
+    try:
+        cache = json.loads(cache_file.read_text("utf-8"))
+        cache = cache if isinstance(cache, dict) else {}
+    except (OSError, ValueError):
+        cache = {}
+    fresh = {}
+    # The commit count depends only on which commits the branches and tags point to, not on
+    # their names or the repo: copies of a repo at the same commits (dozens, for some
+    # projects) are counted once, and a new copy reuses the count of one already here.
+    by_tips = {e[3]: e[1] for e in cache.values() if isinstance(e, list) and len(e) == 4}
+    tip_locks, tip_lock = {}, threading.Lock()
+
+    def counts(name, folder):
+        """(commits, branches) on the repo's branches and tags."""
+        out = git_out(folder, "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads", "refs/tags", "refs/replace")
+        lines = out.splitlines()
+        # refs/replace changes what git log sees, so it is part of the tips (not of the key)
+        refs = "".join(l + "\n" for l in lines if " refs/replace/" not in l)
+        key = hashlib.sha256(refs.encode()).hexdigest()
+        branches = sum(1 for l in lines if " refs/heads/" in l)
+        tips = tips_key(lines)
+        hit = cache.get(name)
+        if isinstance(hit, list) and len(hit) in (3, 4) and hit[0] == key and \
+                (hit[3] == tips if len(hit) == 4 else len(lines) == refs.count("\n")):
+            fresh[name] = [key, hit[1], hit[2], tips]
+            with tip_lock:
+                by_tips.setdefault(tips, hit[1])
+            return hit[1], hit[2]
+        with tip_lock:
+            lock = tip_locks.setdefault(tips, threading.Lock())
+        with lock:   # one count at a time for the same commits; the others wait and reuse it
+            commits = by_tips.get(tips)
+            if commits is None:
+                commits = int(git_out(folder, "rev-list", "--count", "--branches", "--tags").strip() or 0)
+                by_tips[tips] = commits
+        fresh[name] = [key, commits, branches, tips]
+        return commits, branches
 
     def score(name):
         """Higher is the better copy to keep: still fetched, most commits, most branches,
@@ -943,8 +1795,7 @@ def trim_plan(cfg):
         if name not in facts:
             folder = cfg["mirrors"] / f"{name}.git"
             try:
-                commits = int(git_out(folder, "rev-list", "--count", "--branches", "--tags").strip() or 0)
-                branches = len(git_out(folder, "for-each-ref", "--format=x", "refs/heads").split())
+                commits, branches = counts(name, folder)
                 born = (folder / "description").stat().st_mtime if (folder / "description").exists() else folder.stat().st_mtime
             except (RuntimeError, OSError):
                 commits, branches, born = -1, 0, time.time()
@@ -962,6 +1813,20 @@ def trim_plan(cfg):
                            "key": (alive, commits, branches, r.get("latest") or 0, -born, name.lower())}
         return facts[name]["key"]
 
+    def origin(name):
+        """How sure it is that this copy is the original, from what the repo archive saved of
+        its git host (GitHub only): 4 not a fork, and others here are forks of it; 3 not a
+        fork; 2 not known; 1 a fork that others here are forks of; 0 a fork."""
+        h = facts[name]["host"]
+        if "fork" not in h:
+            return 2
+        return (1 if h["fork"] else 3) + (name.lower() in parents)
+
+    def rank(name):
+        """score, with the original first among the copies still fetched (original=True)."""
+        k = score(name)
+        return (k[0], origin(name)) + k[1:] if original else k
+
     keep_of, reach = {}, {}
     for name in holds:
         seen, stack = {name}, [name]
@@ -971,16 +1836,39 @@ def trim_plan(cfg):
                 if o not in seen:
                     seen.add(o)
                     stack.append(o)
+    # The facts of every copy that will be compared, a few repos at a time
+    wanted = [n for n in holds if only is None or n.lower() in only]
+    needed = {o for n in wanted for o in reach[n] if (cfg["mirrors"] / f"{o}.git").is_dir()}
+    if len(needed) > 50:
+        log(f"reading {plural(len(needed), 'mirror', 'mirrors')} that hold copies, {cfg['jobs']} at once")
+    auto_step(f"reading {plural(len(needed), 'mirror', 'mirrors')} to pick the copy to keep (0 done)")
+    with ThreadPoolExecutor(cfg["jobs"]) as pool:
+        for i, _ in enumerate(pool.map(score, sorted(needed)), 1):
+            auto_step(f"reading {plural(len(needed), 'mirror', 'mirrors')} to pick the copy to keep ({i} done)")
+            progress(f"read {i} of {len(needed)} mirrors")
+    progress(None)
+    # The repos here that the others were forked from, for origin()
+    parents = {f["host"]["parent"].lower() for f in facts.values() if isinstance(f["host"].get("parent"), str)}
+    for name in wanted:
         if not (cfg["mirrors"] / f"{name}.git").is_dir():
             continue
-        best = max((n for n in seen if (cfg["mirrors"] / f"{n}.git").is_dir()), key=score)
+        best = max((n for n in reach[name] if (cfg["mirrors"] / f"{n}.git").is_dir()), key=rank)
         if best != name and facts[best]["commits"] >= 0:
             keep_of[name] = best
     groups = {}
     for name, keep in keep_of.items():
         groups.setdefault(keep, []).append((name, repos[name]["dup"]["kind"]))
     plan = sorted(((k, sorted(v, key=lambda x: x[0].lower())) for k, v in groups.items()), key=lambda g: g[0].lower())
-    return plan, facts, {"reach": reach, "score": score, "repos": repos}
+    if fresh and any(cache.get(n) != v for n, v in fresh.items()):
+        try:   # keep the counts of repos not looked at this time too
+            tmp = cache_file.with_name(".trim-counts.json.tmp")
+            with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+                json.dump({**cache, **fresh}, f, separators=(",", ":"))
+            os.chmod(tmp, 0o644)
+            os.replace(tmp, cache_file)
+        except OSError:
+            pass
+    return plan, facts, {"reach": reach, "score": rank, "origin": origin, "repos": repos}
 
 
 def day(t):
@@ -1085,28 +1973,142 @@ def pick(plan, facts):
     return chosen
 
 
-def retire(cfg, old, new, stamp):
-    """Folds old into new and retires it. Returns an error message, or None."""
-    if not (REPO.fullmatch(old) and REPO.fullmatch(new)):
-        return "not a plain owner/repo name; left as it was"
-    src, dst = cfg["mirrors"] / f"{old}.git", cfg["mirrors"] / f"{new}.git"
-    owner, name = old.split("/")
-    prefix = f"refs/forks/{ref_part(owner)}/{ref_part(name)}/"
+def fold(cfg, new, olds):
+    """Fetches every ref of each repo in olds into new, under refs/forks/<owner>/<repo>/, and
+    checks they all arrived. Only git work in new: nothing is moved or listed.
+    Returns {old: error message or None}."""
+    out = {}
+    if not REPO.fullmatch(new):
+        return {old: "not a plain owner/repo name; left as it was" for old in olds}
+    dst = cfg["mirrors"] / f"{new}.git"
+    prefix, theirs = {}, {}
+    for old in olds:
+        if not REPO.fullmatch(old):
+            out[old] = "not a plain owner/repo name; left as it was"
+            continue
+        owner, name = old.split("/")
+        prefix[old] = f"refs/forks/{ref_part(owner)}/{ref_part(name)}/"
+        try:
+            theirs[old] = dict(l.split(" ", 1)[::-1] for l in git_out(
+                cfg["mirrors"] / f"{old}.git", "for-each-ref", "--format=%(objectname) %(refname)").splitlines())
+        except RuntimeError as e:
+            out[old] = f"could not fold it into {new}: {e}"
+    todo = list(theirs)
+    if not todo:
+        return out
+    hub = None
     try:
-        git_out(dst, "-c", f"safe.directory={src}", "fetch", "--quiet", "--no-tags", str(src), f"+refs/*:{prefix}*")
-        theirs = dict(l.split(" ", 1)[::-1] for l in git_out(src, "for-each-ref", "--format=%(objectname) %(refname)").splitlines())
-        ours = dict(l.split(" ", 1)[::-1] for l in git_out(dst, "for-each-ref", "--format=%(objectname) %(refname)", prefix).splitlines())
-    except RuntimeError as e:
-        return f"could not fold it into {new}: {e}"
-    missing = [r for r, oid in theirs.items() if ours.get(prefix + r[len("refs/"):]) != oid]
-    if missing:
-        return f"{len(missing)} of its refs didn't arrive in {new} (first: {missing[0]}); left as it was"
+        if len(todo) == 1:
+            src = cfg["mirrors"] / f"{todo[0]}.git"
+            git_out(dst, "-c", f"safe.directory={src}", "fetch", "--quiet", "--no-tags", str(src), f"+refs/*:{prefix[todo[0]]}*")
+        else:
+            # Several copies into one mirror: one fetch for them all. A fetch reads every ref the
+            # mirror has, and each copy folded in adds its refs (thousands, for a copy with many
+            # pull requests), so one fetch per copy got slower with each one. They are fetched
+            # from a scratch repo that holds each copy's refs under its own number and borrows
+            # the copies' objects: the refs and objects that arrive are the same. It is hidden
+            # (a dot folder, like .attic), so cgit, the tree view and the torrent skip it.
+            hub = cfg["mirrors"] / f".trim-fold-{os.getpid()}-{threading.get_ident()}.git"
+            rm_tree(hub)
+            who = as_owner(dst)
+            p = subprocess.run([*who, "git", "init", "--quiet", "--bare", str(hub)], capture_output=True)
+            if p.returncode:
+                raise RuntimeError(p.stderr.decode("utf-8", "replace").strip()[-400:])
+            alternates = hub / "objects" / "info" / "alternates"
+            with open(alternates, "w", encoding="utf-8", newline="\n") as f:
+                f.write("".join(f"{(cfg['mirrors'] / f'{old}.git' / 'objects').resolve()}\n" for old in todo))
+            st = dst.stat()
+            if who:
+                os.chown(alternates, st.st_uid, st.st_gid)
+            refs = sorted((f"refs/f/{k}/{ref[len('refs/'):]}".encode(), oid)
+                          for k, old in enumerate(todo) for ref, oid in theirs[old].items())
+            if (hub / "refs").is_dir() and not (hub / "reftable").exists() and "refstorage" not in \
+                    (hub / "config").read_text("utf-8", "replace").lower():
+                # One packed-refs file instead of one file per ref (tens of thousands, for a
+                # project with dozens of copies): this scratch repo is ours alone, and is
+                # deleted when the fetch is done
+                with open(hub / "packed-refs", "wb") as f:
+                    f.write(b"# pack-refs with: sorted \n" + b"".join(f"{oid} ".encode() + r + b"\n" for r, oid in refs))
+                if who:
+                    os.chown(hub / "packed-refs", st.st_uid, st.st_gid)
+            else:   # a newer kind of ref store: let git write them
+                git_out(hub, "update-ref", "--stdin", input="".join(f"create {r.decode()} {oid}\n" for r, oid in refs))
+            git_out(dst, "-c", f"safe.directory={hub}", "fetch", "--quiet", "--no-tags", str(hub),
+                    *(f"+refs/f/{k}/*:{prefix[old]}*" for k, old in enumerate(todo)))
+        ours = dict(l.split(" ", 1)[::-1] for l in git_out(
+            dst, "for-each-ref", "--format=%(objectname) %(refname)", *(prefix[old] for old in todo)).splitlines())
+    except (RuntimeError, OSError) as e:
+        if hub is None:
+            return {**out, **{old: f"could not fold it into {new}: {e}" for old in todo}}
+        # One broken copy fails the fetch for them all: fold them one by one instead, so
+        # only that one is reported and left as it was
+        rm_tree(hub)
+        hub = None
+        for old in todo:
+            out.update(fold(cfg, new, [old]))
+        return out
+    finally:
+        if hub is not None:
+            rm_tree(hub)
+    for old in todo:
+        missing = [r for r, oid in theirs[old].items() if ours.get(prefix[old] + r[len("refs/"):]) != oid]
+        out[old] = f"{len(missing)} of its refs didn't arrive in {new} (first: {missing[0]}); left as it was" if missing else None
+    return out
+
+
+def retire_many(cfg, pairs, stamp):
+    """Folds and retires each (old, new) in pairs. Copies going into different kept mirrors
+    are folded SYNC_JOBS at once (the ones going into the same mirror together, in one fetch); the
+    lists and folders are then changed one repo at a time, in the order given, as each fold
+    is done. Yields (old, new, error or None) in that order."""
+    groups = {}
+    for i, (old, new) in enumerate(pairs):
+        groups.setdefault(new, []).append(i)
+    results = [None] * len(pairs)
+    done = [threading.Event() for _ in pairs]
+    # Scratch repos (see fold) left by a trim that was stopped: no other trim runs now
+    for old in cfg["mirrors"].glob(".trim-fold-*.git"):
+        rm_tree(old)
+
+    def run(new, indexes):
+        try:
+            errs = fold(cfg, new, [pairs[i][0] for i in indexes])
+        except Exception as e:   # noqa: BLE001  reported as each repo's problem
+            errs = {pairs[i][0]: f"could not fold it into {new}: {e}" for i in indexes}
+        for i in indexes:
+            results[i] = errs.get(pairs[i][0])
+            done[i].set()
+
+    if len(pairs) > 1:
+        log(f"folding {plural(len(pairs), 'copy', 'copies')} into {plural(len(groups), 'kept mirror', 'kept mirrors')}, "
+            f"{min(cfg['jobs'], len(groups))} at once")
+    progress(None)
+    with ThreadPoolExecutor(cfg["jobs"]) as pool:
+        # The biggest groups first, so one long group doesn't start last
+        for new in sorted(groups, key=lambda n: -len(groups[n])):
+            pool.submit(run, new, groups[new])
+        for i, (old, new) in enumerate(pairs):
+            auto_step(f"folding {old} into {new} (git fetch; {sum(e.is_set() for e in done)} of "
+                      f"{plural(len(pairs), 'copy', 'copies')} done)")
+            while not done[i].wait(5):
+                progress(f"{sum(e.is_set() for e in done)} of {len(pairs)} copies folded in so far")
+            err = results[i] or retire_files(cfg, old, new, stamp)
+            yield old, new, err
+    progress(None)
+
+
+def retire_files(cfg, old, new, stamp):
+    """Retires old once fold() has put its refs in new: off the lists, its folder to the
+    attic, and a line in moved.txt. Returns an error message, or None."""
+    src = cfg["mirrors"] / f"{old}.git"
+    owner, name = old.split("/")
 
     # Off the lists: commented out in repos.txt, so it's on record and easy to put back
     lines = cfg["repos"].read_text("utf-8").splitlines()
     for i, line in enumerate(lines):
         active = line.split("#", 1)[0].strip()
-        if active and owner_repo(active.split()[0] if len(active.split()) == 1 else active) == old:
+        # Every line for it, however it is spelled (letter case, .git, a trailing slash or note)
+        if active and (owner_repo(active.split()[0]) or "").lower() == old.lower():
             lines[i] = f"# {line.strip()}   # trimmed {stamp[:10]}: copy kept is {new}"
     with open(cfg["repos"], "w", encoding="utf-8", newline="\n") as f:
         f.write("\n".join(lines) + "\n")
@@ -1135,13 +2137,32 @@ def retire(cfg, old, new, stamp):
 
 
 def trim_auto(cfg):
-    """AUTO_TRIM=1: run by the hourly service after the tree build. Retires repos that
+    """AUTO_TRIM=1: run by the hourly service after the sync (from the last tree build). Retires repos that
     gitreflector-add added since (by hand or from REPO_SOURCES) and that turn out to be the
     same as, or a copy of, a repo that was already here: into the best of those. It never
     retires a repo that was here before; where a new repo is the better copy, or only other
     new repos hold it, it says so and leaves the choice to trim --pick."""
     path = cfg["pending"]
-    if not cfg["auto_trim"] or not path.is_file() or not cfg["meta"].is_file():
+    if not cfg["auto_trim"]:
+        return 0
+    if not cfg["meta"].is_file():
+        print("trim --auto: no tree build yet; new repos are checked after the first one", flush=True)
+        return 0
+    if not path.is_file():
+        print("trim --auto: no new repos to check", flush=True)
+        return 0
+    # The tree view of the last run, or the torrent while it makes its snapshot, may still be
+    # reading the mirrors: moving a repo away under them would break their run. Next hour, then.
+    # (unit_running, not systemctl is-active: a running oneshot is "activating", which
+    # is-active doesn't count)
+    if shutil.which("systemctl") and unit_running("gitreflector-publish.service") is not None:
+        print("trim --auto: the tree view and stats are still being made; trimming next hour")
+        return 0
+    if torrent_snapshotting(cfg):
+        print("trim --auto: the torrent is still making its snapshot; trimming next hour")
+        return 0
+    if not admin_lock_free(cfg):
+        print("trim --auto: a gitreflector-admin task is running; trimming next hour")
         return 0
     now = int(time.time())
     pending = {}
@@ -1150,11 +2171,36 @@ def trim_auto(cfg):
         if f and REPO.fullmatch(f[0]):
             pending.setdefault(f[0].lower(), (f[0], int(f[1]) if len(f) > 1 and f[1].isdigit() else now))
     if not pending:
+        print("trim --auto: no new repos to check", flush=True)
         return 0
-    plan, facts, extra = trim_plan(cfg)
+    began = time.monotonic()
+    print(f"trim --auto: checking {plural(len(pending), 'new repo', 'new repos')} against the mirrors "
+          "already here (from the last tree build); a copy is folded into the one kept, then retired", flush=True)
+    stop = threading.Event()
+    threading.Thread(target=heartbeat, args=(stop, began), daemon=True).start()
+    try:
+        done, failed, left = trim_auto_run(cfg, path, pending, now)
+    finally:
+        stop.set()
+    waiting = len(left) - failed
+    print(f"trim --auto done in {ago(time.monotonic() - began)}: {done} retired, "
+          f"{len(pending) - done - len(left)} kept (work of their own, or a choice for trim --pick), "
+          f"{waiting} not in a tree build yet, {failed} with problems", flush=True)
+    return 1 if failed else 0
+
+
+def trim_auto_run(cfg, path, pending, now):
+    """The work of trim_auto, once it knows there are new repos: returns (retired, failed,
+    {low: (name, since)} still pending)."""
+    auto_step("reading the last tree build")
+    original = cfg["trim_original"]
+    plan, facts, extra = trim_plan(cfg, only=set(pending), original=original)
     reach, score, built = extra["reach"], extra["score"], {n.lower(): n for n in extra["repos"]}
     stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     left, done, failed = {}, 0, 0
+    # What to do with each new repo is worked out first; the folds then run several at once,
+    # and what is printed comes out in the same order as before.
+    steps = []   # ("note", text) or ("retire", low, name, since, real, keep)
     for low, (name, since) in pending.items():
         real = built.get(low)
         if real is None:
@@ -1165,34 +2211,50 @@ def trim_auto(cfg):
         if real not in reach:
             bigger = [o for o, seen in reach.items() if real in seen and o.lower() not in pending]
             if bigger:
-                print(f"note: {real} (new) has everything {', '.join(sorted(bigger)[:3])} {'has' if len(bigger) == 1 else 'have'}, "
-                      "and more; nothing retired. Choose with: gitreflector-admin trim --pick")
+                steps.append(("note", f"note: {real} (new) has everything {', '.join(sorted(bigger)[:3])} "
+                              f"{'has' if len(bigger) == 1 else 'have'}, and more; nothing retired. "
+                              "Choose with: gitreflector-admin trim --pick"))
             continue   # it has work of its own
         # Only into a copy that is still fetched: a frozen one would stop its updates
         holders = [o for o in reach[real] if o != real and o.lower() not in pending
                    and (cfg["mirrors"] / f"{o}.git").is_dir() and score(o) and facts[o]["alive"]]
         if not holders:
-            print(f"note: {real} is a copy of other new repos, or of mirrors no longer fetched, only; nothing retired. "
-                  "Choose with: gitreflector-admin trim --pick")
+            steps.append(("note", f"note: {real} is a copy of other new repos, or of mirrors no longer fetched, only; "
+                          "nothing retired. Choose with: gitreflector-admin trim --pick"))
             continue
         keep = max(holders, key=score)
-        err = retire(cfg, real, keep, stamp)
+        if original and score(real) and extra["origin"](real) > extra["origin"](keep):
+            # TRIM_ORIGINAL=1: the new repo is the original and keep a fork of it; a repo that was
+            # here before is never retired on its own, so this is a choice for trim --pick
+            steps.append(("note", f"note: {real} (new) looks like the original of {keep}, which has everything it has; "
+                          "nothing retired. Choose with: gitreflector-admin trim --pick"))
+            continue
+        steps.append(("retire", low, name, since, real, keep))
+    folds = retire_many(cfg, [(s[4], s[5]) for s in steps if s[0] == "retire"], stamp)
+    for step in steps:
+        if step[0] == "note":
+            print(step[1], flush=True)
+            continue
+        _, low, name, since, real, keep = step
+        _, _, err = next(folds)
         if err:
             failed += 1
-            print(f"PROBLEM  {real}: {err}")
+            print(f"PROBLEM  {real}: {err}", flush=True)
             left[low] = (name, since)   # try again next run
         else:
             done += 1
-            print(f"retired  {real} -> {keep} (new, and a copy of it)")
+            print(f"retired  {real} -> {keep} (new, and a copy of it)", flush=True)
+    folds.close()
     tmp = path.with_name(".trim-pending.tmp")
     with open(tmp, "w", encoding="utf-8", newline="\n") as f:
         f.write("".join(f"{n} {t}\n" for n, t in left.values()))
     os.replace(tmp, path)
     if done:
+        auto_step("writing the redirects and reloading nginx")
         write_redirects(cfg)
         print(f"auto-trim: {done} new {'repo was a copy' if done == 1 else 'repos were copies'} of repos already here, retired. "
-              "The tree view and cgit leave them out after the next build.")
-    return 1 if failed else 0
+              "The tree view and cgit leave them out after the next build.", flush=True)
+    return done, failed, left
 
 
 def cmd_trim(cfg, args):
@@ -1200,16 +2262,16 @@ def cmd_trim(cfg, args):
         return 0 if write_redirects(cfg) else 1
     if args == ["--auto"]:
         return trim_auto(cfg)
+    original = "--original" in args or (cfg["trim_original"] and "--no-original" not in args)
+    args = [a for a in args if a not in ("--original", "--no-original")]
     if args not in ([], ["--apply"], ["--pick"]):
-        die("usage: gitreflector-admin trim [--apply | --pick | --redirects]", 2)
+        die("usage: gitreflector-admin trim [--apply | --pick | --redirects] [--no-original] [--wait]", 2)
     apply = args in (["--apply"], ["--pick"])
     if args == ["--pick"] and not sys.stdin.isatty():
         die("--pick asks questions: run it in a terminal")
-    if apply and shutil.which("systemctl"):
-        state = subprocess.run(["systemctl", "is-active", "gitreflector.service"], capture_output=True, text=True).stdout.strip()
-        if state in ("active", "activating", "reloading"):
-            die("the hourly sync is running right now; try again when it's done (systemctl status gitreflector)")
-    plan, facts, _ = trim_plan(cfg)
+    if apply:
+        wait_for_hourly(cfg, "trim " + args[0])
+    plan, facts, _ = trim_plan(cfg, original=original)
     if not plan:
         print("nothing to trim: no repo is the same as, or a copy of, another (as of the last tree build)")
         return 0
@@ -1230,7 +2292,8 @@ def cmd_trim(cfg, args):
     n = sum(len(rest) for _, rest in plan)
     if not apply:
         print(f"\n{plural(n, 'repo', 'repos')} to retire into {plural(len(plan), 'kept copy', 'kept copies')}. "
-              "Run again with --apply to do it, or with --pick to choose which copy to keep in each group. "
+              "Run again with --apply to do it, or with --pick to choose which copy to keep in each group"
+              + (" (with --no-original again)" if not original and cfg["trim_original"] else "") + ". "
               "Their branches and tags are kept in the kept copy, under refs/forks/<owner>/<repo>/.")
         return 0
     if args == ["--pick"]:
@@ -1243,15 +2306,13 @@ def cmd_trim(cfg, args):
     stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     done, failed = 0, 0
     print()
-    for keep, rest in plan:
-        for old, _ in rest:
-            err = retire(cfg, old, keep, stamp)
-            if err:
-                failed += 1
-                print(f"PROBLEM  {old}: {err}")
-            else:
-                done += 1
-                print(f"retired  {old} -> {keep}")
+    for old, keep, err in retire_many(cfg, [(old, keep) for keep, rest in plan for old, _ in rest], stamp):
+        if err:
+            failed += 1
+            print(f"PROBLEM  {old}: {err}", flush=True)
+        else:
+            done += 1
+            print(f"retired  {old} -> {keep}", flush=True)
     ok = write_redirects(cfg) if done else True
     print(f"\n{done} retired, {failed} failed. Their folders are in {cfg['mirrors'] / '.attic'}: delete them to free the "
           "space once you're happy. The tree view and cgit leave them out after the next hourly build.")
@@ -1307,7 +2368,8 @@ def drop_json_key(path, key):
 
 def removal_plan(cfg, rules):
     """What block --remove deletes for the rules given: (repos, holders), where repos is
-    {owner/repo: [folders]} for every mirror, attic copy or retired copy the rules cover,
+    {owner/repo: [folders]} for every mirror, attic copy, retired copy or repo archive the
+    rules cover (a repo archive is deleted by key, so it isn't in the folder list),
     and holders is {kept mirror: [owner/repo whose branches it keeps under refs/forks/]}.
     A repo's host comes from its lines in repos.txt; one with none there is covered only
     by rules that name no host."""
@@ -1338,6 +2400,16 @@ def removal_plan(cfg, rules):
             m = re.fullmatch(r"(.+?)\.git(\..*)?", p.name)
             if m and p.is_dir() and hit(f"{p.parent.name}/{m[1]}"):
                 repos.setdefault(f"{p.parent.name}/{m[1]}", []).append(p)
+    # A repo archive whose mirror is gone, or never was: remove_repos deletes it by key
+    arch = cfg["archive"]
+    if arch.is_dir():
+        for o in arch.iterdir():
+            if not o.is_dir() or o.name.startswith("."):
+                continue
+            for p in o.iterdir():
+                key = f"{o.name}/{p.name}"
+                if p.is_dir() and not p.name.startswith(".") and REPO.fullmatch(key) and hit(key):
+                    repos.setdefault(key, [])
     holders = {}
     for old, new in read_moved(cfg["moved"]).items():
         if hit(old):
@@ -1417,9 +2489,19 @@ def remove_repos(cfg, repos, holders, stamp):
     moved = rewrite_lines(cfg["moved"], moved_keep)
     rewrite_lines(cfg["state"] / "trim-pending", lambda l: (l.split() or [""])[0].lower() not in low)
     rewrite_lines(cfg["state"] / "events.tsv", lambda l: (l.split("\t") + ["", "", ""])[2].lower() not in low)
+    rewrite_lines(cfg["state"] / "stats" / "changes.tsv", lambda l: (l.split("\t") + ["", "", ""])[2].lower() not in low)
     if moved and not write_redirects(cfg):
         failed += 1
     # What is shown: cgit's cached pages now, the tree view at its next build
+    empty_cgit_cache(cfg)
+    tree = cfg["state"] / "tree"
+    if tree.is_dir():
+        (tree / "force").touch()
+    return failed
+
+
+def empty_cgit_cache(cfg):
+    """Empties cgit's page cache (cache-root in /etc/cgitrc), so its pages show a change now."""
     if cfg["cgitrc"].is_file():
         cache = next((l.split("=", 1)[1].strip() for l in reversed(cfg["cgitrc"].read_text("utf-8", "replace").splitlines())
                       if l.startswith("cache-root=")), "")
@@ -1428,85 +2510,265 @@ def remove_repos(cfg, repos, holders, stamp):
             for root, _, files in os.walk(cache):
                 for f in files:
                     Path(root, f).unlink(missing_ok=True)
-    tree = cfg["state"] / "tree"
-    if tree.is_dir():
-        (tree / "force").touch()
-    return failed
 
 
-def cmd_block(cfg, args):
-    path, dry = cfg["blocklist"], "-n" in args
-    remove, yes = "--remove" in args, "--yes" in args
-    want = [a for a in args if a not in ("-n", "--remove", "--yes")]
+def block_options(args):
+    """(flags, category, comment, entries, how many of them were typed) from block's arguments.
+    The typed ones come first, then those from files."""
+    flags, category, comment, want, files = set(), None, None, [], []
+    it = iter(args)
+    for a in it:
+        if a in ("-c", "--category", "-m", "--comment", "--reason", "-f", "--file"):
+            v = next(it, None)
+            if v is None:
+                die(f"{a} needs a value", 2)
+            if a in ("-c", "--category"):
+                category = v
+            elif a in ("-f", "--file"):
+                files.append(v)
+            else:
+                comment = v
+        elif a.startswith(("--category=", "--comment=", "--reason=", "--file=")):
+            k, v = a.split("=", 1)
+            if k == "--file":
+                files.append(v)
+            elif k == "--category":
+                category = v
+            else:
+                comment = v
+        elif a in ("-n", "--remove", "--yes", "--migrate", "--categories"):
+            flags.add(a)
+        elif a.startswith("-") and len(a) > 1:
+            die(f"block: unknown option {a} (see --help)", 2)
+        else:
+            want.append(a)
+    if category is not None:
+        c = category_key(category)
+        if not c:
+            die(f"category {category!r}: use one of {', '.join(BLOCK_CATEGORIES)} (block --categories says what each is for)", 2)
+        category = c
+    want = [(a, category, comment) for a in want]
+    typed = len(want)
+    for f in files:
+        want += read_block_file(f, category, comment)
+    return flags, category, comment, want, typed
+
+
+def category_key(word):
+    """The category a word names (an alias such as lure gives malware), or None."""
+    c = BLOCK_ALIASES.get(word.strip().lower(), word.strip().lower())
+    return c if c in BLOCK_CATEGORIES else None
+
+
+def read_block_file(name, category, comment):
+    """[(entry, category, comment)] from a file of repos to block (- for stdin). One or more
+    entries per line (owner/repo, owner/*, or an address), optionally a category word, then
+    optionally # and a comment for them; a line that starts with # and blank lines are skipped.
+    A line split by | is read like a line of blocklist.txt (site | owner | repo | address |
+    category | time | comment), so another server's list can be read in. The line's category
+    and comment win over -c and -m. Stops, changing nothing, at a line it can't read."""
+    try:
+        text = sys.stdin.read() if name == "-" else Path(name).read_text("utf-8")
+    except (OSError, UnicodeDecodeError) as e:
+        die(f"cannot read {name}: {e}", 2)
+    name = "stdin" if name == "-" else name
+    out, bad = [], []
+    for n, line in enumerate(text.splitlines(), 1):
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if line.count("|") >= 2:
+            b = parse_block(n, line)
+            if b is None or b.rule is None:
+                bad.append(f"{name} line {n}: {line.strip()!r} is not site | owner | repo | ...")
+                continue
+            c = category_key(b.category) if b.category else None
+            out.append((b.text, c or category, b.comment if b.comment != "" else comment))
+            continue
+        body, hash_, note = line.partition("#")
+        words, cat, entries = body.split(), None, []
+        for w in words:
+            if category_key(w):
+                cat = category_key(w)
+                continue
+            try:
+                entry_parts(w)
+                entries.append(w)
+            except ValueError:
+                bad.append(f"{name} line {n}: {w!r} is not owner/repo, an address or a category")
+                break
+        else:
+            if not entries:
+                bad.append(f"{name} line {n}: no repo in it")
+            out += [(e, cat or category, note.strip() if hash_ and note.strip() else comment) for e in entries]
+    if bad:
+        die("\n".join(bad[:20]) + (f"\n... and {len(bad) - 20} more" if len(bad) > 20 else "")
+            + f"\nnothing was changed: fix {'that line' if len(bad) == 1 else 'those lines'} in {name}, or put # in front", 2)
+    if not out:
+        die(f"{name}: no repos in it", 2)
+    return out
+
+
+def write_blocklist(cfg, lines):
+    """Writes blocklist.txt (the list of lines, without newlines) and publishes it."""
+    with open(cfg["blocklist"], "w", encoding="utf-8", newline="\n") as f:
+        f.write("".join(l + "\n" for l in lines))
+    publish_blocklist(cfg)
+
+
+def migrate_blocklist(cfg, dry=False):
+    """Rewrites older lines (only an entry) with all the fields: the address where repos.txt
+    or the entry knows it, category other, and the date they were blocked when it was noted.
+    Keeps the old file as blocklist.txt.bak. Returns how many lines were rewritten."""
+    path = cfg["blocklist"]
+    if not path.is_file():
+        return 0
+    lines = path.read_text("utf-8").splitlines()
+    repos = read_repos(cfg["repos"])
+    done = 0
+    for b in read_blocks(path):
+        if not b.old or b.rule is None:
+            continue
+        if b.url == "-":
+            b.url = address_for(b, repos)
+        lines[b.n - 1] = b.line()
+        done += 1
+    if done and not dry:
+        if not any(l.startswith("#   site | owner | repo") for l in lines):
+            lines = BLOCK_HELP.splitlines() + [""] + [l for l in lines if not l.startswith("# Repos that are never mirrored")]
+        shutil.copy2(path, path.with_name(path.name + ".bak"))
+        write_blocklist(cfg, lines)
+    return done
+
+
+def address_for(block, repos):
+    """The full address of a block with no host: the repo's line in repos.txt, if it has one."""
+    host, o, r = block.rule
+    if host or "*" in o or "*" in r:
+        return ban_spec(host, block.owner, block.repo) if host else "-"
+    return next((u.rstrip("/").removesuffix(".git") for _, u, _, _ in repos if covers(block.rule, u)), "-")
+
+
+def cmd_block(cfg, args, given=()):
+    """given: more [(entry, category, comment)] to block, from another command (screen)."""
+    path = cfg["blocklist"]
+    flags, category, comment, want, typed = block_options(args)
+    want += list(given)
+    dry, remove, yes = "-n" in flags, "--remove" in flags, "--yes" in flags
+    if "--categories" in flags:
+        for k, v in BLOCK_CATEGORIES.items():
+            print(f"{k:<12} {v}")
+        return 0
+    if "--migrate" in flags:
+        n = migrate_blocklist(cfg, dry)
+        if n:
+            print(f"{plural(n, 'line', 'lines')} of {path} {'would be' if dry else 'were'} rewritten with all the fields"
+                  + ("" if dry else f" (the old file is {path.name}.bak)"))
+        if not dry and publish_blocklist(cfg):
+            print(f"published at /blocklist.txt ({cfg['public_blocklist']})")
+        # The installers and update.sh run this to publish the public lists: moved.txt as well
+        if not dry:
+            publish_moved(cfg)
+        return 0
     if (remove or yes) and not want:
-        die("usage: gitreflector-admin block --remove [-n] [--yes] ENTRY ...", 2)
-    if remove and not dry and shutil.which("systemctl"):
-        state = subprocess.run(["systemctl", "is-active", "gitreflector.service"], capture_output=True, text=True).stdout.strip()
-        if state in ("active", "activating", "reloading"):
-            die("the hourly sync is running right now; try again when it's done (systemctl status gitreflector)")
-    entries = read_blocklist(path)
+        die("usage: gitreflector-admin block --remove [-n] [--yes] [--wait] ENTRY ... [-c CATEGORY] [-m \"why\"]", 2)
+    if remove and not dry:
+        wait_for_hourly(cfg, "block --remove")
+    entries = read_blocks(path)
     repos = read_repos(cfg["repos"])
     if not want:
-        if not entries:
-            print(f"nothing is blocked. Block a repo with: sudo gitreflector-admin block owner/repo (see --help)")
+        shown = [b for b in entries if category is None or b.category == category]
+        if not shown:
+            print("nothing is blocked" + (f" as {category}" if category else "")
+                  + ". Block a repo with: sudo gitreflector-admin block owner/repo -c CATEGORY -m \"why\" (see --help)")
             return 0
-        for n, text, rule in entries:
-            listed = [u for _, u, _, a in repos if a and covers(rule, u)]
-            print(f"{n:>4}  {text}" + ("   (can't be read: gitreflector-admin check)" if rule is None else "")
-                  + (f"   ({plural(len(listed), 'repo', 'repos')} still listed: run block again to freeze them)" if listed else ""))
+        for b in shown:
+            listed = [u for _, u, _, a in repos if a and covers(b.rule, u)]
+            where = b.url if b.url != "-" else b.text
+            print(f"{b.n:>4}  {b.category:<11}  {b.when:<17}  {where}"
+                  + (f"   ({b.text})" if b.url != "-" and b.rule and b.rule[0] is None else "")
+                  + (f"\n      {b.comment}" if b.comment else "")
+                  + ("\n      can't be read: gitreflector-admin check" if b.rule is None else "")
+                  + (f"\n      {plural(len(listed), 'repo', 'repos')} still listed: run block again to freeze them" if listed else ""))
+        counts = {}
+        for b in shown:
+            counts[b.category] = counts.get(b.category, 0) + 1
+        print(f"\n{plural(len(shown), 'entry', 'entries')}: " + ", ".join(f"{v} {k}" for k, v in sorted(counts.items())))
         return 0
-    adding, every = [], []   # every: the entries given, new or not (blocking again freezes
-    for a in want:           # repos put in repos.txt by hand since)
+    stamp = time.strftime("%Y-%m-%dT%H:%MZ", time.gmtime())
+    adding, every = [], []   # every: the rules given, new or not (blocking again freezes
+    changes = {}             # repos put in repos.txt by hand since)
+    for i, (a, cat, why) in enumerate(want):   # changes: {line number: (Block, what changed)}
         try:
-            rule = block_rule(a)
+            h, o, r = entry_parts(a)
         except ValueError as e:
             die(f"{a}: {e}", 2)
-        same = next(((n, text) for n, text, r in entries if r == rule), None)
+        rule = (h, o.lower(), r.lower())
+        same = next((b for b in entries if b.rule == rule), None)
         if same:
-            print(f"have    {a}: already blocked ({path} line {same[0]})")
-            every.append((same[1], rule))
-        elif all(r != rule for _, r in adding):
-            adding.append((a.strip(), rule))
-            every.append((a.strip(), rule))
+            print(f"have    {a}: already blocked ({path} line {same.n}, {same.category})")
+            every.append(rule)
+            # Only an entry typed here changes one: a list read with -f, or screen, never does
+            for b in entries if i < typed else []:
+                if b.rule != rule:
+                    continue
+                said = []
+                if cat is not None and cat != b.category:
+                    said.append(f"category {b.category} -> {cat}")
+                    b.category = cat
+                if why is not None and one_line(why) != b.comment:
+                    said.append(f"reason {b.comment or '(none)'} -> {one_line(why) or '(none)'}")
+                    b.comment = one_line(why)
+                if said:
+                    if b.url == "-":
+                        b.url = address_for(b, repos)
+                    changes[b.n] = (b, "; ".join(said))
+        elif all(b.rule != rule for b in adding):
+            b = Block(0, h or "*", o, r, "-", cat or "other", stamp, why or "")
+            b.url = address_for(b, repos)
+            adding.append(b)
+            every.append(rule)
     freeze = []
     for n, url, _, active in repos:
-        hit = next((text for text, rule in every if active and covers(rule, url)), None)
-        if hit:
-            freeze.append((n, url, hit))
-    for text, _ in adding:
-        print(f"block   {text}")
-    for n, url, _ in freeze:
+        if active and any(covers(rule, url) for rule in every):
+            freeze.append((n, url))
+    for b in adding:
+        print(f"block   {b.url if b.url != '-' else b.text}   [{b.category}]" + (f" {b.comment}" if b.comment else ""))
+    for b, said in changes.values():
+        print(f"change  {b.text}: {said}")
+    for n, url in freeze:
         print(f"freeze  repos.txt line {n}: {url}: commented out; its mirror is kept as it is, no longer fetched")
-    repos, holders = removal_plan(cfg, [r for _, r in every]) if remove else ({}, {})
+    found, holders = removal_plan(cfg, every) if remove else ({}, {})
+    total = 0
     if remove:
-        total = 0
-        for key, folders in sorted(repos.items(), key=lambda kv: kv[0].lower()):
+        for key, folders in sorted(found.items(), key=lambda kv: kv[0].lower()):
             size = sum(size_of(p) for p in folders) + (size_of(cfg["archive"] / key) if (cfg["archive"] / key).is_dir() else 0)
             total += size
-            what = ", ".join(str(p.relative_to(cfg["mirrors"])) for p in folders) or "no folder of its own"
+            what = [str(p.relative_to(cfg["mirrors"])) for p in folders]
             if (cfg["archive"] / key).is_dir():
-                what += ", its repo archive"
+                what.append("its repo archive")
+            what = ", ".join(what) or "no folder of its own"
             print(f"delete  {key}: {what} ({human(size)})")
         for keep, olds in holders.items():
             print(f"delete  the branches of {', '.join(olds)} kept in {keep} (by trim), and their objects")
-        kept_for = [old for old, new in read_moved(cfg["moved"]).items() if new in repos and old not in repos]
+        kept_for = [old for old, new in read_moved(cfg["moved"]).items() if new in found and old not in found]
         if kept_for:
             print(f"note    {', '.join(sorted(kept_for))}: retired into a repo being deleted, so "
                   f"{'its branches go' if len(kept_for) == 1 else 'their branches go'} too, and the redirects to it")
-        if not repos and not holders:
+        if not found and not holders:
             print("nothing on disk to delete for these entries")
-    if not adding and not freeze and not repos and not holders:
+    if not adding and not changes and not freeze and not found and not holders:
         return 0
+    changed = f"{len(changes)} changed, " if changes else ""
     if dry:
-        print(f"\n{plural(len(adding), 'entry', 'entries')} would be added to {path}, "
+        print(f"\n{plural(len(adding), 'entry', 'entries')} would be added to {path}, {changed}"
               f"{plural(len(freeze), 'repo', 'repos')} frozen"
-              + (f", {plural(len(repos), 'repo', 'repos')} deleted from disk ({human(total)})" if remove else "")
+              + (f", {plural(len(found), 'repo', 'repos')} deleted from disk ({human(total)})" if remove else "")
               + " (nothing written)")
         return 0
-    if remove and (repos or holders) and not yes:
+    if remove and (found or holders) and not yes:
         if not sys.stdin.isatty():
             die("--remove deletes for good and asks first: run it in a terminal, or add --yes")
-        print(f"\nThis deletes {plural(len(repos), 'repo', 'repos')} ({human(total)}) for good: it can't be undone.")
+        print(f"\nThis deletes {plural(len(found), 'repo', 'repos')} ({human(total)}) for good: it can't be undone.")
         try:
             answer = input("Type yes to delete them: ")
         except (EOFError, KeyboardInterrupt):
@@ -1514,24 +2776,28 @@ def cmd_block(cfg, args):
         if answer.strip().lower() != "yes":
             print("nothing changed")
             return 1
-    stamp = time.strftime("%Y-%m-%d", time.gmtime())
-    if adding:
-        text = path.read_text("utf-8") if path.is_file() else BLOCK_HELP
-        with open(path, "w", encoding="utf-8", newline="\n") as f:
-            f.write(text + ("" if text.endswith("\n") else "\n") + "".join(f"{t}   # blocked {stamp}\n" for t, _ in adding))
+    if adding or changes:
+        lines = path.read_text("utf-8").splitlines() if path.is_file() else BLOCK_HELP.splitlines() + [""]
+        for n, (b, _) in changes.items():   # the time it was blocked stays
+            lines[n - 1] = b.line()
+        write_blocklist(cfg, lines + [b.line() for b in adding])
     if freeze:
         lines = cfg["repos"].read_text("utf-8").splitlines()
-        for n, _, _ in freeze:   # on record, and easy to put back, like a repo trim retires
-            lines[n - 1] = f"# {lines[n - 1].strip()}   # blocked {stamp}"
+        for n, _ in freeze:   # on record, and easy to put back, like a repo trim retires
+            lines[n - 1] = f"# {lines[n - 1].strip()}   # blocked {stamp[:10]}"
         with open(cfg["repos"], "w", encoding="utf-8", newline="\n") as f:
             f.write("\n".join(lines) + "\n")
-    if not remove:
-        print(f"\n{plural(len(adding), 'entry', 'entries')} added to {path}, {plural(len(freeze), 'repo', 'repos')} frozen. "
-              "Frozen mirrors stay in cgit, the tree view and the torrent; nothing is deleted "
-              "(block --remove deletes them).")
+    if not remove and not adding and not freeze:
+        print(f"\n{plural(len(changes), 'entry', 'entries')} changed in {path} (and /blocklist.txt on the site)")
         return 0
-    failed = remove_repos(cfg, repos, holders, stamp) if repos or holders else 0
-    print(f"\n{plural(len(adding), 'entry', 'entries')} added to {path}, {plural(len(repos), 'repo', 'repos')} deleted"
+    if not remove:
+        print(f"\n{plural(len(adding), 'entry', 'entries')} added to {path} (and /blocklist.txt on the site), {changed}"
+              f"{plural(len(freeze), 'repo', 'repos')} frozen. Frozen mirrors stay in cgit, the tree view and the torrent; "
+              "nothing is deleted (block --remove deletes them).")
+        return 0
+    failed = remove_repos(cfg, found, holders, stamp[:10]) if found or holders else 0
+    print(f"\n{plural(len(adding), 'entry', 'entries')} added to {path} (and /blocklist.txt on the site), {changed}"
+          f"{plural(len(found), 'repo', 'repos')} deleted"
           + (f", {plural(failed, 'step', 'steps')} failed (above)" if failed else "") + ".\n"
           "cgit's page cache was emptied; the tree view drops them at its next hourly build. The torrent "
           "snapshot still holds them (its files are hard links, so their space comes back with it) until a new "
@@ -1544,32 +2810,712 @@ def cmd_unblock(cfg, args):
     if not args:
         die("usage: gitreflector-admin unblock ENTRY ...  (gitreflector-admin block lists them)", 2)
     path = cfg["blocklist"]
-    entries = read_blocklist(path)
+    entries = read_blocks(path)
     drop = set()
     for a in args:
         try:
             rule = block_rule(a)
-        except ValueError as e:
-            die(f"{a}: {e}", 2)
-        hits = [n for n, text, r in entries if r == rule or text == a.strip()]
+        except ValueError:
+            rule = None
+        hits = [b.n for b in entries if (rule and b.rule == rule) or b.text == a.strip() or b.url == a.strip()]
         if not hits:
             print(f"SKIP    {a}: not in {path} (gitreflector-admin block lists what is)")
             continue
         drop.update(hits)
         print(f"unblock {a}")
-        held = [(n, u) for n, u, _, active in read_repos(cfg["repos"]) if not active and covers(rule, u)]
+        held = [(n, u) for n, u, _, active in read_repos(cfg["repos"]) if not active and rule and covers(rule, u)]
         for n, u in held:
             print(f"        repos.txt line {n} still has {u} commented out: remove the # there to fetch it again")
     if not drop:
         return 1
     lines = path.read_text("utf-8").splitlines()
-    with open(path, "w", encoding="utf-8", newline="\n") as f:
-        f.write("".join(l + "\n" for i, l in enumerate(lines, 1) if i not in drop))
+    write_blocklist(cfg, [l for i, l in enumerate(lines, 1) if i not in drop])
     return 0
 
 
+# Every unit git-reflector installs, so its log is one place: journalctl reads them all
+# at once, in time order, each line marked with the program that wrote it
+LOG_UNITS = {"update": ["gitreflector-update"], "sync": ["gitreflector"], "publish": ["gitreflector-publish"],
+             "torrent": ["gitreflector-torrent"], "firewall": ["gitreflector-firewall"],
+             "cloudflare": ["gitreflector-cloudflare"]}
+LOG_USAGE = "usage: gitreflector-admin log [sync|publish|torrent|update|firewall|cloudflare] [-n N] [--since WHEN] [--no-follow]"
+
+
+def cmd_log(_cfg, args):
+    if not shutil.which("journalctl"):
+        die("no journalctl here: in the Docker container everything logs to docker logs "
+            "(docker logs -f <container>)")
+    units, lines, since, follow = [], "50", None, True
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a in LOG_UNITS:
+            units += LOG_UNITS[a]
+        elif a in ("-n", "--lines") and i + 1 < len(args) and args[i + 1].isdigit():
+            lines = args[i + 1]; i += 1
+        elif a == "--since" and i + 1 < len(args):
+            since = args[i + 1]; i += 1
+        elif a == "--no-follow":
+            follow = False
+        else:
+            die(LOG_USAGE, 2)
+        i += 1
+    cmd = ["journalctl", "-o", "short-iso"]
+    for u in units or [u for us in LOG_UNITS.values() for u in us]:
+        cmd += ["-u", u]
+    if since:
+        cmd += ["--since", since]   # from then on, however many lines that is
+    else:
+        cmd += ["-n", lines]
+    if follow:
+        cmd.append("-f")
+    if os.geteuid() != 0:
+        print("(not root: if this shows nothing, run it with sudo)", file=sys.stderr)
+    os.execvp(cmd[0], cmd)
+
+
+# --- unpack: an archive mirror that bundles several projects --------------------
+
+ARCHIVE_ROW = re.compile(r"^\|\s*\[`([^`/]+)/?`\][^|]*\|[^|]*\|\s*`([A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100})`")
+
+
+def unpack_map(folder, path):
+    """{project: address or None (skip)} from a --map file, or from the README table of the
+    archive's default branch (| [`folder/`](folder) | Project | `owner/repo` ... |)."""
+    out = {}
+    if path:
+        try:
+            text = sys.stdin.read() if path == "-" else Path(path).read_text("utf-8")
+        except (OSError, UnicodeDecodeError) as e:
+            die(f"cannot read {path}: {e}", 2)
+        for n, line in enumerate(text.splitlines(), 1):
+            f = line.split("#", 1)[0].split()
+            if not f:
+                continue
+            if len(f) != 2:
+                die(f"{path} line {n}: want '<project> <address>' (or '<project> -' to skip it)", 2)
+            if f[1] == "-":
+                out[f[0]] = None
+                continue
+            url = f[1] if URL.match(f[1]) else f"https://github.com/{f[1]}" if REPO.fullmatch(f[1]) else None
+            if not url or not owner_repo(url):
+                die(f"{path} line {n}: {f[1]!r} is not an address or owner/repo", 2)
+            out[f[0]] = url
+        return out
+    try:
+        readme = git_out(folder, "show", "HEAD:README.md")
+    except RuntimeError:
+        return out
+    for line in readme.splitlines():
+        m = ARCHIVE_ROW.match(line.strip())
+        if m:
+            out.setdefault(m.group(1), f"https://github.com/{m.group(2)}")
+    return out
+
+
+def export_items(folder, project, refs):
+    """(issues, comments) as GitHub API objects from the archive's export of a project: the
+    default branch's github-export/<project>/data/, or the <project>/github-export branch."""
+    places = [("HEAD", f"github-export/{project}/data/")]
+    if f"refs/heads/{project}/github-export" in refs:
+        branch = f"refs/heads/{project}/github-export"
+        try:
+            names = git_out(folder, "ls-tree", "-r", "--name-only", branch).splitlines()
+        except RuntimeError:
+            names = []
+        places += [(branch, n[:-len("issues_and_prs.jsonl.gz")]) for n in names if n.endswith("issues_and_prs.jsonl.gz")]
+    for rev, base in places:
+        got = []
+        for name in ("issues_and_prs.jsonl.gz", "issue_comments.jsonl.gz"):
+            p = subprocess.run([*as_owner(folder), "git", "--git-dir", str(folder), "show", f"{rev}:{base}{name}"],
+                               capture_output=True)
+            if p.returncode:
+                got.append(None)
+                continue
+            try:
+                lines = gzip.decompress(p.stdout).decode("utf-8", "replace").splitlines()
+                got.append([json.loads(l) for l in lines if l.strip()])
+            except (OSError, EOFError, ValueError):
+                got.append(None)
+        if got[0] is not None:
+            return got[0], got[1] or []
+    return [], []
+
+
+def merge_issues(path, issues, comments):
+    """Adds to issues.json (gitreflector-github's form) the issues and comments it lacks; what
+    it already has is left as it is. Returns (items, issues added, comments added)."""
+    try:
+        saved = {i["number"]: i for i in json.loads(path.read_text("utf-8"))}
+    except (OSError, ValueError, KeyError, TypeError):
+        saved = {}
+    new_i = new_c = 0
+    for x in issues:
+        if not isinstance(x, dict) or not isinstance(x.get("number"), int) or x["number"] in saved:
+            continue
+        saved[x["number"]] = {"comments": [], "number": x["number"], "title": x.get("title") or "",
+                              "state": x.get("state"), "pull": "pull_request" in x,
+                              "user": (x.get("user") or {}).get("login"),
+                              "labels": [l.get("name") for l in x.get("labels") or [] if isinstance(l, dict)],
+                              "created_at": x.get("created_at"), "updated_at": x.get("updated_at"),
+                              "closed_at": x.get("closed_at"), "body": x.get("body") or "", "html_url": x.get("html_url")}
+        new_i += 1
+    for x in comments:
+        if not isinstance(x, dict) or "id" not in x:
+            continue
+        try:
+            num = int((x.get("issue_url") or "0").rsplit("/", 1)[-1] or 0)
+        except ValueError:
+            continue
+        i = saved.setdefault(num, {"number": num, "title": "", "comments": []})
+        have = {c.get("id") for c in i.setdefault("comments", [])}
+        if x["id"] in have:
+            continue
+        i["comments"].append({"id": x["id"], "user": (x.get("user") or {}).get("login"), "created_at": x.get("created_at"),
+                              "updated_at": x.get("updated_at"), "body": x.get("body") or ""})
+        i["comments"].sort(key=lambda c: c.get("created_at") or "")
+        new_c += 1
+    return sorted(saved.values(), key=lambda i: -i["number"]), new_i, new_c
+
+
+def write_new_json(path, data, like):
+    """New file, then rename (torrent snapshots hard-link the old one), owned like `like`."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.part")
+    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+        json.dump(data, f, ensure_ascii=False, separators=(",", ":"))
+    os.chmod(tmp, 0o644)
+    chown_like(tmp, like)
+    os.replace(tmp, path)
+
+
+def chown_like(path, like):
+    """Gives path (and everything under it) the owner of `like`, when we're root."""
+    if os.geteuid() != 0 or not like.exists():
+        return
+    st = like.stat()
+    for p in [path, *(path.rglob("*") if path.is_dir() else [])]:
+        try:
+            os.lchown(p, st.st_uid, st.st_gid)
+        except OSError:
+            pass
+
+
+def cmd_unpack(cfg, args):
+    usage = ("usage: gitreflector-admin unpack OWNER/REPO [--map FILE] [--apply] [--remove-source|--block-source [--yes]]"
+             " [--wait]")
+    apply, mapfile, rest = False, None, []
+    remove_source = block_source = yes = False
+    it = iter(args)
+    for a in it:
+        if a == "--apply":
+            apply = True
+        elif a == "--remove-source":
+            remove_source = True
+        elif a == "--block-source":   # remove, and block
+            remove_source = block_source = True
+        elif a == "--yes":
+            yes = True
+        elif a in ("--map", "-m"):
+            mapfile = next(it, None) or die(usage, 2)
+        elif a.startswith("-"):
+            die(usage, 2)
+        else:
+            rest.append(a)
+    if len(rest) != 1 or (yes and not remove_source):
+        die(usage, 2)
+    name = rest[0].strip("/").removesuffix(".git")
+    if not REPO.fullmatch(name):
+        die(f"{name!r} is not owner/repo", 2)
+    src = cfg["mirrors"] / f"{name}.git"
+    if not (src / "HEAD").is_file():
+        die(f"no mirror {name} here ({src})")
+    if apply:
+        wait_for_hourly(cfg, f"unpack {name}")
+    aowner, arepo = name.split("/")
+    refs = dict(l.split(" ", 1)[::-1] for l in git_out(src, "for-each-ref", "--format=%(objectname) %(refname)").splitlines())
+    projects = sorted({r[len("refs/heads/"):-len("/main")] for r in refs
+                       if r.startswith("refs/heads/") and r.endswith("/main") and r.count("/") == 3})
+    if not projects:
+        die(f"{name} has no <project>/main branches: it isn't an archive of several projects")
+    where = unpack_map(src, mapfile)
+    moved = read_moved(cfg["moved"])
+    blocks = read_blocks(cfg["blocklist"])
+    listed = {(owner_repo(l.split("#", 1)[0].split()[0]) or "").lower()
+              for l in (cfg["repos"].read_text("utf-8").splitlines() if cfg["repos"].is_file() else [])
+              if l.split("#", 1)[0].strip()}
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    plan, problems = [], 0
+    held, passed = [], []   # skipped with no address or a blocked one; skipped because the map says so
+    for p in projects:
+        mine = {r: oid for r, oid in refs.items() if r.startswith((f"refs/heads/{p}/", f"refs/tags/{p}/"))
+                and r != f"refs/heads/{p}/github-export"}
+        npr = sum("/pr/" in r for r in mine)
+        nbr = sum("/branch/" in r for r in mine)
+        ntag = sum(r.startswith("refs/tags/") for r in mine)
+        what = f"main, {plural(nbr, 'branch', 'branches')}, {plural(npr, 'pull request', 'pull requests')}, {plural(ntag, 'tag', 'tags')}"
+        if p not in where:
+            print(f"skip   {p}: no address for it (add '{p} <address>' to a --map file)")
+            held.append(p)
+            continue
+        url = where[p]
+        if url is None:
+            print(f"skip   {p}: the map says to")
+            passed.append(p)
+            continue
+        key = owner_repo(url)
+        hit = next((b for b in blocks if covers(b.rule, url)), None)
+        if hit:
+            print(f"skip   {p} -> {key}: blocked ({hit.text}); unblock it, or map {p} to another address")
+            held.append(p)
+            continue
+        key = moved.get(key, key)
+        dst = cfg["mirrors"] / f"{key}.git"
+        if (dst / "HEAD").is_file():
+            prefix = f"refs/imported/{ref_part(aowner)}/{ref_part(arepo)}/{ref_part(p)}/"
+            have = dict(l.split(" ", 1)[::-1] for l in git_out(dst, "for-each-ref", "--format=%(objectname) %(refname)").splitlines())
+            tips = set(have.values())
+            lack = sorted(r for r, oid in mine.items() if oid not in tips)
+            if not lack:
+                print(f"have   {p} -> {key}: every ref the archive has for it is already there")
+                plan.append((p, url, key, dst, "have", []))
+            else:
+                print(f"add    {p} -> {key}: {plural(len(lack), 'ref', 'refs')} it lacks, under {prefix}")
+                plan.append((p, url, key, dst, "add", lack))
+        else:
+            print(f"new    {p} -> {key}: a new mirror with {what}" + ("" if key.lower() in listed else "; added to repos.txt"))
+            plan.append((p, url, key, dst, "new", []))
+    if remove_source:
+        found, holders, total = unpack_removal(cfg, name, refs, plan, held, passed, block_source)
+    if not apply:
+        print(f"\nNothing changed. Run again with --apply to do it. Issues and comments are added to the repo archive"
+              f" ({cfg['archive']}) as part of it.")
+        return 0
+    flag = "--block-source" if block_source else "--remove-source"
+    if remove_source and not yes:
+        if not sys.stdin.isatty():
+            die(f"{flag} deletes the archive for good and asks first: run it in a terminal, or add --yes")
+        print(f"\nThis unpacks {name}, then deletes it ({human(total)}) for good: it can't be undone.")
+        try:
+            answer = input("Type yes to go on: ")
+        except (EOFError, KeyboardInterrupt):
+            answer = ""
+        if answer.strip().lower() != "yes":
+            print("nothing changed")
+            return 1
+
+    print()
+    added_urls = []
+    for p, url, key, dst, kind, lack in plan:
+        try:
+            if kind == "add":
+                prefix = f"refs/imported/{ref_part(aowner)}/{ref_part(arepo)}/{ref_part(p)}/"
+                specs = [f"+{r}:{prefix}{r.split('/', 3)[3] if r.startswith('refs/heads/') else 'tags/' + r.split('/', 3)[3]}" for r in lack]
+                for i in range(0, len(specs), 500):
+                    git_out(dst, "-c", f"safe.directory={src}", "fetch", "--quiet", "--no-tags", str(src), *specs[i:i + 500])
+                print(f"added  {p} -> {key}: {plural(len(lack), 'ref', 'refs')}")
+            elif kind == "new":
+                fmt = git_out(src, "rev-parse", "--show-object-format").strip() or "sha1"
+                owner, repo = key.split("/")
+                parent = cfg["mirrors"] / owner
+                parent.mkdir(exist_ok=True)
+                chown_like(parent, cfg["mirrors"])
+                work = parent / f".{repo}.git.partial"
+                rm_tree(work)
+                run = lambda *a: git_out(work, *a)
+                subprocess.run(["git", "-c", "init.defaultBranch=main", "init", "--bare", "-q", f"--object-format={fmt}", str(work)],
+                               check=True, capture_output=True)
+                chown_like(work, cfg["mirrors"])
+                run("remote", "add", "origin", url)
+                run("config", "--replace-all", "remote.origin.fetch", "+refs/heads/*:refs/heads/*")
+                run("config", "--add", "remote.origin.fetch", "+refs/tags/*:refs/tags/*")
+                run("config", "remote.origin.prune", "true")
+                run("config", "fetch.unpackLimit", "1")
+                run("-c", f"safe.directory={src}", "fetch", "--quiet", "--no-tags", str(src),
+                    f"+refs/heads/{p}/main:refs/heads/main", f"+refs/heads/{p}/branch/*:refs/heads/*",
+                    f"+refs/heads/{p}/pr/*:refs/pull/*/head", f"+refs/tags/{p}/*:refs/tags/*")
+                run("symbolic-ref", "HEAD", "refs/heads/main")
+                (work / "description").write_text(f"Archived copy of {url} (from {name})\n", "utf-8")
+                chown_like(work, cfg["mirrors"])
+                os.replace(work, dst)
+                if key.lower() not in listed:
+                    added_urls.append(f"{url}   # unpacked from {name} {stamp[:10]}")
+                    listed.add(key.lower())
+                print(f"made   {p} -> {key}")
+        except (RuntimeError, OSError, subprocess.CalledProcessError) as e:
+            problems += 1
+            print(f"PROBLEM  {p} -> {key}: {e}")
+            continue
+        # Issues and comments: added to what the repo archive already has, never replacing it
+        issues, comments = export_items(src, p, refs)
+        if issues or comments:
+            d = cfg["archive"] / key
+            items, ni, nc = merge_issues(d / "issues.json", issues, comments)
+            if ni or nc:
+                try:
+                    write_new_json(d / "issues.json", items, cfg["archive"])
+                    chown_like(d, cfg["archive"])
+                    state_path = cfg["state"] / "github" / "state.json"
+                    try:
+                        state = json.loads(state_path.read_text("utf-8"))
+                    except (OSError, ValueError):
+                        state = None
+                    if isinstance(state, dict) and isinstance(state.get(key, {}), dict):
+                        st = state.setdefault(key, {})
+                        st["summary"] = {**st.get("summary", {}), "issues": sum(not i.get("pull") for i in items),
+                                         "pulls": sum(bool(i.get("pull")) for i in items)}
+                        write_new_json(state_path, state, state_path if state_path.exists() else cfg["state"])
+                    print(f"       {p} -> {key}: {plural(ni, 'issue or pull request', 'issues and pull requests')} and "
+                          f"{plural(nc, 'comment', 'comments')} added to the repo archive")
+                except OSError as e:
+                    problems += 1
+                    print(f"PROBLEM  {p} -> {key}: issues not saved: {e}")
+    if added_urls:
+        text = cfg["repos"].read_text("utf-8") if cfg["repos"].is_file() else ""
+        with open(cfg["repos"], "a", encoding="utf-8", newline="\n") as f:
+            f.write(("" if not text or text.endswith("\n") else "\n") + "\n".join(added_urls) + "\n")
+    if any(k != "have" for *_, k, _ in plan):
+        empty_cgit_cache(cfg)
+    gone = ""
+    if remove_source and problems:
+        gone = f" {name} was kept, because of the problems: fix them and run it again to delete it."
+    elif remove_source:
+        failed = remove_unpacked(cfg, name, found, holders, block_source)
+        problems += failed
+        gone = (f" {name} was {'blocked and ' if block_source else ''}deleted" + (f", but {plural(failed, 'step', 'steps')} failed (above)" if failed else "")
+                + "; the torrent snapshot keeps it until the next one.")
+    print(f"\nDone{', with ' + plural(problems, 'problem', 'problems') if problems else ''}."
+          + (gone or f" {name} itself is unchanged.") +
+          " New mirrors show in cgit now, and in the tree view after the next hourly build; the sync follows the ones "
+          "still upstream and keeps the others as archived copies. Put them in categories with gitreflector-admin move.")
+    return 1 if problems else 0
+
+
+def unpack_removal(cfg, name, refs, plan, held, passed, block):
+    """What unpack --remove-source (or --block-source) deletes: (found, holders, bytes) as
+    removal_plan gives them, after it shows them. Stops, with nothing changed, while a project
+    can't be unpacked."""
+    flag = "--block-source" if block else "--remove-source"
+    if held:
+        die(f"\n{flag}: nothing changed. {name} still holds {plural(len(held), 'project', 'projects')} with no "
+            f"address or a blocked one ({', '.join(held)}). Give each an address in a --map file, or '<project> -' "
+            "to let it go with the archive.")
+    owner, repo = name.split("/")
+    if any(key.lower() == name.lower() for _, _, key, *_ in plan):
+        die(f"\n{flag}: nothing changed. A project goes to {name} itself, so it can't be deleted.")
+    named = [p for p, *_ in plan] + passed   # what is left belongs to no project
+    left = [r for r in refs if not r.startswith(tuple(f"refs/{k}/{p}/" for p in named for k in ("heads", "tags")))]
+    found, holders = removal_plan(cfg, [(None, owner.lower(), repo.lower())])
+    total = 0
+    for key, folders in sorted(found.items(), key=lambda kv: kv[0].lower()):
+        size = sum(size_of(p) for p in folders) + (size_of(cfg["archive"] / key) if (cfg["archive"] / key).is_dir() else 0)
+        total += size
+        what = ", ".join(str(p.relative_to(cfg["mirrors"])) for p in folders) or "no folder of its own"
+        if (cfg["archive"] / key).is_dir():
+            what += ", its repo archive"
+        print(f"delete {key}: {what} ({human(size)}), once the projects are unpacked")
+    for keep, olds in holders.items():
+        print(f"delete the branches of {', '.join(olds)} kept in {keep} (by trim), and their objects")
+    if passed:
+        print(f"lose   {', '.join(passed)}: the map skips {'it' if len(passed) == 1 else 'them'}, so "
+              f"{'it goes' if len(passed) == 1 else 'they go'} with the archive")
+    if left:
+        print(f"lose   {plural(len(left), 'branch or tag', 'branches and tags')} of {name}, in no project "
+              f"(such as {', '.join(sorted(left)[:3])})")
+    if block:
+        print(f"block  {name} [duplicate], so it isn't added or fetched again")
+    else:
+        print(f"unlist {name} in repos.txt, so it isn't fetched again (it isn't blocked: --block-source does that)")
+    return found, holders, total
+
+
+def remove_unpacked(cfg, name, found, holders, block):
+    """Comments out the repos.txt lines of the archive unpack --remove-source has unpacked,
+    blocks it too for --block-source, and deletes it as block --remove does. Returns how many
+    steps failed."""
+    owner, repo = name.split("/")
+    rule = (None, owner.lower(), repo.lower())
+    stamp = time.strftime("%Y-%m-%dT%H:%MZ", time.gmtime())
+    repos = read_repos(cfg["repos"])
+    path = cfg["blocklist"]
+    if block and all(b.rule != rule for b in read_blocks(path)):
+        b = Block(0, "*", owner, repo, "-", "duplicate", stamp, f"unpacked into its projects' own mirrors {stamp[:10]}")
+        b.url = address_for(b, repos)
+        lines = path.read_text("utf-8").splitlines() if path.is_file() else BLOCK_HELP.splitlines() + [""]
+        write_blocklist(cfg, lines + [b.line()])
+        print(f"block  {b.url if b.url != '-' else b.text}   [duplicate]")
+    freeze = [n for n, url, _, active in repos if active and covers(rule, url)]
+    if freeze:
+        lines = cfg["repos"].read_text("utf-8").splitlines()
+        for n in freeze:
+            lines[n - 1] = f"# {lines[n - 1].strip()}   # {'blocked' if block else 'unpacked and deleted'} {stamp[:10]}"
+        with open(cfg["repos"], "w", encoding="utf-8", newline="\n") as f:
+            f.write("\n".join(lines) + "\n")
+        print(f"unlist repos.txt {'line' if len(freeze) == 1 else 'lines'} {', '.join(map(str, freeze))}")
+    return remove_repos(cfg, found, holders, stamp[:10]) if found or holders else 0
+
+
+# --- screen: the repos already here, by the rules Repo Screening uses for new ones -----------
+# gitreflector-add screens repos from sources before they are added (port-watch's scout's rules).
+# screen runs the same rules over the repos already mirrored and asks, one repo at a time,
+# whether to block each one it would have turned away. It asks each repo's host only for what
+# the mirror can't tell (description, stars, forks, fork or not): one request a repo. The README,
+# the commits and the size come from the mirror itself.
+SCREEN_ORDER = ("download lure", "clone network", "copy of", "no real README", "thin", "organization", "fork with")
+SCREEN_CATEGORY = {"download lure": "malware", "clone network": "spam", "copy of": "duplicate", "fork with": "duplicate",
+                   "no real README": "placeholder", "thin": "placeholder", "organization": "off-topic"}
+CODE_FILE = re.compile(r"\.(c|cc|cpp|cxx|h|hh|hpp|rs|go|py|js|mjs|ts|tsx|cs|java|kt|swift|zig|lua|rb|php|"
+                       r"ps1|sh|hlsl|glsl|asm|s|m|mm|dart|scala|vue|svelte|nim|odin|v|d)$", re.I)
+
+
+def load_add():
+    """gitreflector-add as a module, so screen uses Repo Screening's own rules."""
+    import importlib.machinery
+    import importlib.util
+    path = Path(__file__).resolve().parent / "gitreflector-add"
+    if not path.is_file():
+        path = Path(shutil.which("gitreflector-add") or "/usr/local/bin/gitreflector-add")
+    if not path.is_file():
+        die("screen needs gitreflector-add, installed next to gitreflector-admin")
+    sys.dont_write_bytecode = True   # no __pycache__ in /usr/local/bin
+    loader = importlib.machinery.SourceFileLoader("gitreflector_add", str(path))
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(mod)
+    return mod
+
+
+def host_facts(add, url, hosts):
+    """{description, language, size, stars, forks, fork, created, pushed} from the repo's host,
+    in one request (GitHub, GitLab, Gitea or Forgejo), or None when the host has no such API or
+    no longer has the repo. Raises add.RateLimited or OSError."""
+    (api, web, token), (gl_tokens, gl_hosts) = hosts
+    u = urlsplit(url)
+    host, parts, q = u.netloc.lower(), [p for p in u.path.split("/") if p], urllib.parse.quote
+    if len(parts) < 2:
+        return None
+    if host in {"github.com", "www.github.com", web}:
+        if len(parts) != 2:
+            return None
+        h = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
+        if token:
+            h["Authorization"] = f"Bearer {token}"
+        d = add.api_get(f"{api}/repos/{q(parts[0])}/{q(parts[1])}", h)
+        if not isinstance(d, dict):
+            return None
+        return {"description": d.get("description") or "", "language": d.get("language"), "size": d.get("size") or 0,
+                "stars": d.get("stargazers_count") or 0, "forks": d.get("forks_count") or 0, "fork": bool(d.get("fork")),
+                "created": d.get("created_at") or "", "pushed": d.get("pushed_at") or ""}
+    if host in gl_hosts:
+        h = {"Accept": "application/json"}
+        if gl_tokens.get(host) or gl_tokens.get("*"):
+            h["PRIVATE-TOKEN"] = gl_tokens.get(host) or gl_tokens.get("*")
+        d = add.api_get(f"{u.scheme}://{u.netloc}/api/v4/projects/{q('/'.join(parts), safe='')}", h)
+        if not isinstance(d, dict) or "id" not in d:
+            return None
+        return {"description": d.get("description") or "", "language": None, "size": None,
+                "stars": d.get("star_count") or 0, "forks": d.get("forks_count") or 0, "fork": bool(d.get("forked_from_project")),
+                "created": d.get("created_at") or "", "pushed": d.get("last_activity_at") or ""}
+    if len(parts) != 2 or host in ("bitbucket.org", "www.bitbucket.org"):
+        return None
+    d = add.api_get(f"{u.scheme}://{u.netloc}/api/v1/repos/{q(parts[0])}/{q(parts[1])}", {"Accept": "application/json"})
+    if not isinstance(d, dict) or "full_name" not in d:
+        return None
+    return {"description": d.get("description") or "", "language": d.get("language") or None, "size": d.get("size"),
+            "stars": d.get("stars_count") or 0, "forks": d.get("forks_count") or 0, "fork": bool(d.get("fork")),
+            "created": d.get("created_at") or "", "pushed": d.get("updated_at") or ""}
+
+
+def commit_line(line):
+    """'2026-11-28 17:10 UTC  1a2b3c4  subject' from git log's '%ct<tab>%h<tab>%s'."""
+    t, h, s = (line.split("\t", 2) + ["", ""])[:3]
+    when = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(int(t))) if t.isdigit() else "?"
+    return f"{when}  {h}  {s[:70] + ('...' if len(s) > 70 else '')}"
+
+
+def mirror_facts(add, folder):
+    """What the mirror itself tells about a repo: its README, commits in the last week, size
+    (KB), whether it has code files, and its first and last commits on the default branch
+    (raw '%ct<tab>%h<tab>%s' lines; None for a mirror with no commits)."""
+    out = {"readme": "", "commits": 0, "size": 0, "code": False, "first": None, "last": None}
+    try:
+        out["last"] = git_out(folder, "log", "-1", "--format=%ct%x09%h%x09%s", "HEAD").strip() or None
+    except RuntimeError:
+        return out   # no commits on HEAD
+    roots = [l for l in git_out(folder, "log", "--max-parents=0", "--format=%ct%x09%h%x09%s", "HEAD").splitlines() if l]
+    out["first"] = min(roots, key=lambda l: int(l.split("\t")[0]) if l.split("\t")[0].isdigit() else 0) if roots else out["last"]
+    out["commits"] = int(git_out(folder, "rev-list", "--count", "--since=7.days.ago", "HEAD").strip() or 0)
+    names = git_out(folder, "ls-tree", "-r", "--name-only", "HEAD").splitlines()
+    out["code"] = any(CODE_FILE.search(n) for n in names)
+    top = next((n for n in names if "/" not in n and add.README_NAME.fullmatch(n)), None)
+    if top:
+        p = subprocess.run([*as_owner(folder), "git", "--git-dir", str(folder), "cat-file", "blob", f"HEAD:{top}"], capture_output=True)
+        out["readme"] = p.stdout[:1024 * 1024].decode("utf-8", "replace")
+    for l in git_out(folder, "count-objects", "-v").splitlines():
+        k, _, v = l.partition(":")
+        if k in ("size", "size-pack") and v.strip().isdigit():
+            out["size"] += int(v.strip())
+    return out
+
+
+def short_about(description, readme):
+    """The repo's description, or else the first line of prose in its README, in one short line."""
+    text = one_line(description)
+    if not text:
+        for l in readme.splitlines():
+            l = re.sub(r"<[^>]+>|!\[[^\]]*\]\([^)]*\)|\[!\[.*?\]\(.*?\)\]\(.*?\)", "", l)
+            l = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", l).strip(" #>*_`|-=\t")
+            if len(l) >= 3:
+                text = one_line(l)
+                break
+    return (text[:117] + "...") if len(text) > 120 else (text or ("(no description)" if readme.strip() else "(no description, no README)"))
+
+
+def screen_kind(why):
+    return next((i for i, k in enumerate(SCREEN_ORDER) if why.startswith(k)), len(SCREEN_ORDER))
+
+
+def screen_options(args):
+    flags = set()
+    for a in args:
+        if a in ("-n", "--list", "--forks", "--again"):
+            flags.add(a)
+        else:
+            die(f"screen: unknown {'option' if a.startswith('-') else 'argument'} {a} "
+                "(usage: gitreflector-admin screen [-n] [--list] [--forks] [--again])", 2)
+    return flags
+
+
+def cmd_screen(cfg, args):
+    flags = screen_options(args)
+    dry, listing, again = "-n" in flags, "--list" in flags, "--again" in flags
+    if not listing and not sys.stdin.isatty():
+        die("screen asks about each repo: run it in a terminal, or add --list to only print them")
+    add = load_add()
+    _, rules = add.screen_settings()
+    blocks = [b.rule for b in read_blocks(cfg["blocklist"]) if b.rule]
+    kept_path = cfg["state"] / "screen-kept.json"
+    try:
+        kept = json.loads(kept_path.read_text("utf-8"))
+        kept = kept if isinstance(kept, dict) else {}
+    except (OSError, ValueError):
+        kept = {}
+    todo, seen, missing = {}, set(), 0   # url -> mirror folder
+    for _, url, name, active in read_repos(cfg["repos"]):
+        if not active or not name or name.lower() in seen or any(covers(r, url) for r in blocks):
+            continue
+        seen.add(name.lower())
+        clean = re.sub(r"^(?:ssh://)?git@([^:/]+)[:/]", r"https://\1/", url).rstrip("/").removesuffix(".git")
+        folder = cfg["mirrors"] / f"{name}.git"
+        if folder.is_dir():
+            todo[clean] = folder
+        else:
+            missing += 1
+    if not todo:
+        print("no mirrored repos to screen")
+        return 0
+    hosts = (add.github_settings(), add.gitlab_settings())
+    print(f"screening {plural(len(todo), 'repo', 'repos')}: one request to each repo's host, the rest from its mirror ...", flush=True)
+    done = {"n": 0}
+    lock = threading.Lock()
+
+    def look(url):
+        facts = mirror_facts(add, todo[url])
+        try:
+            got, err = host_facts(add, url, hosts), None
+        except add.RateLimited as e:
+            got, err = None, f"the API limit of {e} is used up"
+        except OSError as e:
+            got, err = None, str(e)
+        with lock:
+            done["n"] += 1
+            if done["n"] % 100 == 0:
+                print(f"  {done['n']} of {len(todo)} ...", flush=True)
+        return url, facts, got, err
+
+    with ThreadPoolExecutor(4) as pool:
+        looked = list(pool.map(look, todo))
+    infos, facts, hosted, failed = {}, {}, {}, {}
+    for url, f, got, err in looked:
+        if err:
+            failed[url] = err
+            continue
+        facts[url], hosted[url] = f, got
+        first_t = (f["first"] or "").split("\t")[0]
+        last_t = (f["last"] or "").split("\t")[0]
+        iso = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(int(t))) if t.isdigit() else ""
+        g = got or {"description": "", "language": None, "size": None, "stars": 0, "forks": 0, "fork": False,
+                    "created": iso(first_t), "pushed": iso(last_t)}   # gone from its host, or a host with no API
+        infos[url] = {"name": url.rsplit("/", 1)[1], "description": g["description"],
+                      "language": g["language"] or ("?" if f["code"] else None),
+                      "size": g["size"] if g["size"] is not None else f["size"], "stars": g["stars"], "fork": g["fork"],
+                      "created": g["created"], "pushed": g["pushed"], "readme": f["readme"], "commits": f["commits"]}
+    forks_ok = {u: True for u in infos} if "--forks" in flags else {}
+    verdict = add.screen_batch(infos, forks_ok, cfg["mirrors"], set(), rules, settled=True) if infos else {}
+    flagged = sorted((u for u, why in verdict.items() if why), key=lambda u: (screen_kind(verdict[u]), u.lower()))
+    before = [u for u in flagged if not again and u.split("://", 1)[-1].lower() in kept]
+    flagged = [u for u in flagged if u not in before]
+    forks_only = sum(1 for u in flagged if verdict[u].startswith("fork with"))
+    print(f"\n{plural(len(infos), 'repo', 'repos')} screened: {plural(len(flagged) + len(before), 'repo', 'repos')} "
+          f"would be turned away by Repo Screening"
+          + (f" ({forks_only} only as a fork with few stars: --forks leaves those out)" if forks_only else "")
+          + (f"; not asked about again: {plural(len(before), 'repo', 'repos')} you kept before (--again asks)" if before else "")
+          + (f"; {plural(len(failed), 'repo', 'repos')} couldn't be looked up" if failed else "")
+          + (f"; {plural(missing, 'repo', 'repos')} in repos.txt not mirrored yet" if missing else "") + ".")
+    for url, err in sorted(failed.items())[:10]:
+        print(f"  not checked  {url}: {err}")
+    if len(failed) > 10:
+        print(f"  ... and {len(failed) - 10} more not checked; run screen again later")
+    if not flagged:
+        return 0
+    stamp = time.strftime("%Y-%m-%dT%H:%MZ", time.gmtime())
+    chosen, keep_now = [], {}
+    for n, url in enumerate(flagged, 1):
+        f, g, why = facts[url], hosted[url], verdict[url]
+        cat = next((c for k, c in SCREEN_CATEGORY.items() if why.startswith(k)), "other")
+        unknown = "? (its host doesn't say)"
+        print(f"\n[{n}/{len(flagged)}] {owner_repo(url)}   {url}"
+              f"\n  about:   {short_about(infos[url]['description'], f['readme'])}"
+              f"\n  stars:   {g['stars'] if g else unknown}   forks: {g['forks'] if g else unknown}"
+              + ("   (a fork)" if g and g["fork"] else "")
+              + f"\n  first:   {commit_line(f['first']) if f['first'] else 'no commits'}"
+              f"\n  last:    {commit_line(f['last']) if f['last'] else 'no commits'}"
+              f"\n  why:     {why}   (would be blocked as {cat})")
+        if listing:
+            continue
+        try:
+            answer = input("  Block it? [y/N/q] ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            print("\nstopped: nothing blocked, nothing saved")
+            return 1
+        if answer in ("q", "quit"):
+            break
+        if answer in ("y", "yes"):
+            # The address, so only that host's repo is blocked; owner/repo for one block can't take (file://)
+            chosen.append((url if re.match(r"https?://", url) else owner_repo(url), cat, f"Repo Screening: {why}"))
+        else:
+            keep_now[url.split("://", 1)[-1].lower()] = {"why": why, "at": stamp}
+    if listing:
+        return 0
+    if keep_now and not dry:
+        kept.update(keep_now)
+        try:
+            tmp = kept_path.with_name(kept_path.name + ".tmp")
+            with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
+                json.dump(kept, fh, indent=1, sort_keys=True)
+                fh.write("\n")
+            os.replace(tmp, kept_path)
+        except OSError as e:
+            print(f"note: couldn't save {kept_path}: {e}", file=sys.stderr)
+    print(f"\n{plural(len(chosen), 'repo', 'repos')} to block, {plural(len(keep_now), 'repo', 'repos')} kept"
+          + ("" if dry or not keep_now else " (not asked about again: --again asks)") + ".")
+    if not chosen:
+        return 0
+    return cmd_block(cfg, ["-n"] if dry else [], given=chosen)
+
+
 COMMANDS = {"categories": cmd_categories, "move": cmd_move, "unsorted": cmd_unsorted, "check": cmd_check, "banner": cmd_banner,
-            "trim": cmd_trim, "config": cmd_config, "block": cmd_block, "unblock": cmd_unblock}
+            "trim": cmd_trim, "config": cmd_config, "block": cmd_block, "unblock": cmd_unblock,
+            "log": cmd_log, "unpack": cmd_unpack, "screen": cmd_screen}
 
 
 def main(argv):
@@ -1578,10 +3524,19 @@ def main(argv):
     if not argv or argv[0] in ("-h", "--help", "help"):
         print(__doc__.strip())
         return 0 if argv else 2
+    global WAIT, INTERRUPT
+    if "--wait" in argv[1:]:   # trim --apply, block --remove, unpack --apply: see wait_for_hourly
+        WAIT = True
+        argv = [a for a in argv if a != "--wait"]
+    if "--interrupt" in argv[1:]:   # the same tasks: stop the sync or publish run, start it again after
+        INTERRUPT = True
+        argv = [a for a in argv if a != "--interrupt"]
     cmd = COMMANDS.get(argv[0])
     if not cmd:
         die(f"unknown command {argv[0]}; there are: {', '.join(COMMANDS)} (see --help)", 2)
     try:
+        if cmd is cmd_log:   # needs nothing from config.env
+            return cmd({}, argv[1:])
         if cmd is cmd_config:   # without reading config.env first: it may be what needs fixing
             return cmd({"config": Path(os.environ.get("GITREFLECTOR_CONFIG", "/etc/gitreflector/config.env"))}, argv[1:])
         return cmd(config(), argv[1:])

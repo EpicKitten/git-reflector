@@ -32,7 +32,7 @@ RUN set -eux; \
     find . -name __pycache__ -prune -exec rm -rf {} +; \
     chmod -R a+rX,go-w .; \
     install -m 755 bin/gitreflector-sync bin/gitreflector-github bin/gitreflector-torrent \
-        bin/gitreflector-tree bin/gitreflector-doctor bin/gitreflector-add bin/gitreflector-admin /usr/local/bin/; \
+        bin/gitreflector-tree bin/gitreflector-stats bin/gitreflector-publish bin/gitreflector-doctor bin/gitreflector-add bin/gitreflector-admin /usr/local/bin/; \
     install -d /usr/local/share/gitreflector/tree /usr/local/lib/gitreflector; \
     install -m 644 tree/* /usr/local/share/gitreflector/tree/; \
     install -m 755 docker/entrypoint.sh /usr/local/lib/gitreflector/entrypoint; \
@@ -41,10 +41,13 @@ RUN set -eux; \
     install -m 755 docker/systemctl /usr/local/bin/systemctl; \
     install -m 644 docker/nginx.conf /etc/nginx/nginx.conf; \
     install -m 644 nginx/download.inc /etc/nginx/gitreflector-download.inc; \
+    install -m 644 nginx/security.inc /etc/nginx/gitreflector-security.inc; \
+    install -m 644 nginx/home.inc /etc/nginx/gitreflector-home.inc; \
     # Files filled in from config.env at every start live in /run/gitreflector (tmpfs);
     # these links keep them where the scripts and the doctor look for them.
     ln -sf /run/gitreflector/cgitrc /etc/cgitrc; \
     ln -sf /run/gitreflector/nginx/gitreflector-tree.inc /etc/nginx/gitreflector-tree.inc; \
+    ln -sf /run/gitreflector/nginx/gitreflector-hsts.inc /etc/nginx/gitreflector-hsts.inc; \
     ln -sf /run/gitreflector/nginx/site.conf /etc/nginx/sites-available/gitreflector; \
     ln -sf /etc/nginx/sites-available/gitreflector /etc/nginx/sites-enabled/gitreflector; \
     # nginx opens its built-in log path before it reads the config

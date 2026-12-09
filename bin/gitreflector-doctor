@@ -20,28 +20,76 @@ case "${1:-}" in
 esac
 
 if [ -t 1 ]; then G=$'\e[32m' Y=$'\e[33m' R=$'\e[31m' B=$'\e[1m' D=$'\e[2m' N=$'\e[0m'; else G="" Y="" R="" B="" D="" N=""; fi
-problems=0 warnings=0 section=""
-head_() { section=$1; [ "$quiet" = 1 ] || printf '\n%s%s%s\n' "$B" "$1" "$N"; }
+problems=0 warnings=0 section="" checking=""
+
+# In a terminal, a spinner on the line under the last result says which check is running
+# (the section, or the slow step in it: a page fetched, nginx -t). It is drawn on stderr by
+# a loop in the background that reads its label from a file. Every line printed starts
+# with $CL, which clears the spinner first, so it never ends up in the output. Not drawn
+# when the output goes to a file, a pipe or update.sh's log.
+spin_dir="" spin_pid="" CL=""
+if [ -t 1 ] && [ -t 2 ] && [ "${TERM:-dumb}" != dumb ] && spin_dir=$(mktemp -d 2>/dev/null); then
+    CL=$'\r\033[K'
+fi
+spin_label() { [ -z "$spin_dir" ] || printf '%s\n' "$1" > "$spin_dir/label"; }
+step() { spin_label "$1"; }   # names the slow step that runs next, until its result is printed
+spin_start() {
+    [ -n "$spin_dir" ] || return 0
+    (
+        trap 'exit 0' TERM
+        frames=(⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏) i=0
+        while :; do
+            # A "pause" file: another live line (the disk count) has the line meanwhile
+            if [ ! -e "$spin_dir/pause" ] && IFS= read -r label 2>/dev/null < "$spin_dir/label"; then
+                printf '\r\033[K  %s%s %s%s' "$D" "${frames[i]}" "$label" "$N" >&2
+            fi
+            i=$(( (i + 1) % ${#frames[@]} ))
+            sleep 0.1
+        done
+    ) &
+    spin_pid=$!
+}
+spin_stop() {
+    if [ -n "$spin_pid" ]; then
+        kill "$spin_pid" 2>/dev/null; wait "$spin_pid" 2>/dev/null
+        spin_pid=""; printf '%s' "$CL" >&2
+    fi
+    [ -z "$spin_dir" ] || rm -rf "$spin_dir"
+    spin_dir="" CL=""
+}
+trap spin_stop EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+head_() { section=$1 checking="checking ${1,}…"; spin_label "$checking"; [ "$quiet" = 1 ] || printf '%s\n%s%s%s\n' "$CL" "$B" "$1" "$N"; }
 # A section's title is printed before its first line in quiet mode too, so warnings have context
-title() { if [ "$quiet" = 1 ] && [ -n "$section" ]; then printf '\n%s%s%s\n' "$B" "$section" "$N"; section=""; fi; }
-ok()   { [ "$quiet" = 1 ] || printf '  %s✓%s %s\n' "$G" "$N" "$1"; }
-warn() { title; printf '  %s!%s %s\n' "$Y" "$N" "$1"; [ -n "${2:-}" ] && printf '    %s→ %s%s\n' "$D" "$2" "$N"; warnings=$((warnings + 1)); }
-bad()  { title; printf '  %s✗%s %s\n' "$R" "$N" "$1"; [ -n "${2:-}" ] && printf '    %s→ %s%s\n' "$D" "$2" "$N"; problems=$((problems + 1)); }
-info() { [ "$quiet" = 1 ] || printf '    %s%s%s\n' "$D" "$1" "$N"; }
+title() { if [ "$quiet" = 1 ] && [ -n "$section" ]; then printf '%s\n%s%s%s\n' "$CL" "$B" "$section" "$N"; section=""; fi; }
+ok()   { spin_label "$checking"; [ "$quiet" = 1 ] || printf '%s  %s✓%s %s\n' "$CL" "$G" "$N" "$1"; }
+warn() { spin_label "$checking"; title; printf '%s  %s!%s %s\n' "$CL" "$Y" "$N" "$1"; [ -n "${2:-}" ] && printf '%s    %s→ %s%s\n' "$CL" "$D" "$2" "$N"; warnings=$((warnings + 1)); }
+bad()  { spin_label "$checking"; title; printf '%s  %s✗%s %s\n' "$CL" "$R" "$N" "$1"; [ -n "${2:-}" ] && printf '%s    %s→ %s%s\n' "$CL" "$D" "$2" "$N"; problems=$((problems + 1)); }
+info() { spin_label "$checking"; [ "$quiet" = 1 ] || printf '%s    %s%s%s\n' "$CL" "$D" "$1" "$N"; }
 have() { command -v "$1" >/dev/null 2>&1; }
-plural() { if [ "$1" = 1 ]; then echo "1 $2"; else echo "$1 ${2}s"; fi; }
+plural() { if [ "$1" = 1 ]; then echo "1 $2"; else echo "$1 ${3:-${2}s}"; fi; }
 # Age of a file or a time, as "3h 12m"
 ago() { local s=$1; [ "$s" -lt 0 ] && s=0; if [ "$s" -ge 86400 ]; then echo "$((s / 86400))d $((s % 86400 / 3600))h"; elif [ "$s" -ge 3600 ]; then echo "$((s / 3600))h $((s % 3600 / 60))m"; else echo "$((s / 60))m"; fi; }
 age_of() { echo $(( $(date +%s) - $(stat -c %Y "$1") )); }
-as_user() { if [ "$(id -u)" = 0 ]; then runuser -u "$USER_" -- "$@"; else sudo -n -u "$USER_" "$@" 2>/dev/null; fi; }
+as_user() { if [ "$(id -u)" = 0 ]; then runuser -u "$USER_" -- "$@"; elif [ "$(id -un)" = "$USER_" ]; then "$@"; else sudo -n -u "$USER_" "$@" 2>/dev/null; fi; }
+# In the Docker image (docker exec gitreflector gitreflector-doctor) everything runs as the
+# gitreflector user, there is no systemd unit file, and a new image is the update
+in_docker=0
+[ -x /usr/local/lib/gitreflector/entrypoint ] && in_docker=1
+HOME_ROOT=/srv/www/home
 
 printf '%sgit-reflector doctor%s  %s\n' "$B" "$N" "$(date -u '+%Y-%m-%d %H:%M UTC')"
-[ "$(id -u)" = 0 ] || warn "not running as root: some checks are skipped or may be wrong" "sudo $0"
+spin_label "starting…"
+spin_start
+[ "$(id -u)" = 0 ] || [ "$in_docker" = 1 ] || warn "not running as root: some checks are skipped or may be wrong" "sudo $0"
 
 # --- Settings -------------------------------------------------------------------
 head_ "Settings"
 if [ ! -r "$CONFIG" ]; then
-    bad "$CONFIG is missing or unreadable" "run setup-debian.sh or setup-fedora.sh, or set GITREFLECTOR_CONFIG"
+    bad "$CONFIG is missing or unreadable" "run setup.sh, or set GITREFLECTOR_CONFIG"
+    spin_stop
     printf '\n%s%d problem(s)%s: nothing else can be checked without the settings\n' "$R" "$problems" "$N"
     exit 1
 fi
@@ -64,25 +112,120 @@ for k in MIRROR_ROOT SNAPSHOT_ROOT TORRENT_ROOT STATE_DIR; do
     [ -n "${!k:-}" ] || bad "$k is not set in $CONFIG" "copy it from the repo's config.env"
 done
 TREE_ROOT=${TREE_ROOT:-/srv/www/tree} ARCHIVE_ROOT=${ARCHIVE_ROOT:-/srv/archive}
+# Settings added since this config.env was written: the scripts use their defaults, and
+# every update adds them (gitreflector-admin config --fill); commented-out ones stay as they are
+example=""
+for f in /usr/local/share/gitreflector/config.env /opt/gitreflector/config.env; do [ -r "$f" ] && example=$f && break; done
+if [ -n "$example" ]; then
+    newer=$(comm -23 <(sed -n 's/^#\{0,1\}\([A-Z][A-Z0-9_]*\)=.*/\1/p' "$example" | sort -u) \
+                     <(sed -n 's/^[[:space:]]*#\{0,1\}[[:space:]]*\([A-Z][A-Z0-9_]*\)=.*/\1/p' "$CONFIG" | sort -u) \
+            | grep -vx -e DOMAIN -e SCHEME $([ "$in_docker" = 1 ] && echo "-e AUTO_UPDATE"))
+    if [ -n "$newer" ]; then
+        nn=$(grep -c . <<<"$newer")
+        some=$(head -n 8 <<<"$newer" | tr '\n' ' '); some=${some% }
+        [ "$nn" -gt 8 ] && some="$some ..."
+        warn "$(plural "$nn" setting) missing from $CONFIG (the scripts use their defaults): $some" \
+             "$(if [ "$in_docker" = 1 ]; then echo "add them with their defaults: gitreflector-admin config --fill"; else echo "the next update adds them with their defaults, or now: sudo gitreflector-admin config --fill"; fi)"
+    fi
+fi
+# The homepage's title, subtitle and donations are written into the page when it is made:
+# a config.env edited by hand shows only once the page is made again
+page="$HOME_ROOT/index.html"
+if [ -r "$page" ]; then
+    hesc() { local s=$1; s=${s//'&'/'&amp;'}; s=${s//'<'/'&lt;'}; s=${s//'>'/'&gt;'}; s=${s//'"'/'&quot;'}; printf '%s' "$s"; }
+    stale=""
+    [ -n "${SITE_TITLE:-}" ] && ! grep -qF "<title>$(hesc "$SITE_TITLE")</title>" "$page" && stale="SITE_TITLE"
+    [ -n "${SITE_SUBTITLE:-}" ] && ! grep -qF "<p class=\"lede\">$(hesc "$SITE_SUBTITLE")</p>" "$page" && stale="$stale SITE_SUBTITLE"
+    coins=0
+    for c in BTC ETH USDT XRP BNB SOL USDC DOGE TRX ADA XMR; do v=DONATE_$c; [ -n "${!v:-}" ] && coins=$((coins + 1)); done
+    if [ "${DONATIONS:-0}" = 1 ]; then
+        if [ "$coins" = 0 ]; then warn "DONATIONS=1 but no DONATE_* address is set, so the homepage shows none" "sudo gitreflector-admin config DONATE_BTC <address>"
+        elif ! grep -q 'class="donate"' "$page"; then stale="$stale DONATIONS"
+        else ok "donations: $(plural "$coins" address addresses) on the homepage"; fi
+    elif grep -q 'class="donate"' "$page"; then stale="$stale DONATIONS"
+    fi
+    if [ -n "$stale" ]; then
+        warn "the homepage doesn't show ${stale# } as config.env has it yet" \
+             "$([ "$in_docker" = 1 ] && echo "restart the container" || echo "sudo /usr/local/share/gitreflector/tools/render-homepage.sh again (or run update.sh)")"
+    elif [ -n "${SITE_TITLE:-}${SITE_SUBTITLE:-}" ]; then
+        ok "homepage title${SITE_SUBTITLE:+ and subtitle} from config.env"
+    fi
+elif [ "$in_docker" = 0 ]; then
+    bad "$page is missing" "run update.sh"
+fi
 
 # --- Programs -------------------------------------------------------------------
 head_ "Programs"
 for p in git curl python3 nginx mktorrent; do
-    if have "$p"; then ok "$p"; else bad "$p is not installed" "install it with your package manager (apt or dnf)"; fi
+    if have "$p"; then ok "$p"; else bad "$p is not installed" "install it with your package manager (apt, dnf, pacman or zypper)"; fi
 done
 if have git; then
     gv=$(git --version | awk '{print $3}')
     # --geometric repacking (the sync's) needs git 2.32
     if printf '2.32\n%s\n' "$gv" | sort -V -C; then info "git $gv"; else warn "git $gv is old; 2.32 or newer is expected" "update git"; fi
 fi
+# The same versions as tools/check-os.sh, which stops setup on a system too old for git-reflector
+if have python3; then
+    pv=$(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null)
+    if printf '3.9\n%s\n' "$pv" | sort -V -C; then info "Python $pv"
+    else bad "Python $pv is too old: the tree view, the repo archive and the admin commands need 3.9 or newer" \
+             "upgrade the operating system to a supported release (README, Install)"; fi
+fi
+if [ "$in_docker" = 0 ] && [ -r /etc/os-release ]; then
+    os_id=$( . /etc/os-release; echo "${ID:-}") os_ver=$( . /etc/os-release; echo "${VERSION_ID:-0}")
+    os_name=$( . /etc/os-release; echo "${PRETTY_NAME:-$os_id $os_ver}")
+    case "$os_id" in
+        debian) need=12 ;; ubuntu) need=22.04 ;; fedora) need=38 ;; rhel|almalinux|rocky|centos|ol) need=9 ;;
+        opensuse-leap|sles) need=16 ;; arch|opensuse-tumbleweed|opensuse-slowroll) need=0 ;; *) need="" ;;
+    esac
+    if [ -z "$need" ]; then info "$os_name (not one git-reflector is made for: Debian, Ubuntu, Fedora, RHEL and its rebuilds, openSUSE, Arch)"
+    elif printf '%s\n%s\n' "$need" "$os_ver" | sort -V -C; then info "$os_name"
+    else warn "$os_name is older than git-reflector supports ($os_id $need or newer); it may get no security updates" \
+              "upgrade to a current release"; fi
+fi
 cgit_bin=""
-for c in /usr/lib/cgit/cgit.cgi /usr/libexec/cgit/cgit.cgi /var/www/cgi-bin/cgit /usr/share/webapps/cgit/cgit; do [ -x "$c" ] && cgit_bin=$c && break; done
+for c in /usr/lib/cgit/cgit.cgi /usr/libexec/cgit/cgit.cgi /var/www/cgi-bin/cgit /srv/www/cgi-bin/cgit/cgit.cgi /usr/share/webapps/cgit/cgit.cgi /usr/share/webapps/cgit/cgit; do [ -x "$c" ] && cgit_bin=$c && break; done
 if [ -n "$cgit_bin" ]; then ok "cgit ($cgit_bin)"; else warn "cgit not found in the usual places" "install cgit"; fi
+# SHA-256 repositories (64-digit commit ids) need a cgit built on git 2.29 or newer to be
+# shown. Try one: render its log with this cgit, the way nginx would, and look for it.
+if [ -n "$cgit_bin" ] && [ -d "${MIRROR_ROOT:-}" ]; then
+    sha256=$(grep -lsx $'\tobjectformat = sha256' "$MIRROR_ROOT"/*/*.git/config | head -n 1)
+    if [ -n "$sha256" ]; then
+        r=${sha256%/config}
+        n=$(grep -lsx $'\tobjectformat = sha256' "$MIRROR_ROOT"/*/*.git/config | wc -l)
+        tip=$(git --git-dir="$r" rev-parse -q --verify HEAD 2>/dev/null)
+        rc=$(mktemp)
+        printf 'cache-size=0\nvirtual-root=/\nrepo.url=t\nrepo.path=%s\n' "$r" > "$rc"
+        step "trying cgit on $(basename "$r")…"
+        page=$(CGIT_CONFIG=$rc PATH_INFO=/t/log/ QUERY_STRING= REQUEST_METHOD=GET timeout 20 "$cgit_bin" 2>/dev/null)
+        rm -f "$rc"
+        name=${r#"$MIRROR_ROOT"/}; name=${name%.git}
+        if [ -z "$tip" ]; then
+            :   # nothing fetched yet, nothing to show
+        elif [[ $page == *"${tip:0:7}"* ]]; then
+            ok "cgit shows SHA-256 repositories ($(plural "$n" repo) here, e.g. $name)"
+        else
+            pkgv=$( (dpkg-query -W -f '${Version}' cgit || rpm -q --qf '%{VERSION}-%{RELEASE}' cgit) 2>/dev/null | head -n 1)
+            warn "cgit${pkgv:+ $pkgv} can't show SHA-256 repositories: $(plural "$n" repo) here (e.g. $name) give an error page in cgit (clones and the torrent still work)" \
+                "upgrade cgit with the system's package manager (apt install --only-upgrade cgit, or dnf upgrade cgit); Debian 12 and newer, and Ubuntu 24.04, already have one that works"
+        fi
+    fi
+fi
 missing=0
-for b in gitreflector-sync gitreflector-github gitreflector-tree gitreflector-torrent; do
+for b in gitreflector-sync gitreflector-github gitreflector-tree gitreflector-torrent gitreflector-add gitreflector-admin gitreflector-doctor; do
     [ -x "/usr/local/bin/$b" ] || { bad "/usr/local/bin/$b is missing" "run update.sh from the git-reflector checkout"; missing=1; }
 done
 [ "$missing" = 0 ] && ok "git-reflector's commands are installed"
+# What gitreflector-admin config needs to know the settings and put a new homepage up
+if [ "$in_docker" = 0 ]; then
+    share=/usr/local/share/gitreflector
+    gone_=""
+    for f in config.env tools/render-homepage.sh web/index.html web/index-multi.html tree/app.js; do
+        [ -e "$share/$f" ] || gone_="$gone_ $share/$f"
+    done
+    if [ -n "$gone_" ]; then warn "missing:$gone_ (gitreflector-admin config and the tree view use them)" "run update.sh"
+    else ok "templates and settings list in $share"; fi
+fi
 
 # --- User and folders -----------------------------------------------------------
 head_ "User and folders"
@@ -102,16 +245,71 @@ if [ -d "${MIRROR_ROOT:-}" ] && [ -d "${SNAPSHOT_ROOT:-}" ]; then
         bad "MIRROR_ROOT and SNAPSHOT_ROOT are on different filesystems: each snapshot would be a full copy" \
             "move SNAPSHOT_ROOT onto the same filesystem and mount as MIRROR_ROOT"
     fi
+    # The kernel (fs.protected_hardlinks) won't let the service hard-link a file it
+    # doesn't own and can't write, so a mirror file owned by someone else (left by git
+    # run as root) is copied into every snapshot instead
+    if [ "$(id -u)" = 0 ] && id "$USER_" >/dev/null 2>&1; then
+        step "looking for files in $MIRROR_ROOT that $USER_ doesn't own…"
+        others=$(timeout 60 find "$MIRROR_ROOT" -xdev -type f ! -user "$USER_" -print 2>/dev/null | head -n 1000 | wc -l)
+        if [ "$others" -gt 0 ]; then
+            warn "$( [ "$others" -ge 1000 ] && echo "1000 or more" || echo "$others") files in $MIRROR_ROOT aren't owned by $USER_: snapshots copy them instead of hard-linking, and slow the hourly run" \
+                 "sudo chown -R $USER_:$USER_ $MIRROR_ROOT"
+        else
+            ok "every mirror file belongs to $USER_ (snapshots can hard-link them)"
+        fi
+    fi
+    unit=/etc/systemd/system/gitreflector.service
+    if [ -f "$unit" ] && [ "$(stat -c %d "$MIRROR_ROOT")" = "$(stat -c %d "$SNAPSHOT_ROOT")" ]; then
+        # Each folder in ReadWritePaths= is its own mount inside the service: hard links
+        # can't cross from one to another
+        rw_m="" rw_s=""
+        for p in $(sed -n 's/^ReadWritePaths=//p' "$unit"); do
+            [[ "$MIRROR_ROOT" == "$p" || "$MIRROR_ROOT" == "$p"/* ]] && [ ${#p} -gt ${#rw_m} ] && rw_m=$p
+            [[ "$SNAPSHOT_ROOT" == "$p" || "$SNAPSHOT_ROOT" == "$p"/* ]] && [ ${#p} -gt ${#rw_s} ] && rw_s=$p
+        done
+        if [ -n "$rw_m" ] && [ "$rw_m" != "$rw_s" ]; then
+            warn "gitreflector.service lists $rw_m and ${rw_s:-SNAPSHOT_ROOT} apart in ReadWritePaths=, so each is its own mount and snapshots are copied, not hard-linked" \
+                 "put one folder holding both (such as /srv) in ReadWritePaths= in $unit, then systemctl daemon-reload"
+        fi
+    fi
 fi
 
 # --- Disk -----------------------------------------------------------------------
-# du reads every file: on a big site, or a new disk that isn't cached yet, that takes
-# many minutes, so give up after 30 seconds rather than seem to hang
+# du reads every file: on a big site, or a new disk that isn't cached yet, that can take
+# many minutes. In a terminal it shows how far it has got (folders counted, size so far,
+# seconds) and gives up after a minute; elsewhere (update.sh, -q) after 10 seconds.
+# DOCTOR_DU_SECONDS sets either.
 sizeof() {
-    local s
-    [ -d "$1" ] || { echo "none"; return; }
-    s=$(timeout 30 du -sh "$1" 2>/dev/null | cut -f1)
-    echo "${s:-too big to count quickly}"
+    local dir=$1 limit fd bytes path rc total="" sum=0 n=0 all live=0
+    [ -d "$dir" ] || { echo "none"; return; }
+    if [ -t 2 ] && [ "$quiet" = 0 ]; then live=1 limit=${DOCTOR_DU_SECONDS:-60}; else limit=${DOCTOR_DU_SECONDS:-10}; fi
+    [[ $limit =~ ^[0-9]+$ ]] || limit=10
+    all=$(find "$dir" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l)
+    local start=$SECONDS
+    [ "$live" = 1 ] && [ -n "$spin_dir" ] && : > "$spin_dir/pause"
+    # One line per folder in it as each is done, then the whole folder's total
+    exec {fd}< <(timeout "$limit" du -B1 --max-depth=1 "$dir" 2>/dev/null)
+    while :; do
+        if IFS=$'\t' read -r -t 1 bytes path <&"$fd"; then
+            if [ "$path" = "$dir" ]; then total=$bytes; break; fi
+            n=$((n + 1)) sum=$((sum + bytes))
+        else
+            rc=$?
+            [ "$rc" -gt 128 ] || break   # a timeout of read is > 128; anything else is the end
+        fi
+        if [ "$live" = 1 ]; then
+            printf '\r\033[K    %scounting %s: %d of %d folders, %s so far, %ds (gives up at %ds)%s' "$D" "$dir" "$n" "$all" \
+                "$(numfmt --to=iec --suffix=B "$sum")" $((SECONDS - start)) "$limit" "$N" >&2
+        fi
+    done
+    exec {fd}<&-
+    [ "$live" = 1 ] && printf '\r\033[K' >&2
+    [ -z "$spin_dir" ] || rm -f "$spin_dir/pause"
+    if [ -n "$total" ]; then
+        numfmt --to=iec "$total"
+    else
+        echo "too big to count in ${limit}s (over $(numfmt --to=iec --suffix=B "$sum") in $n of $all folders; DOCTOR_DU_SECONDS=600 waits longer)"
+    fi
 }
 head_ "Disk"
 if [ -d "${MIRROR_ROOT:-}" ]; then
@@ -145,6 +343,12 @@ if [ -d "${MIRROR_ROOT:-}" ]; then
         [ -d "$d" ] && warn "$d exists ($(sizeof "$d")); git-reflector does not use it" \
             "if it holds repos, import them: tools/import-mirrors.sh $d"
     done
+    # Copies retired by gitreflector-admin trim: their commits are in the kept mirror, and
+    # their folders wait in .attic/ for the operator to delete
+    if [ -d "$MIRROR_ROOT/.attic" ]; then
+        n=$(find "$MIRROR_ROOT/.attic" -mindepth 1 -maxdepth 3 -type d -name '*.git' 2>/dev/null | wc -l)
+        [ "$n" -gt 0 ] && info "$n retired $([ "$n" = 1 ] && echo copy || echo copies) in $MIRROR_ROOT/.attic ($(sizeof "$MIRROR_ROOT/.attic")): delete that folder to free the space"
+    fi
 fi
 
 # --- Service --------------------------------------------------------------------
@@ -152,6 +356,37 @@ head_ "Service"
 if have systemctl && [ "$(systemctl show -p LoadState --value gitreflector.service 2>/dev/null)" != loaded ]; then
     bad "gitreflector.service is not installed" "re-run setup"
 elif have systemctl; then
+    # Steps that update.sh adds to an existing unit: a unit edited by hand may lack them
+    unit=/etc/systemd/system/gitreflector.service
+    if [ "$in_docker" = 0 ] && [ -r "$unit" ]; then
+        lacks=""
+        grep -q 'gitreflector-add --sources' "$unit" || lacks="$lacks, REPO_SOURCES (gitreflector-add --sources)"
+        # The archive, tree view and stats run in gitreflector-publish.service, which the
+        # sync starts when it ends (older units ran them in this one)
+        pub=/etc/systemd/system/gitreflector-publish.service steps=$unit
+        if grep -q 'gitreflector-publish' "$unit"; then
+            if [ -r "$pub" ]; then steps=$pub
+            else lacks="$lacks, gitreflector-publish.service (the archive, tree view, stats and torrent)"; fi
+        else
+            lacks="$lacks, gitreflector-publish.service (without it a slow torrent holds up the next sync)"
+        fi
+        grep -q 'gitreflector-github' "$steps" || lacks="$lacks, the repo archive (gitreflector-github)"
+        grep -q 'gitreflector-tree' "$steps" || lacks="$lacks, the tree view (gitreflector-tree)"
+        grep -q 'gitreflector-stats' "$steps" || lacks="$lacks, the stats page (gitreflector-stats)"
+        # The torrent's own service, which the sync starts once per TORRENT_EVERY_HOURS
+        [ -r /etc/systemd/system/gitreflector-torrent.service ] ||
+            lacks="$lacks, gitreflector-torrent.service (without it the tree view and stats wait for the torrent)"
+        grep -q 'gitreflector-admin trim --auto' "$unit" || lacks="$lacks, AUTO_TRIM (gitreflector-admin trim --auto)"
+        grep -q 'gitreflector-tree --cgit' "$unit" || lacks="$lacks, cgit's groups and Idle dates after each sync (gitreflector-tree --cgit)"
+        grep -q 'gitreflector-update.service' "$unit" || lacks="$lacks, the self-update before each run"
+        for need in "$TREE_ROOT" "$ARCHIVE_ROOT"; do
+            covered=0
+            for p in $(sed -n 's/^ReadWritePaths=//p' "$unit"); do [[ "$need" == "$p" || "$need" == "$p"/* ]] && covered=1; done
+            [ "$covered" = 1 ] || lacks="$lacks, write access to $need (ReadWritePaths)"
+        done
+        if [ -n "$lacks" ]; then warn "gitreflector.service lacks ${lacks#, }" "run update.sh, which adds them"
+        else ok "gitreflector.service has every step"; fi
+    fi
     if systemctl is-enabled --quiet gitreflector.timer 2>/dev/null && systemctl is-active --quiet gitreflector.timer; then
         next=$(systemctl show -p NextElapseUSecRealtime --value gitreflector.timer 2>/dev/null)
         ok "the hourly timer is on${next:+ (next run $next)}"
@@ -174,14 +409,48 @@ elif have systemctl; then
     else
         bad "the last run failed ($result)" "journalctl -u gitreflector -n 50"
     fi
-    # The steps marked "-" in the unit may fail without failing the run: their errors are in the log
-    if [ "$(id -u)" = 0 ] && have journalctl; then
-        fails=$(journalctl -u gitreflector --since "-25h" -o cat 2>/dev/null | grep -cE '(^| )FAIL |Traceback|ERROR' || true)
-        if [ "$fails" -gt 0 ]; then
-            warn "$fails error line(s) in the last day's log" "journalctl -u gitreflector --since -25h | grep -E 'FAIL|Traceback|ERROR'"
+    # The archive, tree view and stats after each sync, and the torrent in its own service
+    # (in the publish run where there is none, as in Docker)
+    has_torrent_unit=0
+    [ "$(systemctl show -p LoadState --value gitreflector-torrent.service 2>/dev/null)" = loaded ] && has_torrent_unit=1
+    pubwhat=$([ "$has_torrent_unit" = 1 ] && echo "archive, tree view and stats" || echo "archive, tree view, stats and torrent")
+    if [ "$(systemctl show -p LoadState --value gitreflector-publish.service 2>/dev/null)" = loaded ]; then
+        pstate=$(systemctl show -p ActiveState --value gitreflector-publish.service 2>/dev/null)
+        presult=$(systemctl show -p Result --value gitreflector-publish.service 2>/dev/null)
+        if [ "$pstate" = activating ]; then
+            ok "the $pubwhat are being made now (beside the sync)"
+        elif [ "$presult" = success ] || [ -z "$presult" ]; then
+            ok "the last $pubwhat run finished without errors"
+        else
+            bad "the last $pubwhat run failed ($presult)" "journalctl -u gitreflector-publish -n 50"
         fi
     fi
-    if [ "${AUTO_UPDATE:-0}" = 1 ]; then
+    if [ "$has_torrent_unit" = 1 ]; then
+        tstate=$(systemctl show -p ActiveState --value gitreflector-torrent.service 2>/dev/null)
+        tresult=$(systemctl show -p Result --value gitreflector-torrent.service 2>/dev/null)
+        if [ "$tstate" = activating ]; then
+            tdoing="being made now"
+            if read -r tstep tsince 2>/dev/null < "${STATE_DIR:-/var/lib/gitreflector}/torrent-step" &&[[ $tsince =~ ^[0-9]+$ ]]; then
+                tdoing="$([ "$tstep" = snapshot ] && echo "making its snapshot" || echo "computing its checksums") for the last $(ago $(( $(date +%s) - tsince )))"
+            fi
+            ok "the torrent is $tdoing (in its own service)"
+        elif [ "$tresult" = success ] || [ -z "$tresult" ]; then
+            ok "the last torrent run finished without errors"
+        else
+            bad "the last torrent run failed ($tresult)" "journalctl -u gitreflector-torrent -n 50"
+        fi
+    fi
+    # The steps marked "-" in the unit may fail without failing the run: their errors are in the log
+    if [ "$(id -u)" = 0 ] && have journalctl; then
+        step "reading the last day's log…"
+        fails=$(journalctl -u gitreflector -u gitreflector-publish -u gitreflector-torrent --since "-25h" -o cat 2>/dev/null | grep -cE '(^| )FAIL |Traceback|ERROR' || true)
+        if [ "$fails" -gt 0 ]; then
+            warn "$fails error line(s) in the last day's log" "journalctl -u gitreflector -u gitreflector-publish -u gitreflector-torrent --since -25h | grep -E 'FAIL|Traceback|ERROR'"
+        fi
+    fi
+    if [ "$in_docker" = 1 ]; then
+        info "Docker: a new image is the update (docker compose pull, then up -d)"
+    elif [ "${AUTO_UPDATE:-0}" = 1 ]; then
         if [ -f /etc/systemd/system/gitreflector-update.service ]; then
             ur=$(systemctl show -p Result --value gitreflector-update.service 2>/dev/null)
             if [ "$ur" = success ] || [ -z "$ur" ]; then ok "self-update is on and its last run worked"
@@ -223,6 +492,30 @@ PY
 else
     warn "no stats yet ($stats): the first sync has not finished" "systemctl start --no-block gitreflector.service; journalctl -fu gitreflector"
 fi
+# The homepage's sync panel reads status.json, which the sync rewrites before every repo
+status=${STATUS_FILE:-${TORRENT_ROOT:-/srv/www/torrents}/status.json}
+if [ -r "$status" ]; then
+    st_state="?" st_updated="" st_done=0 st_total=0
+    read -r st_state st_updated st_done st_total < <(python3 - "$status" 2>/dev/null <<'PY'
+import json, sys
+s = json.load(open(sys.argv[1]))
+print(s.get("state") or "?", s.get("updated") or "?", s.get("done", 0), s.get("total", 0))
+PY
+)
+    st_age=$(( $(date +%s) - $(date -d "${st_updated:-}" +%s 2>/dev/null || date +%s) ))
+    case "$st_state" in
+        running)
+            if [ "$st_age" -gt 3600 ]; then warn "the homepage's sync panel says a sync is running, but it last moved $(ago "$st_age") ago" "journalctl -u gitreflector -n 30 (a sync that was killed leaves it so until the next one)"
+            else ok "sync panel: running, $st_done of $st_total repos"; fi ;;
+        ok) ok "sync panel: all synced" ;;
+        problems) ok "sync panel: synced, with the failed repos listed" ;;
+        stopped) bad "sync panel: the last sync stopped early for lack of disk space" "see the Disk section above" ;;
+        interrupted) warn "sync panel: the last sync was interrupted (the service was stopped, or the server shut down)" "the next hourly run starts again; systemctl start --no-block gitreflector.service runs one now" ;;
+        *) warn "$status can't be read" "it is rewritten by the next sync" ;;
+    esac
+elif [ -r "$stats" ]; then
+    warn "no $status yet, so the homepage's sync panel is empty" "the next sync writes it"
+fi
 meta="$TREE_ROOT/data/meta.json"
 if [ -r "$meta" ]; then
     ok "tree view built ($(ago "$(age_of "$meta")") ago; rebuilt only when something changes)"
@@ -245,15 +538,125 @@ else
 fi
 torrent="${TORRENT_ROOT:-/srv/www/torrents}/latest.torrent"
 if [ -e "$torrent" ]; then
-    a=$(age_of "$torrent") every=$(( ${TORRENT_EVERY_HOURS:-12} * 3600 ))
+    a=$(age_of "$torrent") every=$(( ${TORRENT_EVERY_HOURS:-24} * 3600 ))
     if [ "$a" -gt $(( every * 2 + 7200 )) ]; then
-        warn "the latest torrent is $(ago "$a") old (one is due every ${TORRENT_EVERY_HOURS:-12}h when something changed)" \
+        warn "the latest torrent is $(ago "$a") old (one is due every ${TORRENT_EVERY_HOURS:-24}h when something changed)" \
             "sudo -u $USER_ FORCE_TORRENT=1 gitreflector-torrent"
     else
         ok "latest torrent built $(ago "$a") ago"
     fi
 else
     warn "no torrent yet" "sudo -u $USER_ FORCE_TORRENT=1 gitreflector-torrent"
+fi
+
+# --- Lists, blocklist and cgit groups -------------------------------------------
+head_ "Lists"
+etc=$(dirname "$CONFIG")
+# gitreflector-admin check: lines the sync can't use, repos listed twice, blocked repos
+# still fetched, categories.txt mistakes (offline: it doesn't ask the hosts)
+if [ -x /usr/local/bin/gitreflector-admin ] && [ -r "$REPO_LIST" ]; then
+    step "running gitreflector-admin check…"
+    out=$(GITREFLECTOR_CONFIG=$CONFIG timeout 120 /usr/local/bin/gitreflector-admin check 2>&1); rc=$?
+    probs=$(grep '^PROBLEM' <<<"$out" | sed 's/^PROBLEM *//')
+    if [ -n "$probs" ]; then
+        warn "gitreflector-admin check finds $(plural "$(grep -c . <<<"$probs")" problem) in the lists:" "sudo gitreflector-admin check"
+        # Shown with -q too: the warning means little without them
+        head -n 5 <<<"$probs" | while IFS= read -r line; do printf '%s    %s%s%s\n' "$CL" "$D" "$line" "$N"; done
+        [ "$(grep -c . <<<"$probs")" -gt 5 ] && printf '%s    %s...%s\n' "$CL" "$D" "$N"
+    elif [ "$rc" = 0 ]; then
+        ok "repos.txt, categories.txt and blocklist.txt check out (gitreflector-admin check)"
+    else
+        warn "gitreflector-admin check did not finish: $(tail -n 1 <<<"$out")" "sudo gitreflector-admin check"
+    fi
+fi
+# REPO_SOURCES naming a GitHub user's or organization's page (gitreflector-add --user):
+# each one pages through GitHub's API every hour, which needs the token for big ones
+gh_owners=$(tr ' ' '\n' <<<"${REPO_SOURCES:-}" | grep -cE '^https?://(www\.)?github\.com/(orgs/)?[A-Za-z0-9-]+(/repositories)?/?([?#].*)?$')
+if [ "$gh_owners" -gt 0 ]; then
+    tf=${GITHUB_TOKEN_FILE:-/etc/gitreflector/github-token}
+    if [ -s "$tf" ]; then
+        ok "REPO_SOURCES takes every repo of $(plural "$gh_owners" "GitHub user or organization" "GitHub users or organizations"), with the token in $tf"
+    else
+        warn "REPO_SOURCES takes every repo of $(plural "$gh_owners" "GitHub user or organization" "GitHub users or organizations"), without a GitHub token: 60 API requests an hour (100 repos each) are shared with the repo archive" \
+             "see 'A GitHub token is strongly recommended' in the README"
+    fi
+fi
+# GitLab (gitreflector-add --gitlab): gitlab.com and the self-hosted sites in GITLAB_HOSTS,
+# and their token. Only gitreflector-add reads it, as root (in Docker, as the container's
+# user), so outside Docker root alone needs to read the file.
+glf=${GITLAB_TOKEN_FILE:-/etc/gitreflector/gitlab-token}
+gl_hosts="gitlab.com ${GITLAB_HOSTS:-}"
+gl_src=0
+for src in ${REPO_SOURCES:-}; do
+    h=${src#*://}; h=${h%%/*}
+    [[ " ${gl_hosts,,} " == *" ${h,,} "* ]] && gl_src=$((gl_src + 1))
+done
+if [ -e "$glf" ]; then
+    if [ ! -s "$glf" ]; then
+        bad "$glf is empty" "paste the GitLab token into it (or \"host token\" lines for self-hosted sites), or delete the file"
+    elif [ "$in_docker" = 0 ] && [[ $(stat -c %A "$glf") == ???????r* ]]; then
+        warn "$glf can be read by every user on the server" "chmod 600 $glf (only gitreflector-add, run as root, reads it)"
+    else
+        ok "GitLab token in $glf$( [ "$gl_src" -gt 0 ] && echo ", for $(plural "$gl_src" "GitLab address" "GitLab addresses") in REPO_SOURCES")"
+    fi
+elif [ "$gl_src" -gt 0 ]; then
+    info "$(plural "$gl_src" "GitLab address" "GitLab addresses") in REPO_SOURCES, read without a token ($glf): fine for public groups, but the API's limits are lower"
+fi
+if [ -r "$etc/blocklist.txt" ]; then
+    # Lines with fields (site | owner | repo | address | category | time | comment), by
+    # category; older lines that are only an entry count as "no category"
+    nb=$(grep -cv '^[[:space:]]*\(#\|$\)' "$etc/blocklist.txt" || true)
+    bycat=$(awk -F'|' '/^[[:space:]]*(#|$)/ { next }
+        { c = (NF >= 5) ? $5 : "no category"; gsub(/^[[:space:]]+|[[:space:]]+$/, "", c); n[c == "" ? "other" : c]++ }
+        END { for (k in n) printf "%s%d %s", (s++ ? ", " : ""), n[k], k }' "$etc/blocklist.txt")
+    info "$(plural "$nb" entry entries) in $etc/blocklist.txt, never mirrored${bycat:+ ($bycat)} (gitreflector-admin block lists them)"
+    if grep -v '^[[:space:]]*\(#\|$\)' "$etc/blocklist.txt" | grep -qv '|'; then
+        warn "$etc/blocklist.txt has older lines with no category or time" "sudo gitreflector-admin block --migrate"
+    fi
+    pub=${HOME_ROOT:-/srv/www/home}/blocklist.txt
+    if [ ! -f "$pub" ]; then
+        warn "the blocklist is not published at /blocklist.txt" "sudo gitreflector-admin block --migrate"
+    elif ! cmp -s "$etc/blocklist.txt" "$pub"; then
+        warn "/blocklist.txt on the site differs from $etc/blocklist.txt (edited by hand?)" "sudo gitreflector-admin block --migrate (publishes it again)"
+    fi
+fi
+# Repos retired by gitreflector-admin trim: their old addresses redirect through nginx
+moved_inc=${GITREFLECTOR_NGINX_MOVED:-/etc/nginx/gitreflector-moved.inc}
+if [ -r "$etc/moved.txt" ] && [ "$(sed 's/#.*//' "$etc/moved.txt" | awk 'NF == 2' | wc -l)" -gt 0 ]; then
+    nm=$(sed 's/#.*//' "$etc/moved.txt" | awk 'NF == 2' | wc -l)
+    if [ ! -f "$moved_inc" ]; then
+        warn "$(plural "$nm" "retired repo") in moved.txt, but no redirects in $moved_inc: their old addresses give 404s" "sudo gitreflector-admin trim --redirects"
+    elif [ "$in_docker" = 0 ] && ! grep -q 'gitreflector-moved' /etc/nginx/gitreflector-tree.inc 2>/dev/null; then
+        warn "nginx doesn't read the redirects for retired repos ($moved_inc)" "run update.sh"
+    else
+        ok "$(plural "$nm" "retired repo") redirect to the copy kept"
+    fi
+fi
+# Categories in cgit: the tree build writes a cgitrc in each mirror (section= and name=)
+cats=${CATEGORIES:-$etc/categories.txt}
+if [ -d "${MIRROR_ROOT:-}" ] && [ -r "$cats" ] && grep -qE '^[[:space:]]*\[[^]]+\]' "$cats" && [ -r "$TREE_ROOT/data/meta.json" ]; then
+    total_m=0 grouped=0
+    for d in "$MIRROR_ROOT"/*/*.git; do
+        case "$d" in *.wiki.git) continue ;; esac
+        [ -f "$d/HEAD" ] || continue
+        total_m=$((total_m + 1))
+        [ -f "$d/cgitrc" ] && grouped=$((grouped + 1))
+    done
+    if [ "$total_m" -gt 0 ] && [ "$grouped" -lt "$total_m" ]; then
+        warn "$(plural $((total_m - grouped)) mirror) of $total_m not grouped by category in cgit yet (no cgitrc in the folder)" \
+             "the next tree build writes them: sudo -u $USER_ gitreflector-tree"
+    elif [ "$total_m" -gt 0 ]; then
+        ok "cgit groups all $total_m mirrors by categories.txt"
+    fi
+fi
+# A short-lived version kept wikis out of cgit with ignore=1 in their cgitrc; they are
+# listed again now, and update.sh takes the line out
+if [ -d "${MIRROR_ROOT:-}" ]; then
+    hidden=$(grep -lx 'ignore=1' "$MIRROR_ROOT"/*/*.wiki.git/cgitrc 2>/dev/null | wc -l)
+    [ "$hidden" -gt 0 ] && warn "$(plural "$hidden" wiki) still hidden from cgit (ignore=1 in its cgitrc)" "run update.sh, which lists them again"
+fi
+if [ -r "${TORRENT_ROOT:-/srv/www/torrents}/banner.json" ]; then
+    info "a banner is up on the site: $(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("text", "")[:80])' "${TORRENT_ROOT:-/srv/www/torrents}/banner.json" 2>/dev/null) (gitreflector-admin banner --clear takes it down)"
 fi
 
 # --- Repo archive ---------------------------------------------------------------
@@ -271,7 +674,32 @@ else
     else
         ok "GitHub token in $tf"
     fi
-    info "each run may take up to ${GITHUB_MAX_MINUTES:-30} minutes; releases over ${RELEASE_MAX_MB:-2048} MB are listed, not saved"
+    info "each run may take up to ${GITHUB_MAX_MINUTES:-15} minutes; releases over ${RELEASE_MAX_MB:-2048} MB are listed, not saved"
+fi
+
+# --- Stats page -----------------------------------------------------------------
+head_ "Stats page"
+STATS_DIR="$TREE_ROOT/stats"
+if [ ! -f "$STATS_DIR/index.html" ] || [ ! -f "$STATS_DIR/stats.js" ] || [ ! -f "$STATS_DIR/stats.css" ]; then
+    bad "the stats page is not installed in $STATS_DIR, so /stats/ is empty" \
+        "$([ "$in_docker" = 1 ] && echo "restart the container" || echo "run update.sh")"
+elif [ ! -x /usr/local/bin/gitreflector-stats ]; then
+    bad "gitreflector-stats is not installed, so the stats page gets no data" "run update.sh"
+elif [ ! -f "$STATS_DIR/data.json" ]; then
+    warn "no stats yet: the page says so until the next hourly run makes them" \
+         "or make them now: sudo -u $USER_ /usr/local/bin/gitreflector-stats"
+else
+    sa=$(age_of "$STATS_DIR/data.json")
+    if [ "$sa" -gt 10800 ]; then
+        warn "the stats are $(ago "$sa") old: they are made after every hourly sync" \
+             "journalctl -u gitreflector-publish | grep 'stats:' shows why; sudo -u $USER_ /usr/local/bin/gitreflector-stats makes them now"
+    else
+        ok "stats made $(ago "$sa") ago ($STATS_DIR/data.json)"
+    fi
+    as_user test -w "$STATS_DIR" || bad "$USER_ cannot write $STATS_DIR, so the stats stop updating" "chown $USER_:$USER_ $STATS_DIR"
+fi
+if [ -r /etc/nginx/gitreflector-tree.inc ] && ! grep -q 'location \^~ /stats/' /etc/nginx/gitreflector-tree.inc; then
+    warn "nginx doesn't serve /stats/ yet" "run update.sh"
 fi
 
 # --- Web ------------------------------------------------------------------------
@@ -279,6 +707,7 @@ head_ "Web"
 if have nginx; then
     if systemctl is-active --quiet nginx 2>/dev/null; then ok "nginx is running"; else bad "nginx is not running" "systemctl enable --now nginx"; fi
     if [ "$(id -u)" = 0 ]; then
+        step "testing nginx's configuration (nginx -t)…"
         if t=$(nginx -t 2>&1); then ok "nginx's configuration is valid"
         else bad "nginx -t fails: $(printf '%s' "$t" | grep -m1 -i 'emerg\|error')" "nginx -t"; fi
     fi
@@ -299,21 +728,71 @@ if [ -r /etc/cgitrc ]; then
     else bad "cgit's scan-path ($sp) is not MIRROR_ROOT (${MIRROR_ROOT:-})" "set scan-path=$MIRROR_ROOT in /etc/cgitrc"; fi
     cache=$(sed -n 's/^cache-root=//p' /etc/cgitrc | tail -1); cache=${cache%/\$HTTP_HOST}
     [ -n "$cache" ] && [ ! -d "$cache" ] && warn "cgit's cache folder $cache is missing, so every page is rendered again" "install -d -o <web user> $cache"
+    grep -q '\.cgit-count\.conf' /etc/cgitrc || warn "cgit's subtitle doesn't show the number of repos" "run update.sh"
+    # Several domains: each git.<domain> has its own title, Home link and logo link from
+    # cgit-sites/<host>.conf; with the one-site /etc/cgitrc they lead back to cgit itself
+    if [ -f /etc/nginx/gitreflector-common.inc ] && [ -f /etc/nginx/conf.d/gitreflector.conf ]; then
+        if ! grep -qxF 'include=/etc/gitreflector/cgit-sites/$HTTP_HOST.conf' /etc/cgitrc ||
+           grep -q '^logo-link=\|^header=' /etc/cgitrc || ! grep -qx 'virtual-root=/' /etc/cgitrc; then
+            bad "cgit is set up for one site: on every git.<domain> its Home link and logo lead back to cgit, not the homepage" \
+                "run update.sh (it puts back each domain's cgit settings), or sudo tools/cgit-sites.sh <every domain, the main one first>"
+        else
+            missing=""
+            for g in $(sed -n 's/^[[:space:]]*server_name[[:space:]]\+\([^;]*\);.*/\1/p' /etc/nginx/conf.d/gitreflector.conf | tr ' ' '\n' | grep '^git\.' | sort -u); do
+                [ -f "/etc/gitreflector/cgit-sites/$g.conf" ] || missing+=" $g"
+            done
+            if [ -n "$missing" ]; then warn "no cgit settings for$missing, so its Home link and logo don't lead to its homepage" "run update.sh"
+            else ok "cgit: every git.<domain> links back to its own homepage"; fi
+        fi
+    fi
 else
     bad "/etc/cgitrc is missing" "re-run setup"
 fi
+# Every name the site is served on, as "name scheme": DOMAIN alone on one site; with
+# several domains (tools/split-domains.sh) each <domain> and git.<domain> in the nginx
+# config, over https when its server block has a certificate and http when it was set up
+# with --no-cert
+MULTI_CONF=/etc/nginx/conf.d/gitreflector.conf
+site_names=()
+if [ -n "${DOMAIN:-}" ]; then
+    site_names=("$DOMAIN ${SCHEME:-https}")
+    if [ "$in_docker" = 0 ] && [ -f /etc/nginx/gitreflector-common.inc ] && [ -r "$MULTI_CONF" ]; then
+        mapfile -t site_names < <(python3 -I - "$MULTI_CONF" "$DOMAIN" "${SCHEME:-https}" <<'PY'
+import re, sys
+conf, domain, scheme = sys.argv[1], sys.argv[2], sys.argv[3]
+tls, order = {}, [domain]
+for block in re.split(r"(?m)^server\s*\{", open(conf, encoding="utf-8", errors="replace").read())[1:]:
+    for m in re.finditer(r"(?m)^[ \t]*server_name[ \t]+([^;]*);", block):
+        for n in m.group(1).split():
+            if re.fullmatch(r"[A-Za-z0-9.-]+", n):
+                order.append(n)
+                tls[n] = tls.get(n, False) or bool(re.search(r"(?m)^[ \t]*listen[ \t]+(\[::\]:)?443\b", block))
+for n in dict.fromkeys(order):
+    print(n, ("https" if tls[n] else "http") if n in tls else scheme)
+PY
+)
+    fi
+fi
 # What a visitor gets, asked of this machine (so DNS and the firewall don't matter)
 if have curl && have nginx && [ -n "${DOMAIN:-}" ]; then
-    port=443; [ "${SCHEME:-https}" = http ] && port=80
-    for path in / /repos/ /torrents/stats.json /tree/; do
-        code=$(curl -sk -o /dev/null -w '%{http_code}' --max-time 15 --resolve "$DOMAIN:$port:127.0.0.1" "${SCHEME:-https}://$DOMAIN$path" 2>/dev/null)
+    port=443 web=${SCHEME:-https}
+    # The container serves plain HTTP on port 80; TLS, if any, is a proxy in front of it
+    [ "$web" = http ] || [ "$in_docker" = 1 ] && port=80 web=http
+    paths="/ /repos/ /torrents/stats.json /tree/ /stats/ /archive/"
+    [ -f "$HOME_ROOT/.well-known/canary.txt" ] && paths="$paths /.well-known/canary.txt"
+    [ -f "$HOME_ROOT/blocklist.txt" ] && paths="$paths /blocklist.txt"
+    [ -f "$HOME_ROOT/moved.txt" ] && paths="$paths /moved.txt"
+    for path in $paths; do
+        step "fetching $path…"
+        code=$(curl -sk -o /dev/null -w '%{http_code}' --max-time 15 --resolve "$DOMAIN:$port:127.0.0.1" "$web://$DOMAIN$path" 2>/dev/null)
         case "$code" in
             200|301|302|304) ok "$path answers $code" ;;
             000) bad "$path: no answer from nginx on port $port" "systemctl status nginx" ;;
             *) bad "$path answers $code" "tail /var/log/nginx/error.log" ;;
         esac
     done
-    if [ "${SCHEME:-https}" = https ] && have openssl; then
+    if [ "$web" = https ] && have openssl; then
+        step "reading the TLS certificate…"
         end=$(echo | timeout 10 openssl s_client -connect 127.0.0.1:443 -servername "$DOMAIN" 2>/dev/null | openssl x509 -noout -enddate 2>/dev/null | cut -d= -f2)
         if [ -n "$end" ]; then
             days=$(( ($(date -d "$end" +%s) - $(date +%s)) / 86400 ))
@@ -321,10 +800,326 @@ if have curl && have nginx && [ -n "${DOMAIN:-}" ]; then
             elif [ "$days" -lt 14 ]; then warn "the TLS certificate expires in $days days" "certbot renew; check certbot.timer is on"
             else ok "TLS certificate valid for $days more days"; fi
         else
-            warn "could not read the TLS certificate" "certbot --nginx -d $DOMAIN"
+            warn "could not read the TLS certificate" "certbot --nginx --redirect -d $DOMAIN"
+        fi
+    fi
+    # Several domains: every other name answers too, and each has a certificate of its own
+    # (one per domain, tools/split-domains.sh) that must cover it and be in date
+    for ns in "${site_names[@]}"; do
+        n=${ns% *} nweb=${ns#* }
+        [ "$n" = "$DOMAIN" ] && continue
+        nport=443; [ "$nweb" = http ] && nport=80
+        step "fetching $n…"
+        code=$(curl -sk -o /dev/null -w '%{http_code}' --max-time 15 --resolve "$n:$nport:127.0.0.1" "$nweb://$n/" 2>/dev/null)
+        case "$code" in
+            200|301|302|304) ok "$n answers $code$([ "$nweb" = http ] && echo " (plain HTTP: split-domains.sh --no-cert)")" ;;
+            000) bad "$n: no answer from nginx on port $nport" "systemctl status nginx" ;;
+            *) bad "$n answers $code" "tail /var/log/nginx/error.log" ;;
+        esac
+        [ "$nweb" = https ] && have openssl || continue
+        step "reading $n's TLS certificate…"
+        cert=$(echo | timeout 10 openssl s_client -connect 127.0.0.1:443 -servername "$n" 2>/dev/null | openssl x509 -noout -enddate -ext subjectAltName 2>/dev/null)
+        end=$(sed -n 's/^notAfter=//p' <<<"$cert")
+        if [ -z "$end" ]; then
+            warn "$n: could not read its TLS certificate" "check ssl_certificate in its server block in $MULTI_CONF"
+            continue
+        fi
+        days=$(( ($(date -d "$end" +%s) - $(date +%s)) / 86400 ))
+        if [ "$days" -lt 0 ]; then bad "$n: the TLS certificate expired $((-days)) days ago" "a new certificate for ${n#git.}, then sudo tools/split-domains.sh with every domain"
+        elif [ "$days" -lt 14 ]; then warn "$n: the TLS certificate expires in $days days" "a new certificate for ${n#git.}, then sudo tools/split-domains.sh with every domain"
+        elif ! grep -qiE "DNS:($(sed 's/\./\\./g' <<<"$n")|\*\.$(sed 's/\./\\./g' <<<"${n#*.}"))(,|$| )" <<<"$cert"; then
+            warn "$n: its TLS certificate doesn't name $n" "a certificate covering ${n#git.} and git.${n#git.}, then sudo tools/split-domains.sh with every domain"
+        else ok "$n: TLS certificate valid for $days more days"; fi
+    done
+    # IP hiding: a request for a name this server doesn't serve (a scan of the bare IP
+    # address) must get no answer, and on TLS no certificate, or a scanner can tie this
+    # address to the domain even behind Cloudflare. tools/install-default-server.sh sets
+    # that up; the Docker image leaves it to the proxy in front of it.
+    if [ "$in_docker" = 1 ]; then
+        info "Docker: hiding the server's IP address from scans is up to the proxy in front"
+    else
+        dflt_conf=/etc/nginx/conf.d/gitreflector-default.conf
+        leaks=""
+        code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 -H 'Host: doctor-check.invalid' http://127.0.0.1/ 2>/dev/null)
+        case "$code" in 000|"") ;; *) leaks="port 80 answers unknown names ($code)" ;; esac
+        if [ "$web" = https ] && have openssl; then
+            for sni in "-servername doctor-check.invalid|for an unknown name" "-noservername|with no name (the bare IP)"; do
+                # shellcheck disable=SC2086
+                subj=$(echo | timeout 10 openssl s_client -connect 127.0.0.1:443 ${sni%%|*} 2>/dev/null | openssl x509 -noout -subject -ext subjectAltName 2>/dev/null | tr '\n' ' ')
+                for ns in "${site_names[@]}"; do
+                    n=${ns% *}
+                    if [ -n "$subj" ] && grep -qiF "$n" <<<"$subj"; then
+                        leaks="${leaks:+$leaks; }port 443 sends the site's certificate, which names $n, ${sni#*|}"
+                        break 2
+                    fi
+                done
+            done
+        fi
+        if [ -n "$leaks" ]; then
+            bad "a scan of this server's IP address finds the site: $leaks" "sudo tools/install-default-server.sh in the git-reflector checkout (update.sh runs it too)"
+        elif [ ! -f "$dflt_conf" ]; then
+            warn "no $dflt_conf: requests for unknown names are answered by whatever nginx's default server is" "sudo tools/install-default-server.sh (update.sh runs it too)"
+        else
+            ok "unknown names and the bare IP address get no answer (the IP stays hidden)"
         fi
     fi
 fi
+
+# --- Homepage --------------------------------------------------------------------
+# Every update writes the homepage again, one page per domain with several domains
+# (tools/render-homepage.sh). Each domain should show the page written here: nginx must
+# serve it with Cache-Control: no-cache (gitreflector-home.inc), and nothing in front
+# (Cloudflare, a cache rule) may keep an older copy. Each page names its version in a
+# <meta name="gitreflector-page"> tag, so the copies can be compared.
+head_ "Homepage"
+page_ver() { sed -n 's/.*<meta name="gitreflector-page" content="\([0-9a-f]*\)">.*/\1/p' | head -n 1; }
+# The scheme a name is served with (site_names, above)
+scheme_of() { local ns; for ns in "${site_names[@]}"; do [ "${ns% *}" = "$1" ] && { echo "${ns#* }"; return; }; done; echo "${SCHEME:-https}"; }
+home_sites=() multi=0
+if [ -f /etc/nginx/gitreflector-common.inc ] && [ -f "$MULTI_CONF" ]; then
+    multi=1
+    mapfile -t home_sites < <(sed -n 's/^[[:space:]]*server_name[[:space:]]\+\([^;]*\);.*/\1/p' "$MULTI_CONF" |
+                              tr ' ' '\n' | grep -E '^[A-Za-z0-9.-]+$' | grep -v '^git\.' | awk '!seen[$0]++')
+elif [ -n "${DOMAIN:-}" ]; then
+    home_sites=("$DOMAIN")
+fi
+tmpl=/usr/local/share/gitreflector/web/index.html
+[ "$multi" = 1 ] && tmpl=/usr/local/share/gitreflector/web/index-multi.html
+render_hint="$([ "$in_docker" = 1 ] && echo "restart the container" || echo "sudo /usr/local/share/gitreflector/tools/render-homepage.sh again (update.sh does it too)")"
+if [ "$in_docker" = 0 ] && [ ! -f /etc/nginx/gitreflector-home.inc ]; then
+    warn "no /etc/nginx/gitreflector-home.inc: browsers and Cloudflare may keep an old homepage" "run update.sh"
+fi
+for d in "${home_sites[@]}"; do
+    f=$HOME_ROOT/index.html
+    [ "$multi" = 1 ] && f=$HOME_ROOT/index-$d.html
+    if [ ! -r "$f" ]; then
+        bad "$d has no homepage of its own ($f is missing)" "$render_hint"
+        continue
+    fi
+    if [ -r "$tmpl" ] && [ "$f" -ot "$tmpl" ]; then
+        warn "$d: $f is older than the installed page ($tmpl), so it shows the page from before the last update" "$render_hint"
+    fi
+    want=$(page_ver < "$f")
+    have curl || continue
+    # What nginx here serves for this name
+    port=443 web=$(scheme_of "$d")
+    [ "$web" = http ] || [ "$in_docker" = 1 ] && port=80 web=http
+    step "fetching the homepage of $d…"
+    resp=$(curl -sk -D - --max-time 15 --resolve "$d:$port:127.0.0.1" "$web://$d/" 2>/dev/null | tr -d '\r')
+    if [ -z "$resp" ]; then
+        info "$d: nginx here didn't answer, so its homepage wasn't checked (see Web above)"
+        continue
+    fi
+    local_ver=$(page_ver <<<"$resp")
+    if ! grep -qi '^cache-control:.*no-cache' <<<"$resp"; then
+        warn "$d: the homepage is sent without Cache-Control: no-cache, so Cloudflare and browsers may keep an old copy for hours" "run update.sh (it adds /etc/nginx/gitreflector-home.inc to the homepage's location)"
+    fi
+    if [ -n "$want" ] && [ "$local_ver" != "$want" ]; then
+        warn "$d: nginx serves a different page than $f (another server block for $d?)" "nginx -T 2>/dev/null | grep -n 'server_name.*$d\\|root\\|try_files /index'"
+        continue
+    fi
+    # What visitors get, through DNS and whatever is in front (Cloudflare)
+    [ "$in_docker" = 1 ] && continue
+    step "fetching $d as visitors get it…"
+    pub=$(curl -s -D - --max-time 15 "${SCHEME:-https}://$d/" 2>/dev/null | tr -d '\r')
+    if [ -z "$pub" ]; then
+        info "$d: ${SCHEME:-https}://$d/ didn't answer from here, so what visitors get wasn't checked"
+        continue
+    fi
+    pub_ver=$(page_ver <<<"$pub")
+    # Cloudflare's Rocket Loader rewrites the page's script so its own loader runs it,
+    # which the page's Content-Security-Policy blocks: the sync panel never shows
+    if grep -q 'rocket-loader' <<<"$pub"; then
+        warn "$d: Cloudflare's Rocket Loader is on, and the homepage's script (the sync panel) is blocked by it" \
+             "turn off Rocket Loader in Cloudflare ($d zone: Speed, Optimization, Content Optimization), and run update.sh"
+    fi
+    if [ -n "$want" ] && [ "$pub_ver" != "$want" ]; then
+        cf=$(sed -n 's/^cf-cache-status:[[:space:]]*//Ip' <<<"$pub" | head -n 1)
+        warn "$d: visitors get an older homepage than this server has${cf:+ (Cloudflare: cf-cache-status $cf)}" \
+             "purge the cache in Cloudflare ($d zone: Caching, Configuration, Purge Everything), and check Caching, Cache Rules and Rules, Page Rules for one that caches the homepage"
+    else
+        ok "$d shows the current homepage"
+    fi
+done
+
+# --- Security --------------------------------------------------------------------
+# What tools/install-security.sh and tools/cloudflare.sh set up (setup and update.sh run
+# the first), asked of this machine as a visitor would see it
+head_ "Security"
+HSTS_MAX_AGE=${HSTS_MAX_AGE:-0} BEHIND_CLOUDFLARE=${BEHIND_CLOUDFLARE:-0}
+if have curl && [ -n "${DOMAIN:-}" ]; then
+    port=443 web=${SCHEME:-https}
+    [ "$web" = http ] || [ "$in_docker" = 1 ] && port=80 web=http
+    step "reading the site's headers…"
+    hdrs=$(curl -sk -o /dev/null -D - --max-time 15 --resolve "$DOMAIN:$port:127.0.0.1" "$web://$DOMAIN/" 2>/dev/null | tr -d '\r')
+    if [ -z "$hdrs" ]; then
+        info "the homepage didn't answer, so its headers weren't checked (see Web above)"
+    else
+        if grep -qi '^server: nginx/' <<<"$hdrs"; then
+            warn "nginx tells every visitor its version ($(grep -i '^server:' <<<"$hdrs" | head -n 1 | cut -d' ' -f2-))" "run update.sh (it adds gitreflector-security.inc, with server_tokens off)"
+        else
+            ok "nginx's version is hidden"
+        fi
+        missing=""
+        for h in X-Content-Type-Options X-Frame-Options Referrer-Policy; do
+            grep -qi "^$h:" <<<"$hdrs" || missing+=" $h"
+        done
+        if [ -n "$missing" ]; then
+            warn "pages are sent without$missing" "run update.sh (it adds /etc/nginx/gitreflector-security.inc to every server block)"
+        else
+            ok "security headers on every page (nosniff, X-Frame-Options, Referrer-Policy)"
+        fi
+        if [ "${SCHEME:-https}" = https ] && [[ "$HSTS_MAX_AGE" =~ ^[0-9]+$ ]] && [ "$HSTS_MAX_AGE" -gt 0 ]; then
+            if grep -qi '^strict-transport-security:' <<<"$hdrs"; then ok "HSTS: browsers come back over HTTPS only"
+            else warn "no Strict-Transport-Security header, though HSTS_MAX_AGE=$HSTS_MAX_AGE" "run update.sh (or sudo tools/install-security.sh in the checkout)"; fi
+        else
+            info "HSTS off (HSTS_MAX_AGE=0, the default)"
+        fi
+    fi
+    # Several domains: every other name has the same headers, and its plain HTTP goes on to
+    # HTTPS (each name is a server block of its own, so one can miss what another has)
+    others=0 checked=""
+    for ns in "${site_names[@]}"; do
+        n=${ns% *} nweb=${ns#* }
+        [ "$n" = "$DOMAIN" ] && continue
+        others=$((others + 1))
+        nport=443; [ "$nweb" = http ] && nport=80
+        nh=$(curl -sk -o /dev/null -D - --max-time 15 --resolve "$n:$nport:127.0.0.1" "$nweb://$n/" 2>/dev/null | tr -d '\r')
+        [ -n "$nh" ] || continue   # no answer: said under Web
+        nmiss=""
+        grep -qi '^server: nginx/' <<<"$nh" && nmiss+=" (nginx's version is shown)"
+        for h in X-Content-Type-Options X-Frame-Options Referrer-Policy; do
+            grep -qi "^$h:" <<<"$nh" || nmiss+=" $h"
+        done
+        if [ "$nweb" = https ] && [[ "$HSTS_MAX_AGE" =~ ^[0-9]+$ ]] && [ "$HSTS_MAX_AGE" -gt 0 ]; then
+            grep -qi '^strict-transport-security:' <<<"$nh" || nmiss+=" Strict-Transport-Security"
+        fi
+        if [ -n "$nmiss" ]; then
+            warn "$n: pages are sent without$nmiss" "run update.sh (it adds /etc/nginx/gitreflector-security.inc to every server block in $MULTI_CONF)"
+        else
+            checked+=" $n"
+        fi
+        if [ "$nweb" = https ] && [ "$in_docker" = 0 ]; then
+            r=$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' --max-time 10 --resolve "$n:80:127.0.0.1" "http://$n/" 2>/dev/null)
+            case "$r" in
+                30[1278]\ https://*|000*|"") ;;
+                *) [ "$BEHIND_CLOUDFLARE" = 1 ] ||
+                       warn "$n: plain HTTP serves the site (${r%% *}) instead of sending visitors on to HTTPS" "sudo tools/split-domains.sh with every domain (it writes the port 80 server block)" ;;
+            esac
+        fi
+    done
+    [ "$others" -gt 0 ] && [ -n "$checked" ] && ok "the same headers on$checked"
+    # Each domain's homepage (index-<domain>.html with several domains) is a page of its own
+    pages=0 nocsp=""
+    for f in "$HOME_ROOT"/index.html "$HOME_ROOT"/index-*.html; do
+        [ -f "$f" ] || continue
+        pages=$((pages + 1))
+        grep -q 'http-equiv="Content-Security-Policy"' "$f" || nocsp+=" $(basename "$f")"
+    done
+    if [ -n "$nocsp" ]; then warn "the homepage has no Content-Security-Policy:$nocsp" "run update.sh, which writes the page again"
+    elif [ "$pages" -gt 1 ]; then ok "every homepage ($pages pages) has a Content-Security-Policy"
+    elif [ "$pages" = 1 ]; then ok "the homepage has a Content-Security-Policy"; fi
+    if [ "$in_docker" = 0 ] && [ "$web" = https ]; then
+        # Plain HTTP should send visitors on to HTTPS
+        r=$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' --max-time 10 --resolve "$DOMAIN:80:127.0.0.1" "http://$DOMAIN/" 2>/dev/null)
+        case "$r" in
+            30[1278]\ https://*) ok "plain HTTP sends visitors on to HTTPS" ;;
+            000*|"") ;;
+            *)  if [ "$BEHIND_CLOUDFLARE" = 1 ]; then
+                    info "port 80 serves the site without sending visitors to HTTPS: turn on Always Use HTTPS in Cloudflare (SSL/TLS, Edge Certificates)"
+                else
+                    warn "plain HTTP serves the site (${r%% *}) instead of sending visitors on to HTTPS" "sudo certbot --nginx --redirect -d $DOMAIN (or a port 80 server block that returns 301 https://\$host\$request_uri)"
+                fi ;;
+        esac
+        # TLS 1.0 and 1.1 are broken; most systems' OpenSSL refuses them anyway. The client
+        # side is told to allow them, so only the server's answer counts.
+        if have openssl; then
+            oldtls=""
+            for v in tls1:1.0 tls1_1:1.1; do
+                step "trying TLS ${v#*:}…"
+                if echo | timeout 10 openssl s_client -connect 127.0.0.1:443 -servername "$DOMAIN" "-${v%%:*}" -cipher 'DEFAULT@SECLEVEL=0' 2>/dev/null |
+                   grep -Eq '^New, TLSv1(\.1)?, Cipher is [^(]'; then
+                    oldtls+=" ${v#*:}"
+                fi
+            done
+            if [ -n "$oldtls" ]; then
+                warn "TLS$oldtls still accepted" "put  ssl_protocols TLSv1.2 TLSv1.3;  in the http block of /etc/nginx/nginx.conf (and in any server block that sets its own), then reload nginx"
+            else
+                ok "TLS 1.0 and 1.1 refused"
+            fi
+        fi
+    fi
+fi
+# Cloudflare: visitors' own addresses, and the firewall that lets only Cloudflare in
+if [ "$in_docker" = 0 ]; then
+    if [ "$BEHIND_CLOUDFLARE" = 1 ]; then
+        if [ -f /etc/nginx/conf.d/gitreflector-cloudflare.conf ]; then ok "behind Cloudflare: nginx sees visitors' own addresses"
+        else warn "BEHIND_CLOUDFLARE=1, but nginx still sees Cloudflare's addresses, not visitors'" "sudo tools/cloudflare.sh refresh in the checkout"; fi
+        if [ "$(id -u)" = 0 ] && have nft; then
+            if nft list table inet gitreflector >/dev/null 2>&1; then
+                ok "firewall: only Cloudflare reaches ports 80 and 443"
+            elif [ -f /etc/gitreflector/firewall.nft ]; then
+                bad "the Cloudflare firewall is on but not loaded (did something clear nftables?)" "systemctl restart gitreflector-firewall"
+            else
+                warn "anyone who finds this server's address can ask it for $DOMAIN directly" "let only Cloudflare in: sudo tools/cloudflare.sh firewall on"
+            fi
+        elif [ "$(id -u)" = 0 ]; then
+            warn "anyone who finds this server's address can ask it for $DOMAIN directly" "let only Cloudflare in: sudo tools/cloudflare.sh firewall on"
+        fi
+        cf=/etc/gitreflector/cloudflare-ips.txt
+        if [ -f "$cf" ] && [ "$(age_of "$cf")" -gt $((14 * 86400)) ]; then
+            warn "Cloudflare's address list was last checked $(ago "$(age_of "$cf")") ago" "sudo tools/cloudflare.sh refresh (gitreflector-cloudflare.timer does it daily once the firewall is on)"
+        fi
+    else
+        info "not behind Cloudflare (BEHIND_CLOUDFLARE=0)"
+    fi
+fi
+# systemd sandboxing: the hourly job, and fcgiwrap, which runs cgit and git-http-backend
+if [ "$in_docker" = 0 ] && have systemctl && [ -d /run/systemd/system ]; then
+    if [ "$(systemctl show -P ProtectKernelTunables gitreflector.service 2>/dev/null)" = yes ]; then
+        ok "the hourly job is sandboxed"
+    else
+        warn "the hourly job has less sandboxing than it could" "run update.sh (it adds gitreflector.service.d/sandbox.conf)"
+    fi
+    fu=$(systemctl list-units --plain --no-legend 'fcgiwrap@*.socket' 'fcgiwrap.socket' 2>/dev/null | awk '{print $1; exit}')
+    fu=${fu%.socket}
+    if [ -n "$fu" ]; then
+        if [ "$(systemctl show -P ProtectSystem "$fu.service" 2>/dev/null)" = strict ]; then
+            ok "fcgiwrap (cgit, clones) is sandboxed"
+        else
+            warn "fcgiwrap, which runs cgit and clones, has no sandbox" "sudo tools/install-security.sh in the checkout (update.sh runs it); it says why if it has to leave it out"
+        fi
+    fi
+fi
+
+# The warrant canary: signed on the operator's own computer (tools/sign-canary.sh) and
+# uploaded to /.well-known/; the homepage says it is overdue the day after its date
+head_ "Warrant canary"
+canary="$HOME_ROOT/.well-known/canary.txt"
+if [ -f "$canary" ]; then
+    next=$(sed -n 's/^Next update by: \([0-9]\{4\}-[0-9]\{2\}-[0-9]\{2\}\)[[:space:]]*$/\1/p' "$canary" | head -n 1)
+    if ! head -n 1 "$canary" | grep -q '^-----BEGIN PGP SIGNED MESSAGE-----' || [ -z "$next" ]; then
+        warn "$canary is not a signed canary, so the homepage ignores it" "sign it on your own computer: tools/sign-canary.sh $DOMAIN"
+    else
+        left=$(( ($(date -u -d "$next 23:59:59" +%s) - $(date +%s)) / 86400 ))
+        if [ "$(date -u -d "$next 23:59:59" +%s)" -lt "$(date +%s)" ]; then
+            bad "the warrant canary was due by $next: the homepage shows it as overdue (withdrawn)" "sign a new one on your own computer: tools/sign-canary.sh $DOMAIN, then upload it"
+        elif [ "$left" -lt 7 ]; then
+            warn "the warrant canary is due by $next" "sign a new one on your own computer: tools/sign-canary.sh $DOMAIN, then upload it"
+        else
+            ok "warrant canary signed, next update by $next"
+        fi
+        [ -f "$HOME_ROOT/.well-known/canary-key.asc" ] || warn "no canary-key.asc beside canary.txt, so visitors can't check the signature" "upload the canary-key.asc that tools/sign-canary.sh wrote"
+    fi
+else
+    info "none signed yet (optional): see Warrant canary in the README"
+fi
+# Its old place: /canary.txt redirects to /.well-known/, so a copy left there is never served
+for f in canary.txt canary-key.asc; do
+    [ -f "$HOME_ROOT/$f" ] || continue
+    if [ -e "$HOME_ROOT/.well-known/$f" ]; then warn "$HOME_ROOT/$f is an old copy that is never served" "delete it; the one in $HOME_ROOT/.well-known/ is"
+    else warn "$HOME_ROOT/$f is in the canary's old place, so it is not served" "run update.sh, which moves it to .well-known/"; fi
+done
 
 # --- SELinux (Fedora and RHEL) --------------------------------------------------
 if have getenforce && [ "$(getenforce 2>/dev/null)" = Enforcing ]; then
@@ -338,6 +1133,7 @@ if have getenforce && [ "$(getenforce 2>/dev/null)" = Enforcing ]; then
 fi
 
 # --- Summary --------------------------------------------------------------------
+spin_stop
 echo
 if [ "$problems" -gt 0 ]; then
     printf '%s%d problem(s)%s, %d warning(s)\n' "$R" "$problems" "$N" "$warnings"; exit 1

@@ -66,6 +66,11 @@
     border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }
   @media (prefers-reduced-motion: reduce) { .busy::before { animation-duration: 2.5s; } }
+  /* While the page loads, "Loading…" sits in a small box in the middle of the screen. It is
+     replaced once the files are there. */
+  .note.busy { position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); z-index: 20; margin: 0;
+    padding: 10px 16px; border: 1px solid var(--line); border-radius: 8px; background: var(--card);
+    color: var(--fg); box-shadow: 0 4px 18px #0003; pointer-events: none; max-width: calc(100vw - 32px); }
 </style>
 </head>
 <body>

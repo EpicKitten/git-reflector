@@ -2,7 +2,7 @@
 # Move git-reflector, every mirror and all its data, to a new computer.
 #
 # First, on the NEW computer: copy this server's /etc/gitreflector/config.env into a
-# checkout of git-reflector and run setup there (setup-debian.sh or setup-fedora.sh),
+# checkout of git-reflector and run setup there (sudo ./setup.sh),
 # then turn its timer off so nothing runs before the data is in:
 #     sudo systemctl disable --now gitreflector.timer
 #
@@ -161,7 +161,7 @@ finish)
     elif [ -d /etc/letsencrypt/live/"$DOMAIN" ]; then
         echo
         echo "Your certificate came over. Once DNS points here, put it back in nginx with:"
-        echo "    sudo certbot --nginx -d $DOMAIN"
+        echo "    sudo certbot --nginx --redirect -d $DOMAIN"
     fi
 
     if [ "${SEED_WITH_TRANSMISSION:-0}" = 1 ] && [ -L "${TORRENT_ROOT:-/srv/www/torrents}/latest.torrent" ] &&

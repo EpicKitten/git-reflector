@@ -1,0 +1,34 @@
+[Unit]
+Description=git-reflector torrent: snapshot of the mirrors, and its torrent
+# Started by gitreflector.service when its sync ends, once per TORRENT_EVERY_HOURS window
+# (gitreflector-publish --start asks gitreflector-torrent --due). Apart from the publish
+# run, so the hours mktorrent takes to checksum a big snapshot never hold up the tree view
+# and stats. It takes each repo's lock while it hard-links it, so it can run beside a sync.
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=gitreflector
+Group=gitreflector
+UMask=0002
+# The lowest priority, like the publish run: the hourly sync, which keeps the mirrors and
+# cgit current, comes first. Alone, it still gets the whole machine.
+Nice=19
+CPUWeight=1
+IOSchedulingClass=idle
+IOWeight=1
+# Checksumming every file of a big snapshot can take hours; nothing waits on it
+TimeoutStartSec=12h
+TimeoutStopSec=30s
+# Count disk and network use too, so systemd's "Consumed ..." line at the end of each run
+# says how much was read from and written to disk, and received and sent
+IOAccounting=yes
+IPAccounting=yes
+ExecStart=/usr/local/bin/gitreflector-torrent
+
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+# The same folders as gitreflector.service (update.sh copies its line here)
+ReadWritePaths=@RW_PATHS@ @STATE_DIR@

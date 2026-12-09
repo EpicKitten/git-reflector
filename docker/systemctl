@@ -7,12 +7,14 @@ RUN=/run/gitreflector
 
 alive() { [ -f "$1" ] && kill -0 "$(cat "$1")" 2>/dev/null; }
 run_going() { [ -e "$RUN/run.lock" ] && ! flock -n "$RUN/run.lock" true; }
+publish_going() { [ -e "$RUN/publish.lock" ] && ! flock -n "$RUN/publish.lock" true; }
 unit_of() { case "$1" in *.*) echo "$1" ;; *) echo "$1.service" ;; esac; }
 
 active() {   # active <unit>: exit 0 if it is running
     case "$(unit_of "$1")" in
         gitreflector.timer) alive "$RUN/timer.pid" ;;
         gitreflector.service) run_going ;;
+        gitreflector-publish.service) publish_going ;;
         nginx.service) alive "$RUN/nginx.pid" ;;
         transmission-daemon.service) alive "$RUN/transmission.pid" ;;
         *) return 3 ;;
@@ -22,7 +24,9 @@ active() {   # active <unit>: exit 0 if it is running
 prop() {   # prop <unit> <name>
     local u; u=$(unit_of "$1")
     case "$u:$2" in
-        gitreflector.service:LoadState|gitreflector.timer:LoadState|nginx.service:LoadState) echo loaded ;;
+        gitreflector.service:LoadState|gitreflector-publish.service:LoadState|gitreflector.timer:LoadState|nginx.service:LoadState) echo loaded ;;
+        gitreflector-publish.service:ActiveState) if publish_going; then echo activating; else echo inactive; fi ;;
+        gitreflector-publish.service:Result) cat "$RUN/publish.result" 2>/dev/null || echo success ;;
         gitreflector.service:ActiveState) if run_going; then echo activating; else echo inactive; fi ;;
         gitreflector.service:User) echo gitreflector ;;
         gitreflector.service:Result) cat "$RUN/run.result" 2>/dev/null || echo success ;;
@@ -76,7 +80,7 @@ case "$cmd" in
             *) echo "systemctl: $u cannot be reloaded here" >&2; exit 5 ;;
         esac ;;
     status)
-        for x in gitreflector.timer gitreflector.service nginx.service; do
+        for x in gitreflector.timer gitreflector.service gitreflector-publish.service nginx.service; do
             printf '%-22s %s\n' "$x" "$(prop "$x" ActiveState)"
         done
         echo "next run: $(prop gitreflector.timer NextElapseUSecRealtime)"

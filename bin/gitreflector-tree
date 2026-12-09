@@ -1,10 +1,16 @@
 #!/usr/bin/env python3
 """Hourly: builds the tree view (/tree/) from the mirrors.
 
-  gitreflector-tree            # run by gitreflector.service after the sync
+  gitreflector-tree            # run by gitreflector-publish.service after the sync
   gitreflector-tree --force    # rebuild every file, even when nothing changed
                                # (also when $STATE_DIR/tree/force exists: update.sh --refresh)
   gitreflector-tree --pages    # only refresh the pages and scripts (after an update)
+  gitreflector-tree --sections # only regroup cgit by categories.txt (gitreflector-admin
+                               # categories import runs it); the tree view follows at the
+                               # next build
+  gitreflector-tree --cgit     # only cgit's groups and Idle dates: quick, run by
+                               # gitreflector.service right after each sync, so cgit is up
+                               # to date every hour however long the tree view takes
 
 Writes static pages plus data files to TREE_ROOT (default /srv/www/tree). Three
 separate sites share that one build and its data (/tree/data/):
@@ -23,7 +29,9 @@ info/web/last-modified gets the date of its newest commit, for cgit's Idle colum
 Optional files next to config.env:
   categories.txt   "[key] Label | icon" lines start a category, owner/repo lines
                    under it belong to it (the order is the order on the page);
-                   a cgitrc file in each mirror groups it the same way in cgit
+                   a cgitrc file in each mirror groups it the same way in cgit;
+                   a repo's wiki follows its repo there, unless an owner/repo.wiki
+                   line puts it in a category of its own
   milestones.txt   "<time> | <name> | <note>" lines, drawn across every view;
                    put "by" before the time when it is only an upper bound
   news.txt         "<time> | good, bad or neutral | <title> | <link or note>" lines,
@@ -36,10 +44,12 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 
 ENV = {**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0", "GIT_NO_LAZY_FETCH": "1",
        "GIT_CONFIG_NOSYSTEM": "1", "LC_ALL": "C"}
@@ -55,7 +65,8 @@ BASE = "/tree/"
 LINKS = {"/tree": "/tree/graph/", "/contributors": "/contributors/", "/timeline": "/timeline/"}
 SITES = ("/tree/", "/timeline/", "/contributors/")
 ASSETS = ("app.js", "common.js", "static.js", "tree.js", "contributors.js", "timeline.js", "style.css")
-REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}")
+# owner/repo. Owners may have _ and . too: GitHub names cannot, but other git hosts allow them.
+REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}/[A-Za-z0-9._-]{1,100}")
 OTHER = {"key": "other", "label": "Other", "icon": "\U0001f4e6"}
 NOREPLY = re.compile(r"(?:\d+\+)?([^@]+)@users\.noreply\.github\.com")
 BOT = re.compile(r"\[bot\]|^(github-actions|dependabot|renovate|web-flow|github)$", re.I)
@@ -73,6 +84,44 @@ SHARED_MAILS = re.compile(r"^$|^(noreply|no-reply|you|your|user|test|root|admin|
 
 def log(msg):
     print(f"{datetime.now(timezone.utc):%Y-%m-%dT%H:%M:%SZ} tree: {msg}", flush=True)
+
+
+def dur(s):
+    s = int(s)
+    if s >= 3600:
+        return f"{s // 3600}h{s % 3600 // 60:02d}m"
+    return f"{s // 60}m{s % 60:02d}s" if s >= 60 else f"{s}s"
+
+
+# A build can take hours on a big site: each step logs how long it took when it ends, and
+# a "still ..." line every minute while it runs, so the log shows where the time goes
+STEP = {"name": None, "since": 0.0}
+
+
+def phase(name):
+    """Ends the step running now, logging how long it took, and starts the next one
+    (None: no next one)."""
+    now = time.time()
+    if STEP["name"]:
+        log(f"{STEP['name']}: {dur(now - STEP['since'])}")
+    STEP["name"], STEP["since"] = name, now
+
+
+def heartbeat(stop):
+    while not stop.wait(60):
+        name, since = STEP["name"], STEP["since"]
+        if name:
+            log(f"still {name}, {dur(time.time() - since)} so far")
+
+
+def peak_memory():
+    """The most memory this build and the git it ran each used at once, for the log."""
+    try:
+        import resource   # Linux and other Unix systems only
+    except ImportError:
+        return None
+    gb = lambda who: resource.getrusage(who).ru_maxrss / 1e6   # ru_maxrss is in KB on Linux
+    return f"peak memory {gb(resource.RUSAGE_SELF):.1f} GB (the biggest git it ran: {gb(resource.RUSAGE_CHILDREN):.1f} GB)"
 
 
 def clean(text):
@@ -108,13 +157,38 @@ def config():
         "events": state / "events.tsv",
         "out": Path(c.get("TREE_ROOT") or "/srv/www/tree"),
         "assets": Path(c.get("TREE_ASSETS") or "/usr/local/share/gitreflector/tree"),
-        "cgit": c.get("CGIT_URL") or "/repos/",
+        "cgit": site_cgit(c.get("CGIT_URL") or "/repos/", c.get("DOMAIN", "")),
         "categories": Path(c.get("CATEGORIES") or etc / "categories.txt"),
         "milestones": Path(c.get("MILESTONES") or etc / "milestones.txt"),
         "news": Path(c.get("NEWS") or etc / "news.txt"),
         "moved": etc / "moved.txt",
         "archive": Path(c.get("ARCHIVE_ROOT") or "/srv/archive"),
     }
+
+
+def site_cgit(url, domain):
+    """CGIT_URL as the pages link it. These pages are the same files on every domain, so
+    when CGIT_URL is this server's own cgit the link is a path, and stays on the domain the
+    visitor is on: /repos/ is cgit on a one-site install, and with several domains
+    (tools/split-domains.sh) <domain>/repos/... goes on to git.<domain>/... and
+    git.<domain>/repos/... to git.<domain>/... A cgit on another server keeps its address."""
+    u = urlsplit(url)
+    if not u.netloc or u.netloc.lower() != (u.hostname or "").lower():   # a path already, or a port
+        return url
+    names = {domain.lower()} if domain else set()
+    if Path("/etc/nginx/gitreflector-common.inc").exists():   # several domains: every name served
+        try:
+            conf = Path("/etc/nginx/conf.d/gitreflector.conf").read_text("utf-8", "replace")
+            for m in re.finditer(r"^[ \t]*server_name[ \t]+([^;]*);", conf, re.M):
+                names.update(n.lower() for n in m.group(1).split())
+        except OSError:
+            pass
+    if u.hostname.lower() not in names:
+        return url
+    path = u.path or "/"
+    if not path.endswith("/"):
+        path += "/"
+    return path if path.startswith("/repos/") else "/repos" + path
 
 
 def read_moved(path):
@@ -182,6 +256,11 @@ def mirror_refs(name, path):
     return out
 
 
+def object_format(path):
+    """sha1 or sha256: a repo's object ids. A repo of one can't hold the other's objects or refs."""
+    return Git(path)("config", "--get", "extensions.objectformat", check=False).strip().lower() or "sha1"
+
+
 def update_hub(hub, mirrors):
     git = Git(hub)
     if not (hub / "HEAD").exists():
@@ -189,6 +268,16 @@ def update_hub(hub, mirrors):
         subprocess.run(["git", "init", "--bare", "--quiet", str(hub)], env=ENV, check=True)
         git("config", "gc.auto", "0")
         git("config", "core.logAllRefUpdates", "false")
+    # Mirrors of SHA-256 repos (gitreflector-sync keeps upstream's format) can't share the
+    # hub with SHA-1 ones: git rejects their 64-digit ids in packed-refs, and their objects
+    # as alternates. They stay out of the tree view; cgit and the torrent still have them.
+    fmt = object_format(hub)
+    other = sorted(n for n, p in mirrors.items() if object_format(p) != fmt)
+    if other:
+        log(f"{len(other)} {'mirror uses' if len(other) == 1 else 'mirrors use'} another object format than the "
+            f"tree view ({fmt}), left out of it: {', '.join(other[:5])}{', ...' if len(other) > 5 else ''}")
+        mirrors = {n: p for n, p in mirrors.items() if n not in other}
+    width = 64 if fmt == "sha256" else 40
     info = hub / "objects" / "info"
     info.mkdir(parents=True, exist_ok=True)
     alt = "".join(str((p / "objects").resolve()) + "\n" for p in mirrors.values())
@@ -201,6 +290,7 @@ def update_hub(hub, mirrors):
             want.update(mirror_refs(name, path))
         except RuntimeError as e:
             log(f"WARN skipping {name}: {e}")
+    want = {r: o for r, o in want.items() if len(o) == width}  # a mirror re-created in the other format meanwhile
     # The hub is ours alone and only ever holds copies of the mirrors' refs, so its whole
     # ref list is written as one packed-refs file: one atomic write, however many refs,
     # instead of git checking each object across every mirror. The refs come from valid
@@ -210,7 +300,7 @@ def update_hub(hub, mirrors):
         old = packed.read_text("utf-8")
     except OSError:
         old = ""
-    have = dict(line.split(" ", 1)[::-1] for line in old.splitlines() if line[:1] not in ("#", "^", ""))
+    have = dict(line.split(" ", 1)[::-1] for line in old.splitlines() if line[:1] not in ("#", "^", "") and " " in line)
     text = "# pack-refs with: sorted \n" + "".join(f"{want[r]} {r}\n" for r in sorted(want, key=lambda r: r.encode()))
     if text != old:
         tmp = hub / "packed-refs.new"
@@ -305,9 +395,11 @@ def categories(path, names):
             log(f"WARN {path.name}:{n}: ignoring {line!r}")
     if not any(s["key"] == "other" for s in sections):
         sections.append(OTHER)
-    # Repos listed under [other] aren't sorted yet, so they can still be placed automatically
-    return (sections, {r: assigned.get(r.lower(), "other") for r in names},
-            {r for r in names if assigned.get(r.lower(), "other") != "other"})
+    # Repos listed under [other] aren't sorted yet, so they can still be placed automatically.
+    # Wikis listed as owner/repo.wiki ride along, keyed in lower case, for cgit_sections.
+    every = {r: assigned.get(r.lower(), "other") for r in names}
+    every.update({r: k for r, k in assigned.items() if r.endswith(".wiki") and r not in every})
+    return sections, every, {r for r in names if assigned.get(r.lower(), "other") != "other"}
 
 
 def auto_sections(sections, listed, dups, parents):
@@ -362,9 +454,17 @@ def cgit_sections(mirrors, sections, section_of):
     # which browsers don't draw), so cgit sorts them in the same order as the tree view.
     rank = lambda i: "".join(chr(0xE0030 + int(d)) for d in f"{i:03d}")
     label = {s["key"]: rank(i) + " ".join(filter(None, (s.get("icon"), s["label"]))) for i, s in enumerate(sections or [])}
-    changed = 0
+    # A repo's wiki (<repo>.wiki.git next to it) goes in its own line's category when
+    # categories.txt lists owner/repo.wiki, otherwise in its repo's category
+    targets = dict(mirrors)
     for name, path in mirrors.items():
-        want = label.get(section_of.get(name, "other"))
+        wiki = path.parent / f"{path.name[:-4]}.wiki.git"
+        if (wiki / "HEAD").is_file():
+            targets[f"{name}.wiki"] = wiki
+    changed = 0
+    for name, path in targets.items():
+        key = (section_of.get(name) or section_of.get(name.lower())) if name.endswith(".wiki") else None
+        want = label.get(key or section_of.get(name.removesuffix(".wiki"), "other"))
         text = f"{CGITRC_MARK}section={want}\nname={name}\n" if want else None
         f = path / "cgitrc"
         try:
@@ -391,6 +491,45 @@ def cgit_sections(mirrors, sections, section_of):
             subprocess.run([*cfg, "--remove-section", "gitreflector"], env=ENV, capture_output=True)
     if changed:
         log(f"cgit sections: {changed} {'repo' if changed == 1 else 'repos'} regrouped")
+    return changed
+
+
+def placed_now(cfg, mirrors):
+    """categories.txt, plus the repos the last full build placed by their forks and copies
+    (auto-sections.json), until it runs again. Returns (sections, {repo: category} for every
+    mirror, the repos categories.txt lists, the auto placements still in use)."""
+    sections, every, listed = categories(cfg["categories"], list(mirrors))
+    try:
+        auto = json.loads((cfg["work"] / "auto-sections.json").read_text("utf-8")) if sections else {}
+    except (OSError, ValueError):
+        auto = {}
+    keys = {x["key"] for x in sections or []}
+    auto = {r: a for r, a in auto.items() if r in every and r not in listed and a.get("section") in keys}
+    return sections, {**every, **{r: a["section"] for r, a in auto.items()}}, listed, auto
+
+
+def regroup(cfg):
+    """Only the cgit sections, from categories.txt as it is now: quick, so an import shows
+    in cgit at once. The tree view follows at the next build."""
+    mirrors = find_mirrors(cfg["mirrors"])
+    sections, every, _, _ = placed_now(cfg, mirrors)
+    if not cgit_sections(mirrors, sections, every):
+        log(f"cgit sections: all {len(mirrors)} repos already grouped this way")
+    return 0
+
+
+def cgit_only(cfg):
+    """What cgit shows from this script, without the tree view: each repo's group (from
+    categories.txt and the last build's automatic placements) and its Idle date. One quick
+    git call per mirror, so the sync's service runs it as soon as the mirrors are fetched;
+    the tree view, which can take hours, follows in the publish run."""
+    start = time.time()
+    mirrors = find_mirrors(cfg["mirrors"])
+    sections, every, _, _ = placed_now(cfg, mirrors)
+    cgit_sections(mirrors, sections, every)
+    cgit_ages(mirrors)
+    log(f"cgit: groups and Idle dates of {len(mirrors)} repos up to date in {time.time() - start:.0f}s")
+    return 0
 
 
 def cgit_ages(mirrors):
@@ -844,12 +983,14 @@ def refresh_pages(cfg):
 
 def build(cfg, force=False):
     start = time.time()
+    phase("finding the mirrors")
     mirrors = find_mirrors(cfg["mirrors"])
     if not mirrors:
         log("no mirrors yet, nothing to build")
         return 0
     cfg["work"].mkdir(parents=True, exist_ok=True)
     hub = cfg["work"] / "hub.git"
+    phase(f"reading the refs of {len(mirrors)} mirrors")
     changed = update_hub(hub, mirrors)
     git = Git(hub)
     refs, by_repo = read_state(hub)
@@ -858,17 +999,11 @@ def build(cfg, force=False):
     if not names:
         log("no branches in any mirror yet")
         return 0
+    phase("reading categories, milestones and news")
     died = deaths(cfg, set(names))
-    sections, every, listed = categories(cfg["categories"], list(mirrors))
     # Repos placed automatically by the last full build (see auto_sections), until it runs again
+    sections, every, listed, auto = placed_now(cfg, mirrors)
     auto_file = cfg["work"] / "auto-sections.json"
-    try:
-        auto = json.loads(auto_file.read_text("utf-8")) if sections else {}
-    except (OSError, ValueError):
-        auto = {}
-    keys = {x["key"] for x in sections or []}
-    auto = {r: a for r, a in auto.items() if r in every and r not in listed and a.get("section") in keys}
-    every = {**every, **{r: a["section"] for r, a in auto.items()}}
     section_of = {r: every.get(r, "other") for r in names} if sections else {}
     cgit_sections(mirrors, sections, every)
     cgit_ages(mirrors)
@@ -890,16 +1025,24 @@ def build(cfg, force=False):
     if not force and have and stamp.is_file() and stamp.read_text().strip() == fp:
         pages = cfg["work"] / "pages"
         if not pages.is_file() or pages.read_text().strip() != page_hash(cfg):
+            phase(None)
             return refresh_pages(cfg)
+        phase(None)
         log(f"unchanged ({len(names)} projects), nothing to do")
         return 0
 
+    phase("listing every commit (git log)")
     commits = read_commits(git, tips)
     at = {c["h"]: i for i, c in enumerate(commits)}
     oids = [c["h"] for c in commits]
+    phase(f"loading the last build's details of {len(commits)} commits")
     cached = old_shards(cfg["out"])
-    files = read_files(git, [h for h in oids if h not in cached])
+    new_oids = [h for h in oids if h not in cached]
+    phase(f"reading the files of {len(new_oids)} new {'commit' if len(new_oids) == 1 else 'commits'}")
+    files = read_files(git, new_oids)
+    phase("counting lines")
     stats, new_lines = line_counts(git, cfg["work"], oids)
+    phase("grouping commits by person")
     who, folks = people(stats, oids)
 
     authors = {}
@@ -908,6 +1051,7 @@ def build(cfg, force=False):
     ref_rows = [[e["kind"], i, clean(e["name"]), at[e["oid"]]] for i, r in enumerate(names) for e in by_repo[r]
                 if e["oid"] in at]
     gone = {d["repo"] for d in died}
+    phase(f"reading the hover cards of {len(names)} projects")
     # Hover-card facts only change when the main branch moves: cached by its tip.
     try:
         about_cache = json.loads((cfg["work"] / "about.json").read_text("utf-8"))
@@ -931,12 +1075,14 @@ def build(cfg, force=False):
             "archived": len(archived[r]), "pulls": 0,
             "about": abouts[key]})
     write_json(cfg["work"] / "about.json", abouts)
+    phase("finding replaced histories")
     links = [l for l in replaced(git, {r: by_repo[r] for r in names}) if l["old"] in at and l["new"] in at]
 
     # Cross-project moments over main branches ("default") and over every branch ("all").
     parents = [(c["h"], c["p"], c["ct"]) for c in commits]
     cross = {}
     for mode in ("default", "all"):
+        phase(f"working out where projects meet ({'main branches' if mode == 'default' else 'every branch'})")
         tip_of = {}
         for r in names:
             default = next((e for e in branches[r] if e["name"] == repos[names.index(r)]["default"]), None)
@@ -953,12 +1099,14 @@ def build(cfg, force=False):
         if mode == "default":
             main_tips = {r: sorted(v, key=lambda h: -commits[at[h]]["ct"]) for r, v in tip_of.items()}
     # Repos that are copies of each other, matching copied commits by what they are, not their hash
+    phase("finding copies and forks")
     groups = copies(commits)
     dups = duplicates(commits, at, groups, main_tips)
     for r in repos:
         if r["name"] in dups:
             r["dup"] = dups[r["name"]]
     # Unlisted repos go to the category of the repos they're forks or copies of
+    phase("placing unlisted repos in categories")
     if sections:
         parents = {}
         for r in names:
@@ -983,6 +1131,7 @@ def build(cfg, force=False):
     data = {"repos": names, "authors": list(authors), "refs": ref_rows, "commits": rows, "copies": groups}
     lines = {"people": folks, "commits": [[who[h], *stats[h][:2]] for h in oids]}
 
+    phase("writing the data and pages")
     out = cfg["out"]
     new = out / ".build"
     if new.exists():
@@ -1011,6 +1160,7 @@ def build(cfg, force=False):
         os.chmod(f, 0o755 if f.is_dir() else 0o644)
 
     # Swap in piece by piece; data/ goes last, since it says which build the pages show.
+    phase("swapping in the new build")
     out.mkdir(parents=True, exist_ok=True)
     order = sorted(new.iterdir(), key=lambda p: p.name == "data")
     for p in order:
@@ -1028,6 +1178,10 @@ def build(cfg, force=False):
     stamp.write_text(fp + "\n")
     (cfg["work"] / "pages").write_text(page_hash(cfg) + "\n")
     size = sum(f.stat().st_size for f in out.rglob("*") if f.is_file())
+    phase(None)
+    mem = peak_memory()
+    if mem:
+        log(mem)
     log(f"{len(names)} projects, {len(commits)} commits ({len(files)} newly read, {new_lines} new line counts), {changed} ref changes, {size / 1e6:.1f} MB in {time.time() - start:.0f}s")
     return 0
 
@@ -1041,17 +1195,27 @@ def main():
         cfg = config()
         if "--pages" in sys.argv[1:]:
             return refresh_pages(cfg)
+        if "--sections" in sys.argv[1:]:
+            return regroup(cfg)
+        if "--cgit" in sys.argv[1:]:
+            return cgit_only(cfg)
         # "update.sh --refresh" asks the next build to redo everything, once
         flag = cfg["work"] / "force"
         if flag.exists():
             log("full rebuild asked for (update.sh --refresh)")
             force = True
-        code = build(cfg, force)
+        stop = threading.Event()
+        threading.Thread(target=heartbeat, args=(stop,), daemon=True).start()
+        try:
+            code = build(cfg, force)
+        finally:
+            stop.set()
         if code == 0:
             flag.unlink(missing_ok=True)
         return code
     except (RuntimeError, OSError, subprocess.SubprocessError, ValueError) as e:
-        log(f"FAILED {e}")
+        step = f" while {STEP['name']}" if STEP["name"] else ""
+        log(f"FAILED{step}: {e}")
         return 1
 
 

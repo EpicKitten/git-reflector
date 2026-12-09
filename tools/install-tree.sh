@@ -3,23 +3,39 @@
 # setup (which would rewrite the nginx config and drop certbot's TLS lines).
 #   sudo tools/install-tree.sh
 # - installs gitreflector-tree and the updated gitreflector-sync (keeps rewritten work)
-# - adds TREE_ROOT, KEEP_REWRITTEN and TORRENT_EVERY_HOURS to config.env if missing
+# - adds every setting config.env lacks, at its default (gitreflector-admin config --fill)
 # - adds the /tree/ locations to nginx next to /torrents/, in whichever layout is used
 # - adds the tree build to gitreflector.service, and the new homepage with its button
 # - lists every repo on one cgit page (unless max-repo-count was set by hand)
 # - installs gitreflector-update.service, which updates from this checkout's
 #   repository before every sync (AUTO_UPDATE)
+# - warns when the system is older than git-reflector supports (tools/check-os.sh)
+# - lists wikis in cgit again where a short-lived version hid them (ignore=1)
+# - adds the stats page (/stats/): its page in TREE_ROOT/stats/, its nginx location and
+#   gitreflector-stats in the hourly run, after the tree build
 # - adds the repo archive (/archive/): gitreflector-github after the sync, its page,
 #   settings and folder, and serves upstream files (releases, snapshots) as downloads only
+# - tells browsers and Cloudflare never to keep the homepage (gitreflector-home.inc), so
+#   every domain shows the page this update writes
+# - one ReadWritePaths=/srv for the service when the mirrors and snapshots share /srv,
+#   so torrent snapshots are hard links, not full copies
 # - serves /.well-known/ from /srv/www/home/.well-known/ (missing files still go to
 #   cgit) and moves the warrant canary there
 # - builds the tree view once (NO_BUILD=1: leave it to the next sync); if it is
 #   already built, only refreshes its pages
+# - answers requests for names it doesn't serve (such as the bare IP address) with
+#   nothing, and keeps that up to date with the ports nginx listens on
+#   (tools/install-default-server.sh)
+# - security headers and HSTS on every page, Cloudflare's addresses (BEHIND_CLOUDFLARE),
+#   and systemd sandboxing for the hourly job and fcgiwrap (tools/install-security.sh)
 # Backups are made first; if nginx rejects the new config, it is restored.
 set -euo pipefail
 cd "$(dirname "$0")/.."   # repo root
 [ "$(id -u)" -eq 0 ] || { echo "run as root"; exit 1; }
-for f in systemd/gitreflector-update.service bin/gitreflector-tree bin/gitreflector-github nginx/tree.inc nginx/download.inc tools/nginx-well-known.py archive/index.html web/index.html tools/render-homepage.sh; do
+for f in systemd/gitreflector-update.service tools/install-security.sh nginx/security.inc bin/gitreflector-tree bin/gitreflector-github nginx/tree.inc nginx/download.inc tools/nginx-well-known.py tools/install-default-server.sh tools/cgit-sites.sh nginx/home.inc archive/index.html stats/index.html stats/stats.js stats/stats.css bin/gitreflector-stats bin/gitreflector-publish web/index.html tools/render-homepage.sh; do
+    [ -f "$f" ] || { echo "ERROR: $f missing (run from the repo)"; exit 1; }
+done
+for f in systemd/gitreflector-publish.service systemd/gitreflector-torrent.service; do
     [ -f "$f" ] || { echo "ERROR: $f missing (run from the repo)"; exit 1; }
 done
 CONFIG=/etc/gitreflector/config.env
@@ -29,62 +45,34 @@ stamp=$(date +%Y%m%d-%H%M%S)
 
 echo "==> Settings"
 cp -p "$CONFIG" "$CONFIG.bak-$stamp"
-if ! grep -q '^TREE_ROOT=' "$CONFIG"; then
-    printf '\n# Tree view (/tree/), rebuilt by gitreflector-tree after each sync\nTREE_ROOT=/srv/www/tree\n' >> "$CONFIG"
-    echo "    added TREE_ROOT=/srv/www/tree"
+# The tree view builder is Python 3 (standard library only)
+if ! command -v python3 >/dev/null; then
+    echo "    installing python3"
+    # shellcheck source=tools/distro.sh
+    . tools/distro.sh
+    pkg_install python3
 fi
-if ! grep -q '^KEEP_REWRITTEN=' "$CONFIG"; then
-    printf '\n# 1 = keep branches upstream force-pushed over or deleted, under refs/archive/<UTC time>/\nKEEP_REWRITTEN=1\n' >> "$CONFIG"
-    echo "    added KEEP_REWRITTEN=1"
-fi
-if ! grep -q '^TORRENT_EVERY_HOURS=' "$CONFIG"; then
-    printf '
-# Hours between torrent snapshots (the sync still runs hourly), from midnight UTC
-TORRENT_EVERY_HOURS=12
-' >> "$CONFIG"
-    echo "    added TORRENT_EVERY_HOURS=12"
-fi
-if ! grep -q '^AUTO_UPDATE=' "$CONFIG"; then
-    { echo; sed -n '/^# 1 = before every sync, update gitreflector/,/^AUTO_UPDATE=/p' config.env; } >> "$CONFIG"
-    echo "    added AUTO_UPDATE=1 (git-reflector updates itself before every sync)"
-fi
-if ! grep -q '^DOCTOR_BEFORE_UPDATE=' "$CONFIG"; then
-    { echo; sed -n '/^# 1 = run gitreflector-doctor before each update/,/^DOCTOR_BEFORE_UPDATE=/p' config.env; } >> "$CONFIG"
-    echo "    added DOCTOR_BEFORE_UPDATE=1 (a health check before each update)"
-fi
-if ! grep -q '^ARCHIVE_ROOT=' "$CONFIG"; then
-    # The whole repo archive block, as it is in the repo's config.env
-    { echo; sed -n '/^# Repo archive/,/^TORRENT_ARCHIVE=/p' config.env; } >> "$CONFIG"
-    echo "    added the repo archive settings (ARCHIVE_ROOT=/srv/archive; a token goes in GITHUB_TOKEN_FILE)"
-fi
-if ! grep -q '^MIN_FREE_PERCENT=' "$CONFIG"; then
-    { echo; sed -n '/^# Free disk space to keep, as a percentage/,/^MIN_FREE_PERCENT=/p' config.env; } >> "$CONFIG"
-    echo "    added MIN_FREE_PERCENT=5 (the sync stops fetching when less than 5% of the disk is free)"
-fi
-if ! grep -q '^DISK_ALERT_PERCENT=' "$CONFIG"; then
-    { echo; sed -n '/^# Below this percentage free, the hourly sync logs a warning/,/^DISK_ALERT_PERCENT=/p' config.env; } >> "$CONFIG"
-    echo "    added DISK_ALERT_PERCENT=10 (a warning in the log when less than 10% of the disk is free)"
-fi
-if ! grep -q 'REPO_SOURCES' "$CONFIG"; then
-    # Commented out, as in the repo's config.env: nothing changes until it's set
-    { echo; sed -n '/^# Pages or JSON files whose repos are added/,/^#AUTO_TRIM=/p' config.env; } >> "$CONFIG"
-    echo "    added the REPO_SOURCES and AUTO_TRIM settings (commented out: repos from a tracker, and trimming new copies)"
-fi
-if ! grep -q '^#\{0,1\}DONATIONS=' "$CONFIG"; then
-    # Empty and off, as in the repo's config.env: the homepage stays as it was until they're set
-    { echo; sed -n '/^# The homepage.s title and the line under it/,/^DONATE_XMR=/p' config.env; } >> "$CONFIG"
-    echo "    added SITE_TITLE, SITE_SUBTITLE, DONATIONS and DONATE_* (empty and off: the homepage's title and donations)"
+# Every setting the repository's config.env has and this one lacks (new since it was
+# written), with its comment and default value; values already there, even empty or
+# commented out, are never changed. Settings new to config.env reach every server this way.
+if ! GITREFLECTOR_CONFIG="$CONFIG" GITREFLECTOR_CONFIG_EXAMPLE="$PWD/config.env" \
+        python3 bin/gitreflector-admin config --fill 2>&1 | sed 's/^/    /'; then
+    echo "!!  could not add the new settings to $CONFIG; updating anyway (gitreflector-admin config lists them)"
 fi
 # shellcheck source=/dev/null
 . "$CONFIG"
 
 echo "==> Scripts and pages"
-# The tree view builder is Python 3 (standard library only)
-if ! command -v python3 >/dev/null; then
-    echo "    installing python3"
-    if command -v apt-get >/dev/null; then apt-get install -y -q python3; else dnf install -y python3; fi
-fi
-install -m 755 bin/gitreflector-sync bin/gitreflector-github bin/gitreflector-torrent bin/gitreflector-tree bin/gitreflector-doctor bin/gitreflector-add bin/gitreflector-admin /usr/local/bin/
+# Too old a system (or its git and Python) only gets a warning here: the server is running
+# already, and stopping the update would leave it on the old version
+for mode in "" --tools; do
+    if ! os_out=$(tools/check-os.sh $mode 2>&1); then
+        echo "!!  $(printf '%s\n' "$os_out" | sed -n 's/^ERROR: //p' | head -n 1)"
+        echo "    git-reflector may not work here; updating anyway (sudo gitreflector-doctor checks it)"
+        break
+    fi
+done
+install -m 755 bin/gitreflector-sync bin/gitreflector-github bin/gitreflector-torrent bin/gitreflector-tree bin/gitreflector-stats bin/gitreflector-publish bin/gitreflector-doctor bin/gitreflector-add bin/gitreflector-admin /usr/local/bin/
 install -d /usr/local/share/gitreflector/tree
 install -m 644 tree/* /usr/local/share/gitreflector/tree/
 # The repository's settings, with their comments: gitreflector-admin config reads them
@@ -96,6 +84,9 @@ install -m 644 web/index.html web/index-multi.html /usr/local/share/gitreflector
 for f in categories.txt milestones.txt news.txt; do [ -e "/etc/gitreflector/$f" ] || install -m 644 "$f" /etc/gitreflector/; done
 install -d -o gitreflector -g gitreflector -m 2775 "$TREE_ROOT" "$ARCHIVE_ROOT"
 install -m 644 archive/index.html archive/archive.js "$ARCHIVE_ROOT/"
+# The stats page; gitreflector-stats writes its data.json next to it after each sync
+install -d -o gitreflector -g gitreflector -m 2775 "$TREE_ROOT/stats"
+install -m 644 stats/index.html stats/stats.js stats/stats.css "$TREE_ROOT/stats/"
 # Until the first build finishes, every page shows "being built" instead of a 403/404
 for d in "" graph timeline contributors; do
     [ -e "$TREE_ROOT/$d/index.html" ] && continue
@@ -113,6 +104,8 @@ if command -v selinuxenabled >/dev/null && selinuxenabled; then
 fi
 
 echo "==> nginx"
+# The include files the new tree view config refers to come first
+tools/install-security.sh --files
 TREE_INC=/etc/nginx/gitreflector-tree.inc
 [ -f "$TREE_INC" ] && cp -p "$TREE_INC" "$TREE_INC.bak-$stamp"
 sed -e "s|@TREE_ROOT@|$TREE_ROOT|g" -e "s|@ARCHIVE_ROOT@|$ARCHIVE_ROOT|g" nginx/tree.inc > "$TREE_INC"
@@ -153,6 +146,18 @@ for f in /etc/nginx/conf.d/gitreflector.conf /etc/nginx/sites-available/gitrefle
         echo "    give errors until a 'location @gitreflector_rest { ... }' is added by hand"
     fi
 done
+# The homepage is never cached (gitreflector-home.inc, written by install-security.sh
+# --files above): without it Cloudflare and browsers could keep an old page for hours
+for f in /etc/nginx/conf.d/gitreflector.conf /etc/nginx/sites-available/gitreflector; do
+    [ -f "$f" ] || continue
+    grep -q 'gitreflector-\(tree\|common\)\.inc' "$f" || continue
+    grep -q 'gitreflector-home.inc' "$f" && continue
+    grep -Eq '^[[:space:]]*location = / \{' "$f" || continue
+    [ -e "$f.bak-$stamp" ] || cp -p "$f" "$f.bak-$stamp"
+    sed -i -E "s|^([[:space:]]*)location = / \{|&\n\1    include /etc/nginx/gitreflector-home.inc;|" "$f"
+    changed+=("$f")
+    echo "    $f: the homepage is never cached (every domain shows a new page at once)"
+done
 if ! nginx -t; then
     echo "!!  nginx rejected the config; restoring"
     for f in "${changed[@]}"; do cp -p "$f.bak-$stamp" "$f"; done
@@ -167,11 +172,22 @@ for f in canary.txt canary-key.asc; do
     fi
 done
 systemctl reload nginx
+# The blocklist: older lines (only an entry) get all the fields (site, owner, repo, address,
+# category, time, comment; the old file is kept as blocklist.txt.bak), and its public copy
+# is written for /blocklist.txt, with the list of trimmed repos for /moved.txt
+if out=$(/usr/local/bin/gitreflector-admin block --migrate 2>&1); then
+    [ -n "$out" ] && printf '    %s\n' "$out"
+else
+    echo "!!  could not update the blocklist: $(tail -n 1 <<<"$out")"
+fi
+# Unknown names and the bare IP address get no answer, so scans can't find the site here
+tools/install-default-server.sh || echo "!!  could not add the default server (above); the site still works"
 
 echo "==> Homepage"
 # The site's address is written into the page (archive.org copies keep naming this site)
 cp -p /srv/www/home/index.html "/srv/www/home/index.html.bak-$stamp" 2>/dev/null || true
 MULTI_CONF=/etc/nginx/conf.d/gitreflector.conf
+sites=()   # several domains: the main ones, from the nginx config (cgit uses them too)
 if [ -f /etc/nginx/gitreflector-common.inc ] && [ -f "$MULTI_CONF" ]; then
     # Several domains: one page per domain named in the nginx config (not git.<domain>)
     mapfile -t sites < <(sed -n 's/^[[:space:]]*server_name[[:space:]]\+\([^;]*\);.*/\1/p' "$MULTI_CONF" |
@@ -225,11 +241,26 @@ if [ -f "$CGITRC" ]; then
         sed -i 's/^root-desc=Read-only mirrors of public GitHub repositories$/root-desc=Read-only mirrors of public repositories from git hosts/' "$CGITRC"
         changed=1; echo "    subtitle: mirrors from git hosts, not GitHub only (after the next sync)"
     fi
+    # A short-lived version kept wikis out of cgit with ignore=1 in their own cgitrc
+    # (only it wrote that line there); they are listed again
+    wikis=0
+    for f in "${MIRROR_ROOT:-/srv/git/mirrors}"/*/*.wiki.git/cgitrc; do
+        [ -f "$f" ] && grep -qx 'ignore=1' "$f" || continue
+        if grep -qvx 'ignore=1' "$f"; then sed -i '/^ignore=1$/d' "$f"; else rm -f "$f"; fi
+        wikis=$((wikis + 1))
+    done
+    if [ "$wikis" -gt 0 ]; then changed=1; echo "    wikis: $wikis listed in cgit again"; fi
     count_inc="include=${TORRENT_ROOT:-/srv/www/torrents}/.cgit-count.conf"
     if ! grep -qxF "$count_inc" "$CGITRC"; then
         if grep -q '^root-desc=' "$CGITRC"; then sed -i "/^root-desc=/a $count_inc" "$CGITRC"
         else sed -i "1i $count_inc" "$CGITRC"; fi
         changed=1; echo "    subtitle: number of repos added (after the next sync)"
+    fi
+    # Several domains: each git.<domain> keeps its own title, Home link and logo link
+    # (tools/cgit-sites.sh, as split-domains.sh set it up), also when something wrote the
+    # one-site /etc/cgitrc again, whose Home link and logo go to cgit itself
+    if [ -f /etc/nginx/gitreflector-common.inc ] && [ -f "$MULTI_CONF" ] && [ ${#sites[@]} -gt 0 ]; then
+        tools/cgit-sites.sh "${sites[@]}" || echo "!!  could not set up cgit for each domain (above)"
     fi
     if [ "$changed" = 1 ]; then
         # Pages cached before the change would linger until they expire. With several
@@ -253,16 +284,6 @@ if ! grep -q 'gitreflector-update.service' "$UNIT"; then
         echo "!!  could not add the self-update to $UNIT (no Wants=/After=network-online.target lines)"
     fi
 fi
-if ! grep -q 'gitreflector-tree' "$UNIT"; then
-    sed -i 's|^ExecStart=-/usr/local/bin/gitreflector-sync$|&\nExecStart=-/usr/local/bin/gitreflector-tree|' "$UNIT"
-    grep -q 'gitreflector-tree' "$UNIT" || { echo "ERROR: could not add the tree build to $UNIT"; exit 1; }
-    echo "    tree build added after the sync"
-fi
-if ! grep -q 'gitreflector-github' "$UNIT"; then
-    sed -i 's|^ExecStart=-/usr/local/bin/gitreflector-sync$|&\nExecStart=-/usr/local/bin/gitreflector-github|' "$UNIT"
-    grep -q 'gitreflector-github' "$UNIT" || { echo "ERROR: could not add the repo archive to $UNIT"; exit 1; }
-    echo "    Repo archive added after the sync"
-fi
 if ! grep -q 'gitreflector-add --sources' "$UNIT"; then
     sed -i 's|^ExecStart=-/usr/local/bin/gitreflector-sync$|ExecStartPre=+-/usr/local/bin/gitreflector-add --sources\n&|' "$UNIT"
     if grep -q 'gitreflector-add --sources' "$UNIT"; then
@@ -271,12 +292,83 @@ if ! grep -q 'gitreflector-add --sources' "$UNIT"; then
         echo "!!  could not add the REPO_SOURCES step to $UNIT (no ExecStart=-/usr/local/bin/gitreflector-sync line)"
     fi
 fi
-if ! grep -q 'gitreflector-admin trim --auto' "$UNIT"; then
-    sed -i 's|^ExecStart=-/usr/local/bin/gitreflector-tree$|&\nExecStart=+-/usr/local/bin/gitreflector-admin trim --auto|' "$UNIT"
-    if grep -q 'gitreflector-admin trim --auto' "$UNIT"; then
-        echo "    Auto-trim (AUTO_TRIM) runs after the tree build"
+# Older units ran every step in the one service. Bring them up to the full list first,
+# then move the slower steps to gitreflector-publish.service (installed below).
+if ! grep -q 'gitreflector-publish' "$UNIT"; then
+    if ! grep -q 'gitreflector-tree' "$UNIT"; then
+        sed -i 's|^ExecStart=-/usr/local/bin/gitreflector-sync$|&\nExecStart=-/usr/local/bin/gitreflector-tree|' "$UNIT"
+        grep -q 'gitreflector-tree' "$UNIT" || { echo "ERROR: could not add the tree build to $UNIT"; exit 1; }
+        echo "    tree build added after the sync"
+    fi
+    if ! grep -q 'gitreflector-github' "$UNIT"; then
+        sed -i 's|^ExecStart=-/usr/local/bin/gitreflector-sync$|&\nExecStart=-/usr/local/bin/gitreflector-github|' "$UNIT"
+        grep -q 'gitreflector-github' "$UNIT" || { echo "ERROR: could not add the repo archive to $UNIT"; exit 1; }
+        echo "    Repo archive added after the sync"
+    fi
+    if ! grep -q 'gitreflector-admin trim --auto' "$UNIT"; then
+        sed -i 's|^ExecStart=-/usr/local/bin/gitreflector-tree$|&\nExecStart=+-/usr/local/bin/gitreflector-admin trim --auto|' "$UNIT"
+        if grep -q 'gitreflector-admin trim --auto' "$UNIT"; then
+            echo "    Auto-trim (AUTO_TRIM) runs after the tree build"
+        else
+            echo "!!  could not add the AUTO_TRIM step to $UNIT (no ExecStart=-/usr/local/bin/gitreflector-tree line)"
+        fi
+    fi
+    if ! grep -q 'gitreflector-stats' "$UNIT"; then
+        # Just before the torrent, the last step, so it sees what the steps before it left
+        sed -i 's|^ExecStart=\(-\{0,1\}\)/usr/local/bin/gitreflector-torrent$|ExecStart=-/usr/local/bin/gitreflector-stats\n&|' "$UNIT"
+        if grep -q 'gitreflector-stats' "$UNIT"; then
+            echo "    Stats page (/stats/) made after each sync"
+        else
+            echo "!!  could not add the stats step to $UNIT (no ExecStart=/usr/local/bin/gitreflector-torrent line)"
+        fi
+    fi
+    sed -i -E -e '/^ExecStart=[-+]*\/usr\/local\/bin\/gitreflector-(github|tree|stats|torrent)$/d' \
+        -e "/^# The stats page's data \(\/stats\/\), from what the steps above left$/d" \
+        -e 's/^(# Leading "-": go on even if a few repos failed to fetch), or the tree view failed$/\1/' "$UNIT"
+    post="# The slower steps run in gitreflector-publish.service, so they never hold up the next sync\nExecStartPost=+-/usr/local/bin/gitreflector-publish --start"
+    if grep -q '^ExecStart=+-/usr/local/bin/gitreflector-admin trim --auto$' "$UNIT"; then
+        sed -i "s|^ExecStart=+-/usr/local/bin/gitreflector-admin trim --auto\$|&\n$post|" "$UNIT"
     else
-        echo "!!  could not add the AUTO_TRIM step to $UNIT (no ExecStart=-/usr/local/bin/gitreflector-tree line)"
+        sed -i "s|^ExecStart=-/usr/local/bin/gitreflector-sync\$|&\n$post|" "$UNIT"
+    fi
+    if grep -q 'gitreflector-publish' "$UNIT"; then
+        echo "    the archive, tree view, stats and torrent now run in gitreflector-publish.service,"
+        echo "    started after each sync, so a slow torrent no longer holds up the next sync"
+    else
+        echo "!!  could not add gitreflector-publish.service to $UNIT (no ExecStart=-/usr/local/bin/gitreflector-sync line)"
+    fi
+fi
+# Older units started the publish run with systemctl directly, which logs nothing.
+# gitreflector-publish --start does the same and says in the sync's log whether it started
+# it or the last run was still going. And a short Description, like the publish unit's.
+if grep -qE '^ExecStartPost=\+-[^ ]*systemctl start --no-block gitreflector-publish\.service$' "$UNIT"; then
+    sed -i -E 's#^ExecStartPost=\+-[^ ]*systemctl start --no-block gitreflector-publish\.service$#ExecStartPost=+-/usr/local/bin/gitreflector-publish --start#' "$UNIT"
+    echo "    the sync's log now ends with a line saying whether the publish run was started"
+fi
+sed -i -E 's/^Description=Sync Git mirrors( \(|, ).*/Description=git-reflector sync: fetch the mirrors, then start the publish run/' "$UNIT"
+# cgit's groups and Idle dates right after each sync (gitreflector-tree --cgit), instead of
+# only when the tree view is built in the publish run, hours later on a big site
+if ! grep -q 'gitreflector-tree --cgit' "$UNIT"; then
+    cgit_step='# cgit reads the mirrors directly, so what the sync fetched shows there now. Its groups\n# (categories.txt) and Idle dates are written here too, in seconds, rather than waiting\n# for the tree view in the publish run, which can take hours on a big site.\nExecStart=-/usr/local/bin/gitreflector-tree --cgit'
+    if grep -q '^ExecStart=+-/usr/local/bin/gitreflector-admin trim --auto$' "$UNIT"; then
+        sed -i "s|^ExecStart=+-/usr/local/bin/gitreflector-admin trim --auto\$|&\n$cgit_step|" "$UNIT"
+    else
+        sed -i "s|^ExecStart=-/usr/local/bin/gitreflector-sync\$|&\n$cgit_step|" "$UNIT"
+    fi
+    if grep -q 'gitreflector-tree --cgit' "$UNIT"; then
+        echo "    cgit's groups and Idle dates are now brought up to date right after each sync"
+    else
+        echo "!!  could not add gitreflector-tree --cgit to $UNIT (no ExecStart=-/usr/local/bin/gitreflector-sync line)"
+    fi
+fi
+# Disk and network use in systemd's "Consumed ..." line at the end of each run. Added
+# once, before the sandboxing lines; a setting the operator already has is left alone.
+if ! grep -qE '^(IOAccounting|IPAccounting)=' "$UNIT"; then
+    sed -i 's|^NoNewPrivileges=yes$|# Count disk and network use too, so systemd'"'"'s "Consumed ..." line at the end of each run\n# says how much was read from and written to disk, and received and sent\nIOAccounting=yes\nIPAccounting=yes\n\n&|' "$UNIT"
+    if grep -q '^IOAccounting=yes$' "$UNIT"; then
+        echo "    systemd's last line for each sync now also shows disk and network use"
+    else
+        echo "!!  could not add disk and network accounting to $UNIT (no NoNewPrivileges=yes line)"
     fi
 fi
 # The service may only write where ReadWritePaths says; add each folder unless it's inside one
@@ -288,7 +380,37 @@ for need in "$TREE_ROOT" "$ARCHIVE_ROOT"; do
         echo "    $need added to ReadWritePaths"
     fi
 done
+# Each folder in ReadWritePaths= is its own mount inside the service, and hard links
+# can't cross mounts: mirrors and snapshots listed apart make every torrent snapshot a
+# full copy. When both are under /srv on one filesystem (as setup.sh does it), list
+# /srv once instead of the folders under it.
+if [[ "${MIRROR_ROOT:-}" == /srv/* && "${SNAPSHOT_ROOT:-}" == /srv/* ]] &&
+   [ -d "$MIRROR_ROOT" ] && [ -d "$SNAPSHOT_ROOT" ] &&
+   [ "$(stat -c %d "$MIRROR_ROOT")" = "$(stat -c %d "$SNAPSHOT_ROOT")" ] &&
+   [ "$(stat -c %d /srv)" = "$(stat -c %d "$MIRROR_ROOT")" ]; then
+    rw=$(sed -n 's/^ReadWritePaths=//p' "$UNIT" | head -n 1)
+    if [ -n "$rw" ] && [[ " $rw " != *" /srv "* ]]; then
+        rw_new="/srv"
+        for p in $rw; do [[ "$p" == /srv/* ]] || rw_new+=" $p"; done
+        cp -p "$UNIT" "$UNIT.bak-$stamp"
+        sed -i "s|^ReadWritePaths=.*|ReadWritePaths=$rw_new|" "$UNIT"
+        echo "    ReadWritePaths: $rw_new (was: $rw), so torrent snapshots hard-link the mirrors instead of copying them"
+    fi
+fi
 systemctl daemon-reload
+# The publish and torrent services get the same ReadWritePaths= as the sync (one mount for
+# mirrors and snapshots, so hard links work), whatever they are here. Rewritten on every
+# update, after every change to the sync unit above. The torrent's own service is new:
+# the publish run no longer makes the torrent once it exists, and the sync starts it.
+rw=$(sed -n 's/^ReadWritePaths=//p' "$UNIT" | head -n 1)
+sed "s|^ReadWritePaths=.*|ReadWritePaths=$rw|" systemd/gitreflector-publish.service > /etc/systemd/system/gitreflector-publish.service
+[ -f /etc/systemd/system/gitreflector-torrent.service ] ||
+    echo "    the torrent now has a service of its own (gitreflector-torrent.service): the tree view and stats no longer wait for it"
+sed "s|^ReadWritePaths=.*|ReadWritePaths=$rw|" systemd/gitreflector-torrent.service > /etc/systemd/system/gitreflector-torrent.service
+systemctl daemon-reload
+
+# Headers on every page, HSTS, Cloudflare's addresses, and systemd sandboxing
+tools/install-security.sh || echo "!!  some hardening steps failed (above); the site still works"
 
 if [ "${REFRESH:-0}" = 1 ]; then
     # update.sh --refresh: everything shown is made again, now
@@ -300,7 +422,20 @@ if [ "${REFRESH:-0}" = 1 ]; then
     fi
     STATE_DIR=$( . "$CONFIG"; echo "${STATE_DIR:-/var/lib/gitreflector}")
     install -d -o gitreflector -g gitreflector "$STATE_DIR/tree"
-    sudo -u gitreflector touch "$STATE_DIR/tree/force"
+    # The tree build runs as gitreflector and needs to get into $STATE_DIR and write in
+    # its tree folder (and delete the flag below once it is done). Files root left there
+    # (gitreflector-admin runs as root), a state folder copied in with another owner, or
+    # a flag root made, would stop it with "Permission denied": give them back first.
+    if ! sudo -u gitreflector test -x "$STATE_DIR" -a -w "$STATE_DIR/tree" ||
+       [ -n "$(find "$STATE_DIR/tree" ! -user gitreflector -print -quit 2>/dev/null)" ]; then
+        chown gitreflector:gitreflector "$STATE_DIR" && chmod u+rwx "$STATE_DIR" &&
+            chown -R gitreflector:gitreflector "$STATE_DIR/tree" &&
+            echo "    $STATE_DIR/tree given back to gitreflector"
+    fi
+    # Made as root, so a folder the service user still can't write in doesn't stop the refresh
+    touch "$STATE_DIR/tree/force" && chown gitreflector:gitreflector "$STATE_DIR/tree/force"
+    sudo -u gitreflector test -w "$STATE_DIR/tree" ||
+        echo "!!  gitreflector can't write in $STATE_DIR/tree, so the tree build will fail: check it with  namei -l $STATE_DIR/tree/force  and  lsattr -d $STATE_DIR/tree"
     sudo -u gitreflector /usr/local/bin/gitreflector-tree --pages >/dev/null 2>&1 || true
     # A oneshot service is "activating" while it runs
     if [ "$(systemctl show -p ActiveState --value gitreflector.service)" = activating ]; then

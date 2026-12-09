@@ -1,0 +1,37 @@
+[Unit]
+Description=git-reflector publish: GitHub archive, tree view, stats
+# Started by gitreflector.service when its sync ends. It runs beside the next sync rather
+# than in front of it. The torrent has a service of its own (gitreflector-torrent.service).
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=gitreflector
+Group=gitreflector
+UMask=0002
+# The lowest priority: it runs beside the next hourly sync, which keeps the mirrors and
+# cgit current and comes first. The weights are the CPU and disk share it gets when the
+# sync (weight 100, the default) wants them too; alone, it still gets the whole machine.
+Nice=19
+CPUWeight=1
+IOSchedulingClass=idle
+IOWeight=1
+# The tree view of a big site can take hours; nothing waits on it
+TimeoutStartSec=6h
+TimeoutStopSec=30s
+# Count disk and network use too, so systemd's "Consumed ..." line at the end of each run
+# says how much was read from and written to disk, and received and sent
+IOAccounting=yes
+IPAccounting=yes
+# In order: gitreflector-github (GitHub releases, issues and repo info), gitreflector-tree,
+# gitreflector-stats. It logs each step as it starts and ends, and a PUBLISH DONE banner at
+# the end. A failed step doesn't stop it; the unit is marked failed when any step failed.
+# (Where there is no gitreflector-torrent.service, as in Docker, the torrent runs last here.)
+ExecStart=/usr/local/bin/gitreflector-publish
+
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+# The same folders as gitreflector.service (update.sh copies its line here)
+ReadWritePaths=@RW_PATHS@ @STATE_DIR@

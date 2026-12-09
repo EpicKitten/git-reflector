@@ -1,5 +1,5 @@
 [Unit]
-Description=Sync Git mirrors, save GitHub releases and issues, build the tree view and publish snapshot torrent
+Description=git-reflector sync: fetch the mirrors, then start the publish run
 Wants=network-online.target gitreflector-update.service
 After=network-online.target gitreflector-update.service
 
@@ -14,18 +14,30 @@ IOSchedulingClass=idle
 TimeoutStartSec=3h
 # On shutdown/reboot: give it 30s to stop cleanly, then kill it (default is 90s)
 TimeoutStopSec=30s
+# Count disk and network use too, so systemd's "Consumed ..." line at the end of each run
+# says how much was read from and written to disk, and received and sent
+IOAccounting=yes
+IPAccounting=yes
 # New repos named by the pages in REPO_SOURCES go in repos.txt first. "+" runs this one
 # step as root (repos.txt is root's, and read-only to the service); "-" goes on if a page
 # can't be read. With no REPO_SOURCES it does nothing.
 ExecStartPre=+-/usr/local/bin/gitreflector-add --sources
-# Leading "-": go on even if a few repos failed to fetch, or the tree view failed
+# Leading "-": go on even if a few repos failed to fetch
 ExecStart=-/usr/local/bin/gitreflector-sync
-ExecStart=-/usr/local/bin/gitreflector-github
-ExecStart=-/usr/local/bin/gitreflector-tree
-# AUTO_TRIM=1: retire new repos that turned out to be copies of ones already here. As
-# root ("+"), like the step before the sync: it edits repos.txt and reloads nginx.
+# AUTO_TRIM=1: retire new repos that turned out to be copies of ones already here (as of
+# the last tree build). As root ("+"), like the step before the sync: it edits repos.txt
+# and reloads nginx. Here, not in the publish run, so it never moves a repo mid-fetch.
 ExecStart=+-/usr/local/bin/gitreflector-admin trim --auto
-ExecStart=/usr/local/bin/gitreflector-torrent
+# cgit reads the mirrors directly, so what the sync fetched shows there now. Its groups
+# (categories.txt) and Idle dates are written here too, in seconds, rather than waiting
+# for the tree view in the publish run, which can take hours on a big site.
+ExecStart=-/usr/local/bin/gitreflector-tree --cgit
+# The slower steps (repo archive, tree view, stats) run in their own service, and the
+# torrent in another, once per TORRENT_EVERY_HOURS, so they never hold up the next hourly
+# sync. --start doesn't wait: this run ends now. If the last one is still going, it starts
+# nothing new (the next sync starts another). Either way it logs which, as the last lines
+# of this run.
+ExecStartPost=+-/usr/local/bin/gitreflector-publish --start
 
 NoNewPrivileges=yes
 PrivateTmp=yes

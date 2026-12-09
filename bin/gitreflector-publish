@@ -1,0 +1,158 @@
+#!/usr/bin/env bash
+# The publish run (gitreflector-publish.service, started when each hourly sync ends):
+#   1. gitreflector-github   save GitHub releases, issues and repo info (the repo archive)
+#   2. gitreflector-tree     build the tree view, timeline and contributors pages
+#   3. gitreflector-stats    write the stats page's data
+# in that order. Each step logs a line as it starts and as it ends (how long it took, and
+# its own last line), and a PUBLISH DONE banner with every step's result comes last, so
+# `journalctl -fu gitreflector-publish` shows how far it got.
+#
+# The torrent (gitreflector-torrent) has a service of its own, gitreflector-torrent.service:
+# checksumming a big snapshot takes hours, and the tree view and stats shouldn't wait for
+# it. Where that service doesn't exist (Docker, which has no systemd), it is step 4 here.
+#
+# A failing step doesn't stop the run; the run's exit status is 1 when any step failed.
+#
+# gitreflector-publish --start (run as root by gitreflector.service when its sync ends):
+# starts gitreflector-torrent.service if a new TORRENT_EVERY_HOURS window has begun, and
+# gitreflector-publish.service, without waiting for either. It says what it started, or
+# why not (the last one is still going), so the sync's log ends with what happens next.
+set -uo pipefail
+
+BIN=${GITREFLECTOR_BIN:-/usr/local/bin}
+log() { printf '%s publish: %s\n' "$(date -u +%FT%TZ)" "$*"; }
+dur() {
+    local s=$1
+    if [ "$s" -ge 3600 ]; then printf '%dh%02dm' $((s / 3600)) $((s % 3600 / 60))
+    elif [ "$s" -ge 60 ]; then printf '%dm%02ds' $((s / 60)) $((s % 60))
+    else printf '%ds' "$s"; fi
+}
+
+case "${1:-}" in
+    -h|--help) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    ""|--start) ;;
+    *) echo "usage: gitreflector-publish [--start]" >&2; exit 2 ;;
+esac
+
+# The torrent is a step here only where it has no service of its own (Docker)
+TORRENT_UNIT=gitreflector-torrent.service
+steps=(github tree stats)
+[ "$(systemctl show -p LoadState --value "$TORRENT_UNIT" 2>/dev/null)" = loaded ] || steps+=(torrent)
+declare -A what=(
+    [github]="saving GitHub releases, issues and repo info"
+    [tree]="building the tree view"
+    [stats]="writing the stats page"
+    [torrent]="publishing the snapshot torrent"
+)
+declare -A result took summary
+out=$(mktemp) || out=/dev/null
+trap 'rm -f "$out"' EXIT
+# Stopped (systemctl stop, shutdown): say so, so the log doesn't just end mid-step
+trap 'log "stopped during the ${cur:-?} step after $(dur $((SECONDS - started)))"; exit 143' TERM INT HUP
+
+# STATE_DIR from config.env, for the two files below
+CONFIG=${GITREFLECTOR_CONFIG:-/etc/gitreflector/config.env}
+STATE_DIR=$( (. "$CONFIG" >/dev/null 2>&1; printf '%s' "${STATE_DIR:-}") ) || STATE_DIR=""
+STATE_DIR=${STATE_DIR:-/var/lib/gitreflector}
+
+# A oneshot that is running is "activating", which is-active doesn't count as active
+running() { case "$(systemctl show -p ActiveState --value "$1" 2>/dev/null)" in active|activating|reloading|deactivating) return 0 ;; esac; return 1; }
+
+if [ "${1:-}" = --start ]; then
+    # The torrent first, so the publish run's line stays the last one of the sync's log.
+    # Started only when a new window has begun (gitreflector-torrent --due; nothing is
+    # said otherwise, to keep the hourly log short), and not while the last one still runs.
+    if [[ " ${steps[*]} " != *" torrent "* ]]; then
+        if running "$TORRENT_UNIT"; then
+            now=""
+            if read -r tstep tsince 2>/dev/null < "$STATE_DIR/torrent-step" &&[[ $tsince =~ ^[0-9]+$ ]]; then
+                now=" ($([ "$tstep" = snapshot ] && echo "making the snapshot" || echo "computing its checksums") for the last $(dur $(( $(date +%s) - tsince ))))"
+            fi
+            log "torrent: not started: the last one is still being made$now"
+        elif running gitreflector-publish.service && read -r _ _ pstep _ 2>/dev/null < "$STATE_DIR/publish-step" &&
+             [ "$pstep" = torrent ]; then
+            # A publish run from before this update makes the torrent as its last step: a
+            # second build beside it could prune its snapshot while it is checksummed
+            log "torrent: not started: a publish run from before the update is still making one"
+        elif due=$("$BIN/gitreflector-torrent" --due 2>&1); then
+            if systemctl start --no-block "$TORRENT_UNIT"; then
+                log "torrent: started $TORRENT_UNIT ($due); follow it with: gitreflector-admin log torrent"
+            else
+                log "torrent: FAILED to start $TORRENT_UNIT (systemctl status $TORRENT_UNIT shows why)"
+            fi
+        fi
+    fi
+    UNIT=gitreflector-publish.service
+    if running "$UNIT"; then
+        now=""
+        if read -r si sn ss st 2>/dev/null < "$STATE_DIR/publish-step" &&[[ $st =~ ^[0-9]+$ ]]; then
+            now=" (step $si of $sn, $ss, for the last $(dur $(( $(date +%s) - st ))))"
+        fi
+        log "not started: the last publish run is still going$now; the next sync starts another"
+        exit 0
+    fi
+    if systemctl start --no-block "$UNIT"; then
+        log "started $UNIT: ${steps[*]}; follow it with: gitreflector-admin log publish"
+    else
+        log "FAILED to start $UNIT (systemctl status $UNIT shows why)"
+        exit 1
+    fi
+    exit 0
+fi
+
+# A gitreflector-admin task that moves or deletes mirrors holds this lock while it works:
+# wait for it, up to an hour, rather than read the mirrors under it (see gitreflector-sync)
+ADMIN_LOCK="$STATE_DIR/locks/admin.lock"
+if command -v flock >/dev/null && [ -r "$ADMIN_LOCK" ] && ! flock -s -n "$ADMIN_LOCK" true; then
+    log "waiting for gitreflector-admin ($(head -c 200 "$ADMIN_LOCK" 2>/dev/null)) to finish"
+    if ! flock -s -w 3600 "$ADMIN_LOCK" true; then
+        log "SKIP the gitreflector-admin task still runs after an hour; the next sync starts another run"
+        exit 0
+    fi
+fi
+# The step running now (number, of how many, name, since when), for gitreflector-admin,
+# which says what it is waiting for. Gone when the run ends.
+STEP_FILE="$STATE_DIR/publish-step"
+[ -d "$STATE_DIR" ] && [ -w "$STATE_DIR" ] || STEP_FILE=""
+trap 'rm -f "$out" ${STEP_FILE:+"$STEP_FILE"}' EXIT
+
+started=$SECONDS
+n=${#steps[@]} i=0 rc=0
+log "start: ${steps[*]}"
+for s in "${steps[@]}"; do
+    i=$((i + 1)) cur=$s
+    log "[$i/$n] $s: ${what[$s]}..."
+    [ -z "$STEP_FILE" ] || echo "$i $n $s $(date +%s)" > "$STEP_FILE" 2>/dev/null || true
+    t0=$SECONDS
+    # Shown as it comes, and kept to take the step's last line as its summary
+    "$BIN/gitreflector-$s" 2>&1 | tee "$out"
+    rc=${PIPESTATUS[0]}
+    took[$s]=$(dur $((SECONDS - t0)))
+    # The step's last line, without its time and "name:" prefix
+    summary[$s]=$(grep -v '^[[:space:]]*$' "$out" 2>/dev/null | tail -n 1 \
+        | sed -E 's/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]+Z //; s/^[a-z]+: //' | cut -c1-110)
+    if [ "$rc" = 0 ]; then result[$s]=ok
+        log "[$i/$n] $s: done in ${took[$s]}"
+    else result[$s]="FAILED (exit $rc)"
+        log "[$i/$n] $s: FAILED (exit $rc) after ${took[$s]}$([ "$i" -lt "$n" ] && echo ", going on")"
+    fi
+done
+cur=""
+
+failed=0
+for s in "${steps[@]}"; do [ "${result[$s]}" = ok ] || failed=$((failed + 1)); done
+log "publish done in $(dur $((SECONDS - started))): $((n - failed)) of $n steps ok"
+printf '%s\n' \
+    '' \
+    ' ####   #   #  ####   #      #   ####  #   #      ####    ###   #   #  #####' \
+    ' #   #  #   #  #   #  #      #  #      #   #      #   #  #   #  ##  #  #' \
+    ' ####   #   #  ####   #      #   ###   #####      #   #  #   #  # # #  ####' \
+    ' #      #   #  #   #  #      #      #  #   #      #   #  #   #  #  ##  #' \
+    ' #       ###   ####   #####  #  ####   #   #      ####    ###   #   #  #####' \
+    ''
+printf '  %-12s %s\n' "finished" "$(date -u '+%Y-%m-%d %H:%M:%S UTC') after $(dur $((SECONDS - started)))"
+for s in "${steps[@]}"; do
+    printf '  %-12s %s, %s%s\n' "$s" "${result[$s]}" "${took[$s]}" "${summary[$s]:+: ${summary[$s]}}"
+done
+printf '\n'
+[ "$failed" = 0 ]
