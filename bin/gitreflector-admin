@@ -54,6 +54,10 @@
                                                         all the fields, and publish the list
                                                         (update.sh does this for you)
   sudo gitreflector-admin unblock ENTRY ...             allow them again
+  sudo gitreflector-admin screen [-n] [--list] [--forks] [--again]
+                                                        run Repo Screening's rules over the repos
+                                                        already here, and ask about each one it
+                                                        would turn away: block it, or keep it
   sudo gitreflector-admin unpack OWNER/REPO [--map FILE] [--apply] [--wait]
                                                         split a mirror that bundles several projects
                                                         (one per <project>/main branch) into the
@@ -105,6 +109,12 @@ copies in the attic, its repo archive, its branches that trim kept in another mi
 (and their objects), its moved.txt redirects, categories lines and log lines, and cgit's
 page cache. The tree view drops it at its next build; the torrent snapshot keeps it until
 the next one. It shows what it will delete and asks you to type yes.
+
+screen shows each repo the screen would turn away (its name, a short description, stars and
+forks, first and last commits, and why) and asks: y blocks it, with a category that fits why
+(and freezes it, as block does), n keeps it, q stops asking and blocks the ones said yes to.
+Kept repos are noted in STATE_DIR/screen-kept.json and not asked about again (--again asks).
+--forks leaves out forks with few stars, --list only prints, -n asks but changes nothing.
 
 unpack is for a mirror that is itself an archive of other projects, each kept on its own
 branches: <project>/main, <project>/branch/<name>, <project>/pr/<n> and tags <project>/<tag>,
@@ -161,6 +171,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+import urllib.parse
 from urllib.parse import urlsplit
 
 SECTION = re.compile(r"\[([a-z][a-z0-9-]{0,30})\]\s*([^|]{1,40}?)\s*(?:\|\s*(\S{1,8}))?")
@@ -2552,9 +2563,11 @@ def address_for(block, repos):
     return next((u.rstrip("/").removesuffix(".git") for _, u, _, _ in repos if covers(block.rule, u)), "-")
 
 
-def cmd_block(cfg, args):
+def cmd_block(cfg, args, given=()):
+    """given: more [(entry, category, comment)] to block, from another command (screen)."""
     path = cfg["blocklist"]
     flags, category, comment, want, from_file = block_options(args)
+    want += list(given)
     dry, remove, yes = "-n" in flags, "--remove" in flags, "--yes" in flags
     if "--categories" in flags:
         for k, v in BLOCK_CATEGORIES.items():
@@ -3129,9 +3142,267 @@ def remove_unpacked(cfg, name, found, holders, block):
     return remove_repos(cfg, found, holders, stamp[:10]) if found or holders else 0
 
 
+# --- screen: the repos already here, by the rules Repo Screening uses for new ones -----------
+# gitreflector-add screens repos from sources before they are added (port-watch's scout's rules).
+# screen runs the same rules over the repos already mirrored and asks, one repo at a time,
+# whether to block each one it would have turned away. It asks each repo's host only for what
+# the mirror can't tell (description, stars, forks, fork or not): one request a repo. The README,
+# the commits and the size come from the mirror itself.
+SCREEN_ORDER = ("download lure", "clone network", "copy of", "no real README", "thin", "organization", "fork with")
+SCREEN_CATEGORY = {"download lure": "malware", "clone network": "spam", "copy of": "duplicate", "fork with": "duplicate",
+                   "no real README": "placeholder", "thin": "placeholder", "organization": "off-topic"}
+CODE_FILE = re.compile(r"\.(c|cc|cpp|cxx|h|hh|hpp|rs|go|py|js|mjs|ts|tsx|cs|java|kt|swift|zig|lua|rb|php|"
+                       r"ps1|sh|hlsl|glsl|asm|s|m|mm|dart|scala|vue|svelte|nim|odin|v|d)$", re.I)
+
+
+def load_add():
+    """gitreflector-add as a module, so screen uses Repo Screening's own rules."""
+    import importlib.machinery
+    import importlib.util
+    path = Path(__file__).resolve().parent / "gitreflector-add"
+    if not path.is_file():
+        path = Path(shutil.which("gitreflector-add") or "/usr/local/bin/gitreflector-add")
+    if not path.is_file():
+        die("screen needs gitreflector-add, installed next to gitreflector-admin")
+    sys.dont_write_bytecode = True   # no __pycache__ in /usr/local/bin
+    loader = importlib.machinery.SourceFileLoader("gitreflector_add", str(path))
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(mod)
+    return mod
+
+
+def host_facts(add, url, hosts):
+    """{description, language, size, stars, forks, fork, created, pushed} from the repo's host,
+    in one request (GitHub, GitLab, Gitea or Forgejo), or None when the host has no such API or
+    no longer has the repo. Raises add.RateLimited or OSError."""
+    (api, web, token), (gl_tokens, gl_hosts) = hosts
+    u = urlsplit(url)
+    host, parts, q = u.netloc.lower(), [p for p in u.path.split("/") if p], urllib.parse.quote
+    if len(parts) < 2:
+        return None
+    if host in {"github.com", "www.github.com", web}:
+        if len(parts) != 2:
+            return None
+        h = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
+        if token:
+            h["Authorization"] = f"Bearer {token}"
+        d = add.api_get(f"{api}/repos/{q(parts[0])}/{q(parts[1])}", h)
+        if not isinstance(d, dict):
+            return None
+        return {"description": d.get("description") or "", "language": d.get("language"), "size": d.get("size") or 0,
+                "stars": d.get("stargazers_count") or 0, "forks": d.get("forks_count") or 0, "fork": bool(d.get("fork")),
+                "created": d.get("created_at") or "", "pushed": d.get("pushed_at") or ""}
+    if host in gl_hosts:
+        h = {"Accept": "application/json"}
+        if gl_tokens.get(host) or gl_tokens.get("*"):
+            h["PRIVATE-TOKEN"] = gl_tokens.get(host) or gl_tokens.get("*")
+        d = add.api_get(f"{u.scheme}://{u.netloc}/api/v4/projects/{q('/'.join(parts), safe='')}", h)
+        if not isinstance(d, dict) or "id" not in d:
+            return None
+        return {"description": d.get("description") or "", "language": None, "size": None,
+                "stars": d.get("star_count") or 0, "forks": d.get("forks_count") or 0, "fork": bool(d.get("forked_from_project")),
+                "created": d.get("created_at") or "", "pushed": d.get("last_activity_at") or ""}
+    if len(parts) != 2 or host in ("bitbucket.org", "www.bitbucket.org"):
+        return None
+    d = add.api_get(f"{u.scheme}://{u.netloc}/api/v1/repos/{q(parts[0])}/{q(parts[1])}", {"Accept": "application/json"})
+    if not isinstance(d, dict) or "full_name" not in d:
+        return None
+    return {"description": d.get("description") or "", "language": d.get("language") or None, "size": d.get("size"),
+            "stars": d.get("stars_count") or 0, "forks": d.get("forks_count") or 0, "fork": bool(d.get("fork")),
+            "created": d.get("created_at") or "", "pushed": d.get("updated_at") or ""}
+
+
+def commit_line(line):
+    """'2026-11-28 17:10 UTC  1a2b3c4  subject' from git log's '%ct<tab>%h<tab>%s'."""
+    t, h, s = (line.split("\t", 2) + ["", ""])[:3]
+    when = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(int(t))) if t.isdigit() else "?"
+    return f"{when}  {h}  {s[:70] + ('...' if len(s) > 70 else '')}"
+
+
+def mirror_facts(add, folder):
+    """What the mirror itself tells about a repo: its README, commits in the last week, size
+    (KB), whether it has code files, and its first and last commits on the default branch
+    (raw '%ct<tab>%h<tab>%s' lines; None for a mirror with no commits)."""
+    out = {"readme": "", "commits": 0, "size": 0, "code": False, "first": None, "last": None}
+    try:
+        out["last"] = git_out(folder, "log", "-1", "--format=%ct%x09%h%x09%s", "HEAD").strip() or None
+    except RuntimeError:
+        return out   # no commits on HEAD
+    roots = [l for l in git_out(folder, "log", "--max-parents=0", "--format=%ct%x09%h%x09%s", "HEAD").splitlines() if l]
+    out["first"] = min(roots, key=lambda l: int(l.split("\t")[0]) if l.split("\t")[0].isdigit() else 0) if roots else out["last"]
+    out["commits"] = int(git_out(folder, "rev-list", "--count", "--since=7.days.ago", "HEAD").strip() or 0)
+    names = git_out(folder, "ls-tree", "-r", "--name-only", "HEAD").splitlines()
+    out["code"] = any(CODE_FILE.search(n) for n in names)
+    top = next((n for n in names if "/" not in n and add.README_NAME.fullmatch(n)), None)
+    if top:
+        p = subprocess.run([*as_owner(folder), "git", "--git-dir", str(folder), "cat-file", "blob", f"HEAD:{top}"], capture_output=True)
+        out["readme"] = p.stdout[:1024 * 1024].decode("utf-8", "replace")
+    for l in git_out(folder, "count-objects", "-v").splitlines():
+        k, _, v = l.partition(":")
+        if k in ("size", "size-pack") and v.strip().isdigit():
+            out["size"] += int(v.strip())
+    return out
+
+
+def short_about(description, readme):
+    """The repo's description, or else the first line of prose in its README, in one short line."""
+    text = one_line(description)
+    if not text:
+        for l in readme.splitlines():
+            l = re.sub(r"<[^>]+>|!\[[^\]]*\]\([^)]*\)|\[!\[.*?\]\(.*?\)\]\(.*?\)", "", l)
+            l = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", l).strip(" #>*_`|-=\t")
+            if len(l) >= 3:
+                text = one_line(l)
+                break
+    return (text[:117] + "...") if len(text) > 120 else (text or ("(no description)" if readme.strip() else "(no description, no README)"))
+
+
+def screen_kind(why):
+    return next((i for i, k in enumerate(SCREEN_ORDER) if why.startswith(k)), len(SCREEN_ORDER))
+
+
+def screen_options(args):
+    flags = set()
+    for a in args:
+        if a in ("-n", "--list", "--forks", "--again"):
+            flags.add(a)
+        else:
+            die(f"screen: unknown {'option' if a.startswith('-') else 'argument'} {a} "
+                "(usage: gitreflector-admin screen [-n] [--list] [--forks] [--again])", 2)
+    return flags
+
+
+def cmd_screen(cfg, args):
+    flags = screen_options(args)
+    dry, listing, again = "-n" in flags, "--list" in flags, "--again" in flags
+    if not listing and not sys.stdin.isatty():
+        die("screen asks about each repo: run it in a terminal, or add --list to only print them")
+    add = load_add()
+    _, rules = add.screen_settings()
+    blocks = [b.rule for b in read_blocks(cfg["blocklist"]) if b.rule]
+    kept_path = cfg["state"] / "screen-kept.json"
+    try:
+        kept = json.loads(kept_path.read_text("utf-8"))
+        kept = kept if isinstance(kept, dict) else {}
+    except (OSError, ValueError):
+        kept = {}
+    todo, seen, missing = {}, set(), 0   # url -> mirror folder
+    for _, url, name, active in read_repos(cfg["repos"]):
+        if not active or not name or name.lower() in seen or any(covers(r, url) for r in blocks):
+            continue
+        seen.add(name.lower())
+        clean = re.sub(r"^(?:ssh://)?git@([^:/]+)[:/]", r"https://\1/", url).rstrip("/").removesuffix(".git")
+        folder = cfg["mirrors"] / f"{name}.git"
+        if folder.is_dir():
+            todo[clean] = folder
+        else:
+            missing += 1
+    if not todo:
+        print("no mirrored repos to screen")
+        return 0
+    hosts = (add.github_settings(), add.gitlab_settings())
+    print(f"screening {plural(len(todo), 'repo', 'repos')}: one request to each repo's host, the rest from its mirror ...", flush=True)
+    done = {"n": 0}
+    lock = threading.Lock()
+
+    def look(url):
+        facts = mirror_facts(add, todo[url])
+        try:
+            got, err = host_facts(add, url, hosts), None
+        except add.RateLimited as e:
+            got, err = None, f"the API limit of {e} is used up"
+        except OSError as e:
+            got, err = None, str(e)
+        with lock:
+            done["n"] += 1
+            if done["n"] % 100 == 0:
+                print(f"  {done['n']} of {len(todo)} ...", flush=True)
+        return url, facts, got, err
+
+    with ThreadPoolExecutor(4) as pool:
+        looked = list(pool.map(look, todo))
+    infos, facts, hosted, failed = {}, {}, {}, {}
+    for url, f, got, err in looked:
+        if err:
+            failed[url] = err
+            continue
+        facts[url], hosted[url] = f, got
+        first_t = (f["first"] or "").split("\t")[0]
+        last_t = (f["last"] or "").split("\t")[0]
+        iso = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(int(t))) if t.isdigit() else ""
+        g = got or {"description": "", "language": None, "size": None, "stars": 0, "forks": 0, "fork": False,
+                    "created": iso(first_t), "pushed": iso(last_t)}   # gone from its host, or a host with no API
+        infos[url] = {"name": url.rsplit("/", 1)[1], "description": g["description"],
+                      "language": g["language"] or ("?" if f["code"] else None),
+                      "size": g["size"] if g["size"] is not None else f["size"], "stars": g["stars"], "fork": g["fork"],
+                      "created": g["created"], "pushed": g["pushed"], "readme": f["readme"], "commits": f["commits"]}
+    forks_ok = {u: True for u in infos} if "--forks" in flags else {}
+    verdict = add.screen_batch(infos, forks_ok, cfg["mirrors"], set(), rules, settled=True) if infos else {}
+    flagged = sorted((u for u, why in verdict.items() if why), key=lambda u: (screen_kind(verdict[u]), u.lower()))
+    before = [u for u in flagged if not again and u.split("://", 1)[-1].lower() in kept]
+    flagged = [u for u in flagged if u not in before]
+    forks_only = sum(1 for u in flagged if verdict[u].startswith("fork with"))
+    print(f"\n{plural(len(infos), 'repo', 'repos')} screened: {plural(len(flagged) + len(before), 'repo', 'repos')} "
+          f"would be turned away by Repo Screening"
+          + (f" ({forks_only} only as a fork with few stars: --forks leaves those out)" if forks_only else "")
+          + (f"; not asked about again: {plural(len(before), 'repo', 'repos')} you kept before (--again asks)" if before else "")
+          + (f"; {plural(len(failed), 'repo', 'repos')} couldn't be looked up" if failed else "")
+          + (f"; {plural(missing, 'repo', 'repos')} in repos.txt not mirrored yet" if missing else "") + ".")
+    for url, err in sorted(failed.items())[:10]:
+        print(f"  not checked  {url}: {err}")
+    if len(failed) > 10:
+        print(f"  ... and {len(failed) - 10} more not checked; run screen again later")
+    if not flagged:
+        return 0
+    stamp = time.strftime("%Y-%m-%dT%H:%MZ", time.gmtime())
+    chosen, keep_now = [], {}
+    for n, url in enumerate(flagged, 1):
+        f, g, why = facts[url], hosted[url], verdict[url]
+        cat = next((c for k, c in SCREEN_CATEGORY.items() if why.startswith(k)), "other")
+        unknown = "? (its host doesn't say)"
+        print(f"\n[{n}/{len(flagged)}] {owner_repo(url)}   {url}"
+              f"\n  about:   {short_about(infos[url]['description'], f['readme'])}"
+              f"\n  stars:   {g['stars'] if g else unknown}   forks: {g['forks'] if g else unknown}"
+              + ("   (a fork)" if g and g["fork"] else "")
+              + f"\n  first:   {commit_line(f['first']) if f['first'] else 'no commits'}"
+              f"\n  last:    {commit_line(f['last']) if f['last'] else 'no commits'}"
+              f"\n  why:     {why}   (would be blocked as {cat})")
+        if listing:
+            continue
+        try:
+            answer = input("  Block it? [y/N/q] ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            print("\nstopped: nothing blocked, nothing saved")
+            return 1
+        if answer in ("q", "quit"):
+            break
+        if answer in ("y", "yes"):
+            # The address, so only that host's repo is blocked; owner/repo for one block can't take (file://)
+            chosen.append((url if re.match(r"https?://", url) else owner_repo(url), cat, f"Repo Screening: {why}"))
+        else:
+            keep_now[url.split("://", 1)[-1].lower()] = {"why": why, "at": stamp}
+    if listing:
+        return 0
+    if keep_now and not dry:
+        kept.update(keep_now)
+        try:
+            tmp = kept_path.with_name(kept_path.name + ".tmp")
+            with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
+                json.dump(kept, fh, indent=1, sort_keys=True)
+                fh.write("\n")
+            os.replace(tmp, kept_path)
+        except OSError as e:
+            print(f"note: couldn't save {kept_path}: {e}", file=sys.stderr)
+    print(f"\n{plural(len(chosen), 'repo', 'repos')} to block, {plural(len(keep_now), 'repo', 'repos')} kept"
+          + ("" if dry or not keep_now else " (not asked about again: --again asks)") + ".")
+    if not chosen:
+        return 0
+    return cmd_block(cfg, ["-n"] if dry else [], given=chosen)
+
+
 COMMANDS = {"categories": cmd_categories, "move": cmd_move, "unsorted": cmd_unsorted, "check": cmd_check, "banner": cmd_banner,
             "trim": cmd_trim, "config": cmd_config, "block": cmd_block, "unblock": cmd_unblock,
-            "log": cmd_log, "unpack": cmd_unpack}
+            "log": cmd_log, "unpack": cmd_unpack, "screen": cmd_screen}
 
 
 def main(argv):
