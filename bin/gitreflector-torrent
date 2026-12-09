@@ -21,8 +21,6 @@ CONFIG=${GITREFLECTOR_CONFIG:-/etc/gitreflector/config.env}
 . "$CONFIG"
 
 log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*"; }
-umask 002
-mkdir -p "$SNAPSHOT_ROOT" "$TORRENT_ROOT" "$STATE_DIR/hashes"
 
 # --- 0. Once per window ---------------------------------------------------------
 # Windows are counted from midnight UTC, so builds stay on the same hours each day
@@ -33,6 +31,27 @@ if ! [[ "$every" =~ ^[0-9]+$ ]] || [ "$every" -lt 1 ]; then
 fi
 last=$(stat -c %Y "$STATE_DIR/last-snapshot" 2>/dev/null || echo 0)
 window=$(( every * 3600 ))
+# --due: whether a new window has begun since the last snapshot (exit 0) or not (exit 1),
+# and nothing else. gitreflector-publish --start asks this, as root, before it starts
+# gitreflector-torrent.service, so nothing may be created or written above this line.
+if [ "${1:-}" = --due ]; then
+    if [ "${FORCE_TORRENT:-0}" = 1 ] || [ $(( last / window )) -ne $(( $(date +%s) / window )) ]; then
+        echo "a new ${every}-hour window has begun since the last snapshot"; exit 0
+    fi
+    echo "built $(date -u -d "@$last" +%FT%TZ); next one after $(date -u -d "@$(( (last / window + 1) * window ))" +%FT%TZ)"
+    exit 1
+fi
+
+umask 002
+mkdir -p "$SNAPSHOT_ROOT" "$TORRENT_ROOT" "$STATE_DIR/hashes"
+# What it is doing, for gitreflector-admin: "snapshot" while it reads the mirrors (until
+# the snapshot is made, mirrors must not be moved or removed), then "checksums" while
+# mktorrent reads the snapshot, which no longer needs the mirrors. Gone when it ends.
+STEP_FILE="$STATE_DIR/torrent-step"
+step() { echo "$1 $(date +%s)" > "$STEP_FILE" 2>/dev/null || true; }
+tmp=""
+cleanup() { [ -z "$tmp" ] || rm -rf "$tmp"; rm -f "$STEP_FILE"; }
+trap cleanup EXIT
 # Public: when the last snapshot was built and from when the next may be (shown on the
 # homepage). Written on every run, so it is right whether or not one is built.
 schedule() {
@@ -49,6 +68,19 @@ if [ "${FORCE_TORRENT:-0}" != 1 ] && [ $(( last / window )) -eq $(( $(date +%s) 
 fi
 
 refs_hash() { git -C "$1" for-each-ref --format='%(objectname) %(refname)' | sha256sum | cut -c1-64; }
+
+# A gitreflector-admin task that moves or deletes mirrors holds this lock while it works:
+# wait for it, up to an hour, rather than read the mirrors under it. The step is written
+# first, so a task that starts from now on sees it and waits for the snapshot instead.
+step snapshot
+ADMIN_LOCK="$STATE_DIR/locks/admin.lock"
+if command -v flock >/dev/null && [ -r "$ADMIN_LOCK" ] && ! flock -s -n "$ADMIN_LOCK" true; then
+    log "waiting for gitreflector-admin ($(head -c 200 "$ADMIN_LOCK" 2>/dev/null)) to finish"
+    if ! flock -s -w 3600 "$ADMIN_LOCK" true; then
+        log "SKIP the gitreflector-admin task still runs after an hour; the next sync starts the torrent again"
+        exit 0
+    fi
+fi
 
 # --- 1. Fingerprint current state --------------------------------------------
 # Visible *.git folders only (hidden .partial/.broken ones are skipped), and
@@ -102,8 +134,7 @@ find "$SNAPSHOT_ROOT" -mindepth 1 -maxdepth 1 -type d -name '.git-mirrors-*.tmp'
 content_name=${TORRENT_NAME:-git-mirrors}
 content="$tmp/$content_name"
 mkdir -p "$content"
-# Clean up on any exit, including being stopped (systemctl stop, shutdown)
-trap 'rm -rf "$tmp"' EXIT
+# Cleaned up on any exit (cleanup, above), including being stopped (systemctl stop, shutdown)
 trap 'log "stopped, cleaning up"; exit 143' TERM INT HUP
 
 # Each snapshot repo is a small bare repo whose object files are HARD LINKS to
@@ -220,7 +251,9 @@ $( [ -n "$archive" ] && printf '%s\n' "archive/<owner>/<repo>/ holds what git do
 EOF
 
 mv "$tmp" "$SNAPSHOT_ROOT/$name"
-trap - EXIT
+tmp=""   # it is the snapshot now: kept
+# The mirrors are no longer read: gitreflector-admin tasks may go ahead from here
+step checksums
 # The snapshot is usable (and HTTP-cloneable) right away; don't make it wait for
 # the torrent below, which has to checksum every file and can take a while.
 ln -sfn "$name/$content_name" "$SNAPSHOT_ROOT/latest"
@@ -246,7 +279,21 @@ if [ "${WEBSEED:-0}" = 1 ]; then
         args+=(-w "$SCHEME://$h/snapshots/$name/")
     done
 fi
-log "creating torrent (checksums every file; can take a while for large mirrors)"
+# The checksums on several CPUs at once, where this mktorrent can (1.1, built with threads,
+# which then uses every CPU by default): TORRENT_THREADS of them, or one per CPU (0).
+# Older ones checksum on one CPU. Captured first: with pipefail, grep -q stopping early
+# would make the pipe fail.
+threads=${TORRENT_THREADS:-0}
+[[ $threads =~ ^[0-9]+$ ]] || threads=0
+[ "$threads" -gt 0 ] || threads=$(nproc 2>/dev/null || echo 1)
+mk_help=$(mktorrent -h 2>&1 || true)
+if [[ $mk_help == *--threads* || $mk_help =~ [[:space:]]-t[[:space:],] ]]; then
+    args+=(-t "$threads")
+    how="$threads threads"
+else
+    how="one thread: this mktorrent can't use more"
+fi
+log "creating torrent (checksums every file, $how; can take a while for large mirrors)"
 mktorrent "${args[@]}" "$SNAPSHOT_ROOT/$name/$content_name" >/dev/null
 
 ln -sfn "$name.torrent" "$TORRENT_ROOT/latest.torrent"

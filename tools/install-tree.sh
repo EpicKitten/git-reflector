@@ -35,7 +35,9 @@ cd "$(dirname "$0")/.."   # repo root
 for f in systemd/gitreflector-update.service tools/install-security.sh nginx/security.inc bin/gitreflector-tree bin/gitreflector-github nginx/tree.inc nginx/download.inc tools/nginx-well-known.py tools/install-default-server.sh tools/cgit-sites.sh nginx/home.inc archive/index.html stats/index.html stats/stats.js stats/stats.css bin/gitreflector-stats bin/gitreflector-publish web/index.html tools/render-homepage.sh; do
     [ -f "$f" ] || { echo "ERROR: $f missing (run from the repo)"; exit 1; }
 done
-[ -f systemd/gitreflector-publish.service ] || { echo "ERROR: systemd/gitreflector-publish.service missing (run from the repo)"; exit 1; }
+for f in systemd/gitreflector-publish.service systemd/gitreflector-torrent.service; do
+    [ -f "$f" ] || { echo "ERROR: $f missing (run from the repo)"; exit 1; }
+done
 CONFIG=/etc/gitreflector/config.env
 UNIT=/etc/systemd/system/gitreflector.service
 [ -f "$CONFIG" ] && [ -f "$UNIT" ] || { echo "ERROR: no git-reflector install found ($CONFIG, $UNIT)"; exit 1; }
@@ -396,11 +398,15 @@ if [[ "${MIRROR_ROOT:-}" == /srv/* && "${SNAPSHOT_ROOT:-}" == /srv/* ]] &&
     fi
 fi
 systemctl daemon-reload
-# The publish service gets the same ReadWritePaths= as the sync (one mount for mirrors
-# and snapshots, so hard links work), whatever they are here. Rewritten on every update,
-# after every change to the sync unit above.
+# The publish and torrent services get the same ReadWritePaths= as the sync (one mount for
+# mirrors and snapshots, so hard links work), whatever they are here. Rewritten on every
+# update, after every change to the sync unit above. The torrent's own service is new:
+# the publish run no longer makes the torrent once it exists, and the sync starts it.
 rw=$(sed -n 's/^ReadWritePaths=//p' "$UNIT" | head -n 1)
 sed "s|^ReadWritePaths=.*|ReadWritePaths=$rw|" systemd/gitreflector-publish.service > /etc/systemd/system/gitreflector-publish.service
+[ -f /etc/systemd/system/gitreflector-torrent.service ] ||
+    echo "    the torrent now has a service of its own (gitreflector-torrent.service): the tree view and stats no longer wait for it"
+sed "s|^ReadWritePaths=.*|ReadWritePaths=$rw|" systemd/gitreflector-torrent.service > /etc/systemd/system/gitreflector-torrent.service
 systemctl daemon-reload
 
 # Headers on every page, HSTS, Cloudflare's addresses, and systemd sandboxing

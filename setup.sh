@@ -300,8 +300,10 @@ fi
 echo "==> systemd timer"
 SYSTEMCTL=$(command -v systemctl)
 subst systemd/gitreflector.service | sed "s|@SYSTEMCTL@|$SYSTEMCTL|g" > /etc/systemd/system/gitreflector.service
-# The slower steps after each sync (archive, tree view, stats, torrent), started by it
+# The slower steps after each sync (archive, tree view, stats), and the torrent once per
+# TORRENT_EVERY_HOURS, each started by it
 subst systemd/gitreflector-publish.service > /etc/systemd/system/gitreflector-publish.service
+subst systemd/gitreflector-torrent.service > /etc/systemd/system/gitreflector-torrent.service
 # Runs before every sync and updates git-reflector from this checkout's repository
 sed "s|@CHECKOUT@|$(pwd)|g" systemd/gitreflector-update.service > /etc/systemd/system/gitreflector-update.service
 install -m 644 systemd/gitreflector.timer /etc/systemd/system/gitreflector.timer

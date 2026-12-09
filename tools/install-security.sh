@@ -95,7 +95,7 @@ if ! command -v systemctl >/dev/null || [ ! -d /run/systemd/system ]; then
     exit 0
 fi
 # The same drop-in for the sync and for the steps that run after it
-for svc in gitreflector gitreflector-publish; do
+for svc in gitreflector gitreflector-publish gitreflector-torrent; do
     [ -f "/etc/systemd/system/$svc.service" ] || continue
     install -d "/etc/systemd/system/$svc.service.d"
     if ! cmp -s systemd/gitreflector-sandbox.conf "/etc/systemd/system/$svc.service.d/sandbox.conf"; then

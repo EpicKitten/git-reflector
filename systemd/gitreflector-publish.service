@@ -1,7 +1,7 @@
 [Unit]
-Description=git-reflector publish: GitHub archive, tree view, stats, torrent
+Description=git-reflector publish: GitHub archive, tree view, stats
 # Started by gitreflector.service when its sync ends. It runs beside the next sync rather
-# than in front of it: the torrent takes each repo's lock while it hard-links it.
+# than in front of it. The torrent has a service of its own (gitreflector-torrent.service).
 After=network-online.target
 
 [Service]
@@ -16,7 +16,7 @@ Nice=19
 CPUWeight=1
 IOSchedulingClass=idle
 IOWeight=1
-# A first torrent of a big mirror can checksum for hours; nothing waits on it
+# The tree view of a big site can take hours; nothing waits on it
 TimeoutStartSec=6h
 TimeoutStopSec=30s
 # Count disk and network use too, so systemd's "Consumed ..." line at the end of each run
@@ -24,9 +24,9 @@ TimeoutStopSec=30s
 IOAccounting=yes
 IPAccounting=yes
 # In order: gitreflector-github (GitHub releases, issues and repo info), gitreflector-tree,
-# gitreflector-stats, gitreflector-torrent. It logs each step as it starts and ends, and a
-# PUBLISH DONE banner at the end. A failed archive, tree or stats step doesn't stop it; the
-# unit fails only when the torrent does.
+# gitreflector-stats. It logs each step as it starts and ends, and a PUBLISH DONE banner at
+# the end. A failed step doesn't stop it; the unit is marked failed when any step failed.
+# (Where there is no gitreflector-torrent.service, as in Docker, the torrent runs last here.)
 ExecStart=/usr/local/bin/gitreflector-publish
 
 NoNewPrivileges=yes

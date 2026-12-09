@@ -20,9 +20,10 @@ A minimal, read-only mirror of public repositories from any git host.
   removed most recently, the last sync and the busiest repos
 
 There is no database and no build step. Only nginx runs all the time; everything else
-is two systemd oneshots started hourly: the sync (`gitreflector.service`), then the repo
-archive, tree view, stats and torrent (`gitreflector-publish.service`), which run beside
-the next sync instead of holding it up.
+is systemd oneshots: the hourly sync (`gitreflector.service`), then the repo archive,
+tree view and stats (`gitreflector-publish.service`), and once a day the torrent
+(`gitreflector-torrent.service`). The last two run beside the next sync instead of
+holding it up.
 
 > **100% vibecoded.** Every line of git-reflector, its code, pages and docs, was written
 > by an AI (Claude) from plain-language requests. Read it before you trust it with
@@ -396,6 +397,7 @@ commented-out one, and leaves `DOMAIN` and `SCHEME` to setup. Changes apply at t
 | `MIN_FREE_MB` | `2048` | skip new repos and release files below this much free space |
 | **Torrents** | | |
 | `TORRENT_EVERY_HOURS` | `24` | hours between torrent snapshots, from midnight UTC |
+| `TORRENT_THREADS` | `0` | CPUs that compute the torrent's checksums at once; `0` = all (where mktorrent can use several) |
 | `KEEP_SNAPSHOTS` | `1` | snapshots to keep |
 | `TORRENT_NAME` | `git-mirrors` | folder name inside every torrent |
 | `TORRENT_ARCHIVE` | `1` | put the repo archive in the torrent |
@@ -432,10 +434,10 @@ A run is: the self-update (only with new commits upstream), `REPO_SOURCES`, the 
 `trim --auto` (with `AUTO_TRIM=1`), and cgit's groups and Idle dates
 (`gitreflector-tree --cgit`, a few seconds). cgit reads the mirrors directly, so it is up
 to date when the run ends. It then starts `gitreflector-publish.service`: the
-repo archive (repos that are due), the tree view, the stats page and the torrent (only
-in a new 24-hour window, and only if something changed). That runs on its own, at the
-lowest priority, beside the next sync; if the last one is still going, the next sync
-doesn't start another. Only one sync runs at a
+repo archive (repos that are due), the tree view and the stats page; and, in a new
+`TORRENT_EVERY_HOURS` window, `gitreflector-torrent.service`: the snapshot and its torrent
+(only if something changed). Both run on their own, at the lowest priority, beside the
+next sync; if the last one is still going, the next sync doesn't start another. Only one sync runs at a
 time, and Ctrl+C stops following the log, not the run.
 
 The log shows `NEW`, `GONE`, `EMPTY` and `FAIL` lines per repo, progress every
@@ -443,13 +445,14 @@ The log shows `NEW`, `GONE`, `EMPTY` and `FAIL` lines per repo, progress every
 and feed are written: how long it took, repos checked per minute, how many were
 unchanged, updated, new, gone and failed, how much the fetches downloaded, the mirrors'
 size on disk, and what runs next. Under it is one `sync done in ...` line with the same
-numbers, easy to grep. The last line of the run says whether the publish run was started,
-or not because the last one is still going (`gitreflector-publish --start`). Repo sizes for
+numbers, easy to grep. The last lines of the run say whether the torrent (in a new
+window) and the publish run were started, or not because the last one is still going
+(`gitreflector-publish --start`). Repo sizes for
 the homepage are cached and only changed repos are measured again, so the end of a sync is
 quick.
 
-The publish run (`bin/gitreflector-publish`) logs a line as each of its four steps starts
-and ends (`[2/4] tree: building the tree view...`, `[2/4] tree: done in 41s`), and ends
+The publish run (`bin/gitreflector-publish`) logs a line as each of its three steps starts
+and ends (`[2/3] tree: building the tree view...`, `[2/3] tree: done in 41s`), and ends
 with a **PUBLISH DONE** banner: each step's result, how long it took, and its last line.
 The GitHub step says how many repos are due when it starts, then a progress line at least
 once a minute (`120 of 870 repos`, files saved, requests made, GitHub's rate limit left and
@@ -457,10 +460,10 @@ when it resets, minutes used of `GITHUB_MAX_MINUTES`), with lines for big downlo
 issue lists and fork fetches, so a quiet log means it really is stuck.
 
 `gitreflector-admin log` is the one log of everything: the self-update, sync, trim,
-publish, firewall and Cloudflare jobs, in time order, each line marked with the program
+publish, torrent, firewall and Cloudflare jobs, in time order, each line marked with the program
 that wrote it. It shows the last 50 lines and follows; `-n N` shows more, `--since WHEN`
 starts from a time ("today", "1 hour ago"), `--no-follow` prints and stops, and `sync`,
-`publish` or `update` shows only that service. It reads the systemd journal (as root, or
+`publish`, `torrent` or `update` shows only that service. It reads the systemd journal (as root, or
 a member of the `systemd-journal` group); in Docker use `docker logs -f` instead.
 
 To run the parts that usually skip:
@@ -691,7 +694,11 @@ same owner and name on different hosts would share one mirror (a GitLab subgroup
 ### Snapshots and torrents
 
 `bin/gitreflector-torrent` builds a snapshot once every `TORRENT_EVERY_HOURS` (by
-default once a day, after 00:00 UTC), only if something changed. A snapshot is a folder of bare repos
+default once a day, after 00:00 UTC), only if something changed, in its own service
+(`gitreflector-torrent.service`), which the sync starts. Its checksums cover every file
+and take hours on a big site, so nothing waits for them: the publish run goes on, and
+`gitreflector-admin` tasks wait only while the snapshot itself is made. mktorrent uses
+every CPU where it can (`TORRENT_THREADS`). A snapshot is a folder of bare repos
 whose object files are hard links to the mirrors, so it costs a few MB; mirrors and
 snapshots must be on the same filesystem and mount. Each repo is locked while it is
 linked, so a snapshot never catches a fetch half done. Every torrent holds a folder with
@@ -785,11 +792,11 @@ repos.txt                 example repo list
 categories.txt, milestones.txt, news.txt   example tree view lists
 canary-statement.txt      the warrant canary's wording
 bin/gitreflector-sync     hourly: fetch what changed, record events, write stats and the updates feed
-bin/gitreflector-publish  the publish run: the four steps below in order, logged as each ends
+bin/gitreflector-publish  the publish run: the three steps below in order, logged as each ends
 bin/gitreflector-github   publish run: the repo archive (GitHub API, time-limited)
 bin/gitreflector-tree     publish run: the tree view's pages and data; --cgit, after each sync: cgit's groups and Idle dates
 bin/gitreflector-stats    publish run: the stats page's data (TREE_ROOT/stats/data.json)
-bin/gitreflector-torrent  publish run, every 24h: snapshot, torrent, magnet link, torrent feed
+bin/gitreflector-torrent  its own service, every 24h: snapshot, torrent, magnet link, torrent feed
 bin/gitreflector-add      add repos to the list
 bin/gitreflector-admin    categories, list check, banner, trim, blocklist, settings, log
 bin/gitreflector-doctor   health check with a fix for each problem
@@ -798,7 +805,7 @@ tree/, stats/, archive/   the tree view, stats and repo archive pages
 cgit/                     cgitrc template and header
 nginx/                    site config, multi-domain include, tree view, security and homepage headers
 systemd/                  gitreflector.service + .timer (sync), gitreflector-publish.service,
-                          gitreflector-update.service, sandbox drop-ins, Cloudflare firewall units
+                          gitreflector-torrent.service, gitreflector-update.service, sandbox drop-ins, Cloudflare firewall units
 docker/                   Dockerfile, start script, hourly runner, nginx.conf, health check, compose file
 tools/render-homepage.sh  writes the homepage with the site's address, title and donations
 tools/split-domains.sh    homepage on <domain>, cgit on git.<domain>, for several domains

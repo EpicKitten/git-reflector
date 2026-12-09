@@ -11,8 +11,9 @@ an hourly systemd oneshot (`gitreflector.service`): `gitreflector-sync` (repos i
 `SYNC_JOBS`) → `gitreflector-admin trim --auto` → `gitreflector-tree --cgit` (cgit's groups and
 Idle dates, so cgit is current every hour), which then starts a second oneshot
 (`gitreflector-publish.service`, which runs `gitreflector-publish`): `gitreflector-github` → `gitreflector-tree` →
-`gitreflector-stats` → `gitreflector-torrent`. The second runs beside the next sync, so
-anything in it must cope with mirrors changing underneath; the sync and the torrent take
+`gitreflector-stats`, and once per `TORRENT_EVERY_HOURS` a third (`gitreflector-torrent.service`,
+`gitreflector-torrent`; in Docker it is the publish run's last step). Those two run beside
+the next sync, so anything in them must cope with mirrors changing underneath; the sync and the torrent take
 a per-repo lock (`$STATE_DIR/locks/<owner>@<repo>.lock`, flock) around fetching and linking.
 
 - `bin/`: the hourly jobs, and the admin commands (`gitreflector-add`, `gitreflector-admin`,
