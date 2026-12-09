@@ -32,10 +32,11 @@ ExecStart=+-/usr/local/bin/gitreflector-admin trim --auto
 # (categories.txt) and Idle dates are written here too, in seconds, rather than waiting
 # for the tree view in the publish run, which can take hours on a big site.
 ExecStart=-/usr/local/bin/gitreflector-tree --cgit
-# The slower steps (repo archive, tree view, stats, torrent) run in their own service, so
-# they never hold up the next hourly sync. --start doesn't wait: this run ends now. If the
-# last publish run is still going, it starts nothing new (the next sync starts another).
-# Either way it logs which, as the last line of this run.
+# The slower steps (repo archive, tree view, stats) run in their own service, and the
+# torrent in another, once per TORRENT_EVERY_HOURS, so they never hold up the next hourly
+# sync. --start doesn't wait: this run ends now. If the last one is still going, it starts
+# nothing new (the next sync starts another). Either way it logs which, as the last lines
+# of this run.
 ExecStartPost=+-/usr/local/bin/gitreflector-publish --start
 
 NoNewPrivileges=yes

@@ -67,10 +67,10 @@
                                                         default (update.sh does this for you)
   sudo gitreflector-admin log                           one log of everything git-reflector runs:
                                                         the self-update, sync, trim, publish
-                                                        (archive, tree, stats, torrent), firewall
+                                                        (archive, tree, stats), torrent, firewall
                                                         and Cloudflare jobs; the last 50 lines,
                                                         then new lines as they come (Ctrl-C ends)
-  sudo gitreflector-admin log sync|publish|update       only that service
+  sudo gitreflector-admin log sync|publish|torrent|update  only that service
   sudo gitreflector-admin log [-n N] [--since WHEN] [--no-follow]
                                                         more lines, or from a time ("today",
                                                         "1 hour ago", "2026-12-08 09:00"), or
@@ -225,6 +225,7 @@ def plural(n, one, many):
 
 # The hourly units, in the order they run: the self-update, the sync (with trim --auto after
 # it), then the publish run. While any of them runs, mirrors must not be moved or removed.
+# The torrent counts only while it makes its snapshot (torrent_snapshotting, below).
 HOURLY_UNITS = ("gitreflector-update.service", "gitreflector.service", "gitreflector-publish.service")
 PUBLISH_WHAT = {"github": "saving GitHub releases, issues and repo info", "tree": "building the tree view",
                 "stats": "writing the stats page", "torrent": "publishing the snapshot torrent"}
@@ -281,10 +282,35 @@ def publish_detail(cfg, ran):
         return "archive, tree view, stats, torrent"
 
 
+TORRENT_UNIT = "gitreflector-torrent.service"
+
+
+def torrent_snapshotting(cfg):
+    """While gitreflector-torrent.service builds its snapshot (it reads the mirrors then):
+    what it is doing, for the "has to wait" line; else None. Once the snapshot is made it
+    only checksums that, which takes hours, and mirrors may be moved or removed again. It
+    writes the step before it reads a mirror, and waits for the admin lock after, so a task
+    that sees "checksums" here, or no run at all, can't catch it mid-snapshot."""
+    ran = unit_running(TORRENT_UNIT) if shutil.which("systemctl") else None
+    if ran is None:
+        return None
+    path = cfg["state"] / "torrent-step"
+    try:
+        step, since = path.read_text("utf-8").split()[:2]
+        fresh = path.stat().st_mtime >= time.time() - ran - 5
+    except (OSError, ValueError):
+        step, since, fresh = "", "0", False
+    if fresh and step != "snapshot":
+        return None
+    detail = f"making the snapshot, for the last {ago(time.time() - int(since))}" if fresh and since.isdigit() else "starting"
+    return f"the torrent, running {ago(ran)}: {detail}"
+
+
 def hourly_busy(cfg):
     """[(name, what it is doing)] for each hourly unit running now: the self-update, the sync,
-    or the publish run after it. Each reads and writes the mirrors (or starts the sync), so
-    repos must not be moved or removed under them. [] when none runs, or without systemd."""
+    the publish run after it, or the torrent while it makes its snapshot. Each reads and
+    writes the mirrors (or starts the sync), so repos must not be moved or removed under
+    them. [] when none runs, or without systemd."""
     if not shutil.which("systemctl"):
         return []
     busy = []
@@ -299,6 +325,9 @@ def hourly_busy(cfg):
         else:
             name, what = "the publish run", publish_detail(cfg, ran)
         busy.append((name, f"{name}, running {ago(ran)}" + (f": {what}" if what else "")))
+    torrent = torrent_snapshotting(cfg)
+    if torrent:
+        busy.append(("the torrent", torrent))
     return busy
 
 
@@ -1915,12 +1944,15 @@ def trim_auto(cfg):
     if not path.is_file():
         print("trim --auto: no new repos to check", flush=True)
         return 0
-    # The tree view and torrent of the last run may still be reading the mirrors: moving a
-    # repo away under them would break their run. Next hour, then.
+    # The tree view of the last run, or the torrent while it makes its snapshot, may still be
+    # reading the mirrors: moving a repo away under them would break their run. Next hour, then.
     # (unit_running, not systemctl is-active: a running oneshot is "activating", which
     # is-active doesn't count)
     if shutil.which("systemctl") and unit_running("gitreflector-publish.service") is not None:
-        print("trim --auto: the tree view and torrent are still being made; trimming next hour")
+        print("trim --auto: the tree view and stats are still being made; trimming next hour")
+        return 0
+    if torrent_snapshotting(cfg):
+        print("trim --auto: the torrent is still making its snapshot; trimming next hour")
         return 0
     if not admin_lock_free(cfg):
         print("trim --auto: a gitreflector-admin task is running; trimming next hour")
@@ -2543,8 +2575,9 @@ def cmd_unblock(cfg, args):
 # Every unit git-reflector installs, so its log is one place: journalctl reads them all
 # at once, in time order, each line marked with the program that wrote it
 LOG_UNITS = {"update": ["gitreflector-update"], "sync": ["gitreflector"], "publish": ["gitreflector-publish"],
-             "firewall": ["gitreflector-firewall"], "cloudflare": ["gitreflector-cloudflare"]}
-LOG_USAGE = "usage: gitreflector-admin log [sync|publish|update|firewall|cloudflare] [-n N] [--since WHEN] [--no-follow]"
+             "torrent": ["gitreflector-torrent"], "firewall": ["gitreflector-firewall"],
+             "cloudflare": ["gitreflector-cloudflare"]}
+LOG_USAGE = "usage: gitreflector-admin log [sync|publish|torrent|update|firewall|cloudflare] [-n N] [--since WHEN] [--no-follow]"
 
 
 def cmd_log(_cfg, args):

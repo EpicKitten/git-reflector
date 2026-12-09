@@ -576,8 +576,9 @@ banner() {
         "downloaded" "$(human "$n_bytes") (new packs from the updated and new repos)"
     [ "$low_space" = 1 ] && printf '  %-12s %s\n' "stopped" "$st_skipped not checked: under MIN_FREE_PERCENT=$MIN_PCT% free disk"
     [ -n "${size_bytes:-}" ] && printf '  %-12s %s\n' "mirrors" "$(plural "$repos" repo), $(human "$size_bytes") on disk"
-    printf '  %-12s %s\n' "next" "$([ "${AUTO_TRIM:-0}" = 1 ] && echo "trim --auto, ")cgit's groups and Idle dates, then the publish run: archive, tree view, stats, torrent" \
-        "" "(gitreflector-publish.service; follow it with: gitreflector-admin log publish)"
+    printf '  %-12s %s\n' "next" "$([ "${AUTO_TRIM:-0}" = 1 ] && echo "trim --auto, ")cgit's groups and Idle dates, then the publish run: archive, tree view, stats" \
+        "" "(gitreflector-publish.service; follow it with: gitreflector-admin log publish)," \
+        "" "and the torrent when a new ${TORRENT_EVERY_HOURS:-24}-hour window has begun (gitreflector-admin log torrent)"
     printf '\n'
 }
 if [ "$low_space" = 1 ]; then state=stopped
