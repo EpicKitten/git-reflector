@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build a snapshot torrent of all mirrors, every TORRENT_EVERY_HOURS (default 12).
+# Build a snapshot torrent of all mirrors, every TORRENT_EVERY_HOURS (default 24).
 #
 # Each repo is published as a ready-to-clone bare repo folder whose object
 # files are hard links to the mirror's, so a snapshot costs almost no disk.
@@ -10,7 +10,7 @@
 #
 # Cheap by design:
 #   - runs after every hourly sync, but builds once per TORRENT_EVERY_HOURS window
-#     (12: one build after 00:00 UTC and one after 12:00 UTC)
+#     (24: one build a day, after 00:00 UTC; 12: one after 00:00 and one after 12:00)
 #   - if no refs changed since the last build, nothing happens
 #   - object files are hard-linked from the mirrors, never copied
 #   - old snapshots are pruned (KEEP_SNAPSHOTS)
@@ -27,9 +27,9 @@ mkdir -p "$SNAPSHOT_ROOT" "$TORRENT_ROOT" "$STATE_DIR/hashes"
 # --- 0. Once per window ---------------------------------------------------------
 # Windows are counted from midnight UTC, so builds stay on the same hours each day
 # however long the syncs take. The time of the last build is last-snapshot's mtime.
-every=${TORRENT_EVERY_HOURS:-12}
+every=${TORRENT_EVERY_HOURS:-24}
 if ! [[ "$every" =~ ^[0-9]+$ ]] || [ "$every" -lt 1 ]; then
-    log "TORRENT_EVERY_HOURS=$every is not a whole number of hours; using 12"; every=12
+    log "TORRENT_EVERY_HOURS=$every is not a whole number of hours; using 24"; every=24
 fi
 last=$(stat -c %Y "$STATE_DIR/last-snapshot" 2>/dev/null || echo 0)
 window=$(( every * 3600 ))

@@ -516,9 +516,9 @@ else
 fi
 torrent="${TORRENT_ROOT:-/srv/www/torrents}/latest.torrent"
 if [ -e "$torrent" ]; then
-    a=$(age_of "$torrent") every=$(( ${TORRENT_EVERY_HOURS:-12} * 3600 ))
+    a=$(age_of "$torrent") every=$(( ${TORRENT_EVERY_HOURS:-24} * 3600 ))
     if [ "$a" -gt $(( every * 2 + 7200 )) ]; then
-        warn "the latest torrent is $(ago "$a") old (one is due every ${TORRENT_EVERY_HOURS:-12}h when something changed)" \
+        warn "the latest torrent is $(ago "$a") old (one is due every ${TORRENT_EVERY_HOURS:-24}h when something changed)" \
             "sudo -u $USER_ FORCE_TORRENT=1 gitreflector-torrent"
     else
         ok "latest torrent built $(ago "$a") ago"
