@@ -375,11 +375,21 @@ commented-out one, and leaves `DOMAIN` and `SCHEME` to setup. Changes apply at t
 | `DONATIONS` | `0` | `1` = list donation addresses in the homepage's bottom-left corner |
 | `DONATE_BTC`, `DONATE_ETH`, `DONATE_USDT`, `DONATE_XRP`, `DONATE_BNB`, `DONATE_SOL`, `DONATE_USDC`, `DONATE_DOGE`, `DONATE_TRX`, `DONATE_ADA`, `DONATE_XMR` | | an address per coin (empty = not listed); `"address note"` shows a note beside it, such as the network or a memo |
 | **Repos** | | |
-| `REPO_SOURCES` | | pages or JSON files (space-separated) whose repos are added to `repos.txt` before each sync; `URL#key,key` takes only those lists of a JSON file; `https://github.com/NAME` or `https://gitlab.com/NAME` takes every repo of that user, organization or group |
+| `REPO_SOURCES` | | pages or JSON files (space-separated) whose repos are added to `repos.txt` before each sync; `URL#key,key` takes only those lists of a JSON file; `https://github.com/NAME` or `https://gitlab.com/NAME` takes every repo of that user, organization or group; `https://github.com/search?q=WORDS&type=repositories` the repos a search finds |
 | `GITLAB_HOSTS` | | self-hosted GitLab sites (host names, space-separated) whose user and group pages `gitreflector-add` reads like gitlab.com's |
 | `GITLAB_TOKEN_FILE` | `/etc/gitreflector/gitlab-token` | file holding a GitLab token for `gitreflector-add` (optional) |
 | `SOURCE_MAX_NEW` | `50` | most new repos `REPO_SOURCES` adds in one run |
 | `SOURCE_IGNORED` | `0` | `1`: `REPO_SOURCES` also takes ignored entries whose reason passes the filter |
+| `SOURCE_SCREEN` | `1` | screen new repos from sources before adding them (see [Repo Screening](#repo-screening)); `0` = off; `?screen=0` on one source's address turns it off for that one |
+| `SCREEN_MIN_SUBSTANCE` | `35` | least substance score (0-100) a new repo from a source needs; `0` = no limit |
+| `SCREEN_MIN_README` | `400` | least README length (characters); `0` = no limit |
+| `SCREEN_FORK_MIN_STARS` | `10` | least stars a fork needs, unless forks were asked for; `0` = no limit |
+| `SCREEN_MIN_STARS` | `0` | least stars any new repo from a source needs; `0` = no limit |
+| `SCREEN_CLONES` | `3` | this many new repos with one description (or one name, without code) are a clone network; `0` = off |
+| `SCREEN_COPY_PERCENT` | `60` | README this much (%) the same as an older repo found with it: a copy; `0` = off |
+| `SCREEN_SAME_NAME_PERCENT` | `30` | README this much (%) the same as a same-named mirror here: a copy; `0` = off |
+| `SCREEN_PASS_STARS` | `100` | a new repo with this many stars skips the README and substance rules; `0` = none skip |
+| `SCREEN_LURES` | `1` | turn away names and descriptions that promise a download; `0` = off |
 | `AUTO_TRIM` | `0` | `1` = `REPO_SOURCES` doesn't clone copies of repos already here, and new repos that turn out to be copies are retired after the next sync (see [trim](#gitreflector-admin)) |
 | **Sync** | | |
 | `SYNC_JOBS` | `8` | repos checked and fetched at once (and read at once by the stats step and by trim) |
@@ -510,6 +520,9 @@ asks the host first and skips unknown repos; `-n` only shows what would happen.
   Forgejo site's front page, `/explore/repos` or `/<owner>` takes every public repo there,
   from its API. Put the address in `REPO_SOURCES` to do this before every sync (at most
   `SOURCE_MAX_NEW` a run). The page decides what you mirror: only use sources you trust.
+  A GitHub search address (`https://github.com/search?q=WORDS&type=repositories`) takes
+  the 100 repos it finds that were updated last; `{since}` in the words is the date 30
+  days ago (`{since:N}`: N days ago), so `q=gta6+port+created:>={since}` keeps to new repos.
 - **`--user NAME`** (or `--org NAME`, or a link to their page) takes every public repo of
   a GitHub user or organization, every page of the list, from GitHub's API with the token
   in `GITHUB_TOKEN_FILE` if there is one (without it: 60 requests an hour, 100 repos
@@ -530,6 +543,48 @@ asks the host first and skips unknown repos; `-n` only shows what would happen.
   `refs/forks/<owner>/<repo>/` instead of a new clone, and it is recorded as retired, as
   `gitreflector-admin trim` would. Rebased copies can't be spotted before cloning;
   `AUTO_TRIM=1` retires those after the next sync.
+
+#### Repo Screening
+
+New repos from `--from`, `--user`, `--gitlab` and `REPO_SOURCES` are checked before they
+are added, by the rules the scout of [port-watch](https://github.com/4lwayz/portwatch-vi)
+uses on what its searches find.
+
+> **Credit:** Repo Screening's rules and default numbers come from port-watch
+> ([github.com/4lwayz/portwatch-vi](https://github.com/4lwayz/portwatch-vi)), from its
+> scout (`scripts/scout.mjs`, `scripts/lib/pipeline.mjs` and `scripts/lib/core.mjs`). So
+> does the GitHub search source with `{since}`. Thanks to its authors. Each rule's number is a setting (see the settings table), and `0`
+turns that rule off. A repo is turned away if:
+
+- its name or description promises a download (`SCREEN_LURES`)
+- its description is on 3 or more new repos (the oldest passes), or its name is under 3 or
+  more new owners and it has no code (`SCREEN_CLONES`)
+- it is a fork with under 10 stars, unless forks were asked for (`SCREEN_FORK_MIN_STARS`);
+  or has fewer stars than `SCREEN_MIN_STARS` (off unless set)
+- its README is 60% the same as an older repo found with it (`SCREEN_COPY_PERCENT`), or
+  30% the same as a same-named mirror here (`SCREEN_SAME_NAME_PERCENT`)
+- its README is under 400 characters (`SCREEN_MIN_README`)
+- its substance score is under 35 (`SCREEN_MIN_SUBSTANCE`). The score runs from 0 to 100.
+  It counts a code language, size, README length, build and usage words in the README,
+  a status table, tests and the last week's commits, and loses points for download
+  pitches with little else.
+
+A repo with 100 or more stars skips the README and substance rules (`SCREEN_PASS_STARS`).
+This rule is not the scout's. The scout's score is tuned to its own topic, and on its
+own it turns away real projects with short READMEs.
+
+The repo's host is asked through its API: GitHub (with `GITHUB_TOKEN_FILE`), GitLab
+(`GITLAB_HOSTS`, `GITLAB_TOKEN_FILE`), Gitea and Forgejo. Repos on other hosts pass as they
+are. At most 200 repos are looked up in a run; the rest, and any left when an API limit
+runs out, are screened next run. Repos turned away go in `$STATE_DIR/screened.json` and are
+looked at again after a week, then only if they were pushed since.
+`gitreflector-add --screened` lists them and why.
+
+To get past the screen: add a repo by hand (`sudo gitreflector-add URL` is not screened,
+unless you add `--screen`). Add `?screen=0` to one address in `REPO_SOURCES` to turn the
+screen off for that source. `SOURCE_SCREEN=0` turns it off for every source, and then
+`?screen=1` turns it on for one. `--no-screen` skips it for one run. The scout's checks for
+its own topic (GTA VI) are left out: the source decides what a mirror is about.
 
 ### gitreflector-admin
 

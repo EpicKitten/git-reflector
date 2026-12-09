@@ -14,6 +14,7 @@
   sudo gitreflector-add --trim URL ...         don't clone copies of repos already here
   sudo gitreflector-add --sources              the repos the pages in REPO_SOURCES name
                                                (run by the hourly service before each sync)
+  sudo gitreflector-add --screened             the repos the screen turned away, and why
 
 Options:
   -f FILE     read addresses from FILE ("-" for standard input); can be given twice
@@ -27,6 +28,9 @@ Options:
               anywhere else in the file, or one whose entry gives a reason like off-topic,
               thin, no real README, empty, placeholder, no code, spam, lure, fake or malware.
               URL#key,key takes repos only from those top-level keys of a JSON file. Implies --check.
+              A GitHub search (https://github.com/search?q=WORDS&type=repositories) takes the
+              100 repos it finds that were updated last; {since} in WORDS is the date 30 days
+              ago ({since:N}: N days ago), as in created:>={since}.
   --ignored   with --from (or SOURCE_IGNORED=1 for REPO_SOURCES), also take the entries
               of a page's ignored lists (ignored, excluded, hidden) whose reason passes the
               filter above: often forks, tools and notes the page doesn't track. Flagged,
@@ -50,6 +54,9 @@ Options:
   --sources   --from each address in REPO_SOURCES (config.env), adding at most
               SOURCE_MAX_NEW repos (50) a run, and printing only what's added; with
               AUTO_TRIM=1 in config.env, also --trim
+  --screen    also screen repos given by hand (see below)
+  --no-screen take what the sources name without screening it, this once
+  --screened  list the repos the screen turned away, and why (changes nothing)
   --trim      trim as you go, to save space: ask each new repo's host for its branches
               first, and if its default branch is already in a mirror here (and still
               fetched), keep its branches in that mirror under refs/forks/<owner>/<repo>/
@@ -69,6 +76,27 @@ in the list, or commented out in it (gone upstream), are left as they are, and s
 repos that gitreflector-admin trim retired into another copy. Repos in blocklist.txt
 (gitreflector-admin block) are never added, from anywhere. The next hourly sync
 fetches the new ones.
+
+Repo Screening: repos from --from, --user, --gitlab and --sources are screened first, by the rules
+port-watch's scout (github.com/4lwayz/portwatch-vi) uses on what its searches find. Each
+number is a setting in config.env (default in brackets; 0 turns that rule off). Turned away:
+  - a name or description that promises a download (SCREEN_LURES [1])
+  - one description on SCREEN_CLONES [3] or more new repos (the oldest passes), or one
+    name under that many new owners without code
+  - a fork with under SCREEN_FORK_MIN_STARS [10] stars (unless --forks or ?forks=1)
+  - a re-upload: a README SCREEN_COPY_PERCENT [60] % the same as an older repo found with
+    it, or SCREEN_SAME_NAME_PERCENT [30] % the same as a same-named mirror here
+  - under SCREEN_MIN_STARS [0] stars (not one of the scout's rules; off unless set)
+  - a README under SCREEN_MIN_README [400] characters
+  - a substance score (0-100, from code, size, README and the last week's commits) under
+    SCREEN_MIN_SUBSTANCE [35]
+  A repo with SCREEN_PASS_STARS [100] stars or more skips the README and substance rules
+  (not one of the scout's rules).
+Repos turned away are noted in STATE_DIR/screened.json and asked
+about again after a week, and then only if pushed since. To take one anyway, add it by hand:
+repos given by hand are not screened (unless --screen). SOURCE_SCREEN=0 in config.env turns
+the screen off for every source; ?screen=0 on a source's address turns it off for that one
+(?screen=1 on for that one when SOURCE_SCREEN=0); --no-screen and --screen win over both.
 """
 import fnmatch
 import json
@@ -84,7 +112,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -802,6 +830,482 @@ def gitlab_repos(address, forks=False, archived=True):
     return None   # owner/repo or a page inside one: read as a page, as before
 
 
+def github_search(address):
+    """The repos a GitHub search finds, for its address: https://github.com/search?q=QUERY
+    (with &type=repositories, as the site writes it). {since} in the query is the date 30 days
+    ago and {since:N} the date N days ago, so a search can keep to new repos
+    (created:>={since}), as port-watch's scout does. The 100 most recently updated, from GitHub's
+    search API. Returns (repos, {}), or None when the address isn't a GitHub search."""
+    u = urlsplit(address)
+    api, web, token = github_settings()
+    if u.scheme not in ("http", "https") or u.netloc.lower() not in {"github.com", "www.github.com", web} \
+            or u.path.rstrip("/") != "/search":
+        return None
+    query = urllib.parse.parse_qs(u.query)
+    q = (query.get("q") or [""])[0].strip()
+    if not q:
+        raise OSError("a GitHub search address needs a query: https://github.com/search?q=WORDS&type=repositories")
+    if (query.get("type") or ["repositories"])[0].lower() not in ("repositories", "repository", "repos"):
+        raise OSError("only a search for repositories (&type=repositories) names repos")
+    today = datetime.now(timezone.utc)
+    q = re.sub(r"\{since(?::(\d{1,4}))?\}", lambda m: (today - timedelta(days=int(m[1] or 30))).strftime("%Y-%m-%d"), q)
+    headers = {"User-Agent": "git-reflector (repo list import)", "Accept": "application/vnd.github+json",
+               "X-GitHub-Api-Version": "2022-11-28"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    url = f"{api}/search/repositories?" + urllib.parse.urlencode({"q": q, "sort": "updated", "order": "desc", "per_page": 100})
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=60) as r:
+            data = json.loads(r.read(32 * 1024 * 1024).decode("utf-8", "replace"))
+    except urllib.error.HTTPError as e:
+        if e.code == 429 or (e.code == 403 and e.headers.get("X-RateLimit-Remaining") == "0"):
+            raise OSError("GitHub's search limit is used up for now"
+                          + ("" if token else " (10 searches a minute without a token: set GITHUB_TOKEN_FILE)"))
+        if e.code == 422:
+            raise OSError(f"GitHub can't run the search {q!r}")
+        raise OSError(f"GitHub's API answered {e.code}")
+    items = data.get("items") if isinstance(data, dict) else None
+    if not isinstance(items, list):
+        raise OSError("GitHub's search sent something other than a list of repos")
+    found = [r["html_url"] for r in items if isinstance(r, dict) and not r.get("private") and isinstance(r.get("html_url"), str)]
+    return list(dict.fromkeys(found)), {}
+
+
+# --- Repo Screening ---------------------------------------------------------------------------
+# A repo a source names is checked before it is added, the way port-watch's scout checks the
+# repos its searches find (github.com/4lwayz/portwatch-vi, scripts/lib/pipeline.mjs and
+# core.mjs): download lures, clone networks, forks with few stars, re-uploads of a repo already
+# here, repos with no real README and thin ones with little substance. The scout's checks for
+# its own topic (GTA VI terms, "is it relevant") are left out: here the source picks the topic.
+# Repos given by hand are added as before (that is the way to take one the screen turned away).
+SCREEN_PER_RUN = 200   # at most this many repos are looked up in one run; the rest wait for the next
+RECHECK_DAYS = 7       # a repo screened out is looked at again only after this, and only if pushed since
+SCREENED_KEEP = 20000  # entries kept in screened.json (the oldest go first)
+# Names and descriptions that promise a download: almost always malware lures. The scout's
+# plain "installer", "torrent" and "apk" are only taken next to free/full/cracked here, since
+# on their own they name real projects (qBittorrent, apk-tools, nix-installer).
+SPAM_NAME = re.compile(r"switch[-_ ]?version|pc[-_ ]?emulator[-_ ]?20\d\d|free[-_ ]?download|crack(ed)?\b|keygen|repack|"
+                       r"full[-_ ]?game|unlocked|(free|full|cracked?)[-_ ]?(installer|torrent|apk)\b", re.I)
+SPAM_DESC = re.compile(r"free download|download (now|free|here|link)|installer hub|full version|no survey|cracked|"
+                       r"unlock(ed)? all|working 100%|pc installer", re.I)
+# Signs a README is about real code. The scout counts its own topic's terms; these are the
+# words any project's README uses for building and using it. Counted once each (first 5 letters).
+DEPTH = re.compile(r"\b(build|install|usage|compil\w*|cmake|makefile|cargo|npm|pip|docker|requirements|dependencies|"
+                   r"license|contributing|configur\w*|examples?|api|tests?)\b|```", re.I)
+STATUS_TABLE = re.compile(r"✅|❌|🟡|\|\s*(status|state|progress)\s*\|", re.I)
+TESTS = re.compile(r"(\d+\s*/\s*\d+\s*(tests|checks|passing))|tests? passing|ctest|cargo test|pytest|unit tests", re.I)
+JOKE = re.compile(r"ai hallucination|doesn'?t work|does not work|joke repo|meme", re.I)
+README_NAME = re.compile(r"readme(\.[a-z0-9]+)?", re.I)
+
+
+class RateLimited(Exception):
+    """A host's API limit is used up: what's left is screened next run."""
+
+
+def read_settings(*names):
+    """{name: value} for these settings in config.env, read the way the shell scripts read it."""
+    path = os.environ.get("GITREFLECTOR_CONFIG", "/etc/gitreflector/config.env")
+    script = 'set -a; . "$1" >/dev/null; shift; for n; do printf "%s=%s\\0" "$n" "${!n}"; done'
+    try:
+        out = subprocess.run([shutil.which("bash") or "bash", "-c", script, "config", path, *names],
+                             capture_output=True, check=True).stdout
+    except (OSError, subprocess.CalledProcessError):
+        out = b""
+    return dict(kv.split("=", 1) for kv in out.decode("utf-8", "replace").split("\0") if "=" in kv)
+
+
+# The screen's rules and their defaults (port-watch's scout's numbers), each a setting in
+# config.env; 0 turns that rule off.
+SCREEN_RULES = {
+    "SCREEN_MIN_SUBSTANCE": 35,      # least substance score (0-100) a repo needs
+    "SCREEN_MIN_README": 400,        # least characters in its README
+    "SCREEN_FORK_MIN_STARS": 10,     # least stars a fork needs (unless forks were asked for)
+    "SCREEN_MIN_STARS": 0,           # least stars any repo needs (not one of the scout's: off unless set)
+    "SCREEN_PASS_STARS": 100,        # this many stars skips the README and substance rules (not the scout's:
+                                     # its scoring is tuned to its topic, and turns away real projects with short READMEs)
+    "SCREEN_CLONES": 3,              # this many new repos with one description, or one name without code: a clone network
+    "SCREEN_COPY_PERCENT": 60,       # README this much the same as another found with it: a copy
+    "SCREEN_SAME_NAME_PERCENT": 30,  # ... or this much the same as a same-named mirror here
+    "SCREEN_LURES": 1,               # 1: turn away names and descriptions that promise a download
+}
+
+
+def screen_settings():
+    """(screen sources?, {rule: number}) from SOURCE_SCREEN (default 1) and SCREEN_RULES in config.env."""
+    c = read_settings("SOURCE_SCREEN", *SCREEN_RULES)
+    rules = {}
+    for k, default in SCREEN_RULES.items():
+        v = (c.get(k) or "").strip()
+        rules[k] = int(v) if v.isdigit() else default
+    return (c.get("SOURCE_SCREEN") or "1").strip() != "0", rules
+
+
+def without_screen(address):
+    """(address, its ?screen= choice or None): screen=0 or screen=1 on a source's address
+    turns screening off or on for that source alone, and is taken off before it's read."""
+    base, q, query = address.partition("?")
+    if not q:
+        return address, None
+    keep, choice = [], None
+    for kv in query.split("&"):
+        k, _, v = kv.partition("=")
+        if k == "screen":
+            choice = v.lower() not in ("0", "false", "no", "off")
+        elif kv:
+            keep.append(kv)
+    return base + ("?" + "&".join(keep) if keep else ""), choice
+
+
+def api_get(url, headers, raw=False):
+    """JSON (or text, with raw) at an API address; None when it isn't there (404, 409 for an
+    empty repo, 410, 451) or isn't JSON. Raises RateLimited, or OSError for other failures."""
+    req = urllib.request.Request(url, headers={"User-Agent": "git-reflector (repo screening)", **headers})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            body = r.read(4 * 1024 * 1024).decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        left = e.headers.get("X-RateLimit-Remaining") or e.headers.get("RateLimit-Remaining")
+        if e.code == 429 or (e.code == 403 and left == "0"):
+            raise RateLimited(urlsplit(url).netloc)
+        if e.code in (404, 409, 410, 451):
+            return None
+        raise OSError(f"{urlsplit(url).netloc} answered {e.code}")
+    if raw:
+        return body
+    try:
+        return json.loads(body)
+    except ValueError:
+        return None
+
+
+def repo_info(url, since, hosts):
+    """What the screen needs to know about a repo, from its host's API: name, description,
+    language, size (KB, or None), stars, fork, created, pushed, readme and commits (in the week
+    to since, or None). GitHub, GitLab (gitlab.com and GITLAB_HOSTS) and Gitea or Forgejo
+    sites are asked; None for a host whose API can't be read, or a repo it doesn't have.
+    hosts: (github_settings(), gitlab_settings()). Raises RateLimited or OSError."""
+    (api, web, token), (gl_tokens, gl_hosts) = hosts
+    u = urlsplit(url)
+    host = u.netloc.lower()
+    parts = [p for p in u.path.split("/") if p]
+    owner, name = parts[-2], parts[-1]
+    q = urllib.parse.quote
+    if host in {"github.com", "www.github.com", web}:
+        if len(parts) != 2:
+            return None
+        h = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
+        if token:
+            h["Authorization"] = f"Bearer {token}"
+        base = f"{api}/repos/{q(owner)}/{q(name)}"
+        d = api_get(base, h)
+        if not isinstance(d, dict):
+            return None
+        br = d.get("default_branch") or ""
+        readme = api_get(f"{base}/readme" + (f"?ref={q(br)}" if br else ""),
+                         {**h, "Accept": "application/vnd.github.raw+json"}, raw=True) or ""
+        c = api_get(f"{base}/commits?" + urllib.parse.urlencode({"since": since, "per_page": 100, **({"sha": br} if br else {})}), h)
+        return {"name": d.get("name") or name, "description": d.get("description") or "", "language": d.get("language"),
+                "size": d.get("size") or 0, "stars": d.get("stargazers_count") or 0, "fork": bool(d.get("fork")),
+                "created": d.get("created_at") or "", "pushed": d.get("pushed_at") or "", "readme": readme,
+                "commits": len(c) if isinstance(c, list) else None}
+    if host in gl_hosts:
+        h = {"Accept": "application/json"}
+        if gl_tokens.get(host) or gl_tokens.get("*"):
+            h["PRIVATE-TOKEN"] = gl_tokens.get(host) or gl_tokens.get("*")
+        api4 = f"{u.scheme}://{u.netloc}/api/v4"
+        d = api_get(f"{api4}/projects/{q('/'.join(parts), safe='')}", h)
+        if not isinstance(d, dict) or "id" not in d:
+            return None
+        base, br = f"{api4}/projects/{d['id']}", d.get("default_branch") or ""
+        langs = api_get(f"{base}/languages", h)
+        readme = ""
+        ru = d.get("readme_url") or ""
+        if br and f"/-/blob/{br}/" in ru:
+            path = ru.split(f"/-/blob/{br}/", 1)[1]
+            readme = api_get(f"{base}/repository/files/{q(path, safe='')}/raw?ref={q(br)}", h, raw=True) or ""
+        c = api_get(f"{base}/repository/commits?" + urllib.parse.urlencode({"since": since, "per_page": 100, "ref_name": br}), h) if br else None
+        return {"name": d.get("path") or name, "description": d.get("description") or "",
+                "language": max(langs, key=langs.get) if isinstance(langs, dict) and langs else None,
+                "size": None, "stars": d.get("star_count") or 0, "fork": bool(d.get("forked_from_project")),
+                "created": d.get("created_at") or "", "pushed": d.get("last_activity_at") or "", "readme": readme,
+                "commits": len(c) if isinstance(c, list) else None}
+    if len(parts) != 2 or host in ("bitbucket.org", "www.bitbucket.org"):
+        return None
+    try:   # Gitea and Forgejo; any other site has no such API, and its repos pass unscreened
+        base = f"{u.scheme}://{u.netloc}/api/v1/repos/{q(owner)}/{q(name)}"
+        h = {"Accept": "application/json"}
+        d = api_get(base, h)
+        if not isinstance(d, dict) or "full_name" not in d:
+            return None
+        br = d.get("default_branch") or ""
+        ref = f"?ref={q(br)}" if br else ""
+        files = api_get(f"{base}/contents{ref}", h)
+        readme = ""
+        for f in files if isinstance(files, list) else []:
+            if isinstance(f, dict) and f.get("type") == "file" and README_NAME.fullmatch(str(f.get("name"))):
+                readme = api_get(f"{base}/raw/{q(f['name'])}{ref}", h, raw=True) or ""
+                break
+        lang = d.get("language")
+        if not lang:
+            langs = api_get(f"{base}/languages", h)
+            lang = max(langs, key=langs.get) if isinstance(langs, dict) and langs else None
+        c = api_get(f"{base}/commits?" + urllib.parse.urlencode({"since": since, "limit": 50, "stat": "false",
+                                                                  "verification": "false", "files": "false",
+                                                                  **({"sha": br} if br else {})}), h)
+        return {"name": d.get("name") or name, "description": d.get("description") or "", "language": lang,
+                "size": d.get("size"), "stars": d.get("stars_count") or 0, "fork": bool(d.get("fork")),
+                "created": d.get("created_at") or "", "pushed": d.get("updated_at") or "", "readme": readme,
+                "commits": len(c) if isinstance(c, list) else None}
+    except OSError:
+        return None
+
+
+def substance(info):
+    """0-100: how much real work a repo shows, scored as the scout scores it, with words any
+    project's README uses for building and using it in place of the scout's topic terms."""
+    text = info["readme"]
+    score = 10 if info["language"] else 0
+    if info["size"] is not None:
+        score += 8 * (info["size"] > 300) + 6 * (info["size"] > 2000)
+    score += 8 * (len(text) > 1500) + 6 * (len(text) > 6000)
+    hits = {m.group(0).lower()[:5] for m in DEPTH.finditer(text)}
+    score += min(30, 3 * len(hits))
+    score += 8 * bool(STATUS_TABLE.search(text)) + 7 * bool(TESTS.search(text))
+    if info["commits"] is not None:
+        score += min(15, info["commits"])
+    if re.search(r"download|installer", text, re.I) and len(hits) < 3:
+        score -= 25
+    if JOKE.search(text):
+        score -= 20
+    return max(0, min(100, score))
+
+
+def shingles(text):
+    """Every run of 5 words in a text, lowered: two READMEs that share most of them are copies."""
+    w = re.sub(r"[^a-z0-9]+", " ", str(text or "").lower()).split()
+    return {" ".join(w[i:i + 5]) for i in range(len(w) - 4)}
+
+
+def overlap(a, b):
+    """The share of the smaller set's shingles the other has too (0 when either is empty)."""
+    if not a or not b:
+        return 0
+    small, big = (a, b) if len(a) <= len(b) else (b, a)
+    return sum(1 for x in small if x in big) / len(small)
+
+
+def mirror_readme(path):
+    """The README on a mirror's default branch (its first 1 MB), or ""."""
+    git = ["git", "--git-dir", str(path)]
+    p = subprocess.run([*git, "ls-tree", "--name-only", "HEAD"], capture_output=True)
+    for n in p.stdout.decode("utf-8", "replace").splitlines():
+        if README_NAME.fullmatch(n):
+            b = subprocess.run([*git, "cat-file", "blob", f"HEAD:{n}"], capture_output=True).stdout
+            return b[:1024 * 1024].decode("utf-8", "replace")
+    return ""
+
+
+def screen_batch(infos, forks_ok, mirrors, active, rules):
+    """{url: why it's screened out, or None} for repos looked up together (infos: {url: info}),
+    by the scout's rules. Some need the whole batch: a description on three or more repos (the
+    oldest is the one copied, and passes), one name under three or more owners, and a README
+    that is mostly another one's (the older one passes). active: owner/repo (lowered) of every
+    repo the list still fetches, so a same-named mirror here can be compared. rules: SCREEN_RULES
+    numbers (0 turns a rule off)."""
+    least, clones = rules["SCREEN_MIN_SUBSTANCE"], rules["SCREEN_CLONES"]
+    copy_pct, same_pct = rules["SCREEN_COPY_PERCENT"] / 100, rules["SCREEN_SAME_NAME_PERCENT"] / 100
+    min_readme, fork_stars = rules["SCREEN_MIN_README"], rules["SCREEN_FORK_MIN_STARS"]
+    key = {u: normalize(u)[1] for u in infos}
+    here = {}   # repo name (lowered) -> the mirrors here by that name, still fetched
+    for p in mirrors.glob("*/*.git"):
+        if not p.name.endswith(".wiki.git") and f"{p.parent.name}/{p.name[:-4]}".lower() in active:
+            here.setdefault(p.name[:-4].lower(), []).append((f"{p.parent.name}/{p.name[:-4]}", p))
+    by_desc = {}
+    for u, i in infos.items():
+        d = re.sub(r"[^a-z0-9]+", " ", i["description"].lower()).strip()
+        if len(d) > 25:
+            by_desc.setdefault(d, []).append(u)
+    originals = {min(us, key=lambda u: infos[u]["created"] or "9") for us in by_desc.values()}
+    owners = {}
+    for u in infos:
+        o, n = key[u].lower().split("/")
+        if n not in here:   # a name already here is the same-name check's to judge
+            owners.setdefault(n, set()).add(o)
+    sh = {u: shingles(i["readme"]) for u, i in infos.items()}
+    seen_readme = {}
+    out = {}
+    for u, i in infos.items():
+        name = key[u].split("/")[1]
+        readme = i["readme"].strip()
+        d = re.sub(r"[^a-z0-9]+", " ", i["description"].lower()).strip()
+        sub = substance(i)
+        why = None
+        if rules["SCREEN_LURES"] and SPAM_NAME.search(name):
+            why = "download lure (its name)"
+        elif clones and len(d) > 25 and len(by_desc[d]) >= clones and u not in originals:
+            why = f"clone network (the same description on {len(by_desc[d])} repos)"
+        elif rules["SCREEN_LURES"] and SPAM_DESC.search(i["description"]):
+            why = "download lure (its description)"
+        elif i["fork"] and i["stars"] < fork_stars and not forks_ok.get(u):
+            why = f"fork with {i['stars']} stars (needs {fork_stars})"
+        elif i["stars"] < rules["SCREEN_MIN_STARS"]:
+            why = f"{i['stars']} stars (needs {rules['SCREEN_MIN_STARS']})"
+        if not why and same_pct:
+            for other, path in here.get(name.lower(), []):
+                if other.lower() == key[u].lower():
+                    continue
+                if path not in seen_readme:
+                    seen_readme[path] = shingles(mirror_readme(path))
+                o = overlap(sh[u], seen_readme[path])
+                # The scout counts a same-named repo with barely a README as a copy too. It also
+                # does when it can't read the tracked one's README; here that passes, since
+                # common names (docs, dotfiles) are mirrored many times over.
+                if o >= same_pct or len(readme) < min_readme:
+                    why = f"copy of {other} here" + (f" ({round(o * 100)}% the same README)" if o else "")
+                    break
+        if not why and copy_pct:
+            for v in infos:
+                if v != u and (infos[v]["created"] or "9") < (i["created"] or "9") and overlap(sh[u], sh[v]) >= copy_pct:
+                    why = f"copy of {key[v]} ({round(overlap(sh[u], sh[v]) * 100)}% the same README)"
+                    break
+        if not why and clones and len(owners.get(name.lower(), ())) >= clones and (i["language"] in (None, "HTML") or sub < least):
+            why = f"clone network (the same name under {len(owners[name.lower()])} owners)"
+        if not why and name == ".github":
+            why = "organization profile, not a project"
+        popular = rules["SCREEN_PASS_STARS"] and i["stars"] >= rules["SCREEN_PASS_STARS"]
+        if not why and not popular and len(readme) < min_readme:
+            why = f"no real README (under {min_readme} characters)"
+        if not why and not popular and sub < least:
+            why = f"thin (substance {sub}, needs {least})"
+        out[u] = why
+    return out
+
+
+def screened_path():
+    return config()[2].parent / "screened.json"
+
+
+def load_screened():
+    """{host/owner/repo lowered: {why, at, pushed, from}} for repos the screen turned away."""
+    try:
+        data = json.loads(screened_path().read_text("utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_screened(data):
+    path = screened_path()
+    if not path.parent.is_dir():
+        return
+    if len(data) > SCREENED_KEEP:
+        data = dict(sorted(data.items(), key=lambda kv: kv[1].get("at", ""))[-SCREENED_KEEP:])
+    tmp = path.with_name(path.name + ".tmp")
+    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+        json.dump(data, f, indent=1, sort_keys=True)
+        f.write("\n")
+    os.chmod(tmp, 0o644)
+    try:   # run as root (the hourly service, sudo): keep it the state folder owner's
+        st = path.parent.stat()
+        if hasattr(os, "geteuid") and os.geteuid() == 0:
+            os.chown(tmp, st.st_uid, st.st_gid)
+    except OSError:
+        pass
+    os.replace(tmp, path)
+
+
+def screen_key(url):
+    return url.split("://", 1)[-1].lower()
+
+
+def screen(urls, forks_ok, origin, have, mirrors, rules, limit, quiet, dry):
+    """Runs the screen over new repos from sources. Returns (passed, turned away, left for
+    the next run, how many were turned away this time rather than skipped as before): repos the host's API can't tell about pass, as do ones the screen has no
+    API for. A repo turned away within RECHECK_DAYS is skipped without asking again; after
+    that it is looked up again, and screened afresh only if it was pushed since."""
+    state = load_screened()
+    now = datetime.now(timezone.utc)
+    stamp = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+    since = (now - timedelta(days=7)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    fresh, away = [], []
+    for u in urls:
+        old = state.get(screen_key(u))
+        if old and old.get("at", "") > (now - timedelta(days=RECHECK_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ"):
+            away.append(u)
+            if not quiet:
+                print(f"SKIP  {u}: screened out {old.get('at', '')[:10]}: {old.get('why')}; add it by hand to take it anyway")
+        else:
+            fresh.append(u)
+    cap = min(SCREEN_PER_RUN, max(3 * limit, 30)) if limit else SCREEN_PER_RUN
+    todo, later = fresh[:cap], fresh[cap:]
+    hosts = (github_settings(), gitlab_settings())
+
+    def look(u):
+        try:
+            return "ok", repo_info(u, since, hosts)
+        except RateLimited as e:
+            return "limit", str(e)
+        except OSError as e:
+            return "error", str(e)
+    with ThreadPoolExecutor(4) as pool:
+        answers = dict(zip(todo, pool.map(look, todo)))
+    infos, passed, limited, newly = {}, [], set(), 0
+    for u in todo:
+        kind, got = answers[u]
+        if kind == "ok" and got is None:
+            passed.append(u)   # nothing to screen it with: as before
+            if not quiet:
+                print(f"note  {u}: not screened (no API on its host to ask)")
+        elif kind == "ok":
+            old = state.get(screen_key(u))
+            if old and got["pushed"] and got["pushed"] <= old.get("pushed", ""):
+                old["at"] = stamp   # nothing new pushed: still out, look again next week
+                away.append(u)
+                continue
+            infos[u] = got
+        else:
+            later.append(u)
+            if kind == "limit":
+                limited.add(got)
+            elif not quiet:
+                print(f"note  {u}: couldn't be screened ({got}); tried again next run")
+    verdict = screen_batch(infos, forks_ok, mirrors, {k for k, v in have.items() if v[2]}, rules) if infos else {}
+    for u in todo:
+        if u not in infos:
+            continue
+        if verdict[u]:
+            away.append(u)
+            newly += 1
+            state[screen_key(u)] = {"why": verdict[u], "at": stamp, "pushed": infos[u]["pushed"], "from": origin.get(u) or ""}
+            if not quiet:
+                print(f"SKIP  {u}: screened out: {verdict[u]}")
+        else:
+            passed.append(u)
+            state.pop(screen_key(u), None)
+    if limited:
+        print(f"the API limit of {', '.join(sorted(limited))} is used up; the rest are screened next run"
+              + ("" if github_settings()[2] else " (a token in GITHUB_TOKEN_FILE raises GitHub's)"))
+    if not dry:
+        try:
+            save_screened(state)
+        except OSError as e:
+            print(f"note: couldn't save {screened_path()}: {e}", file=sys.stderr)
+    keep = set(passed)
+    return [u for u in urls if u in keep], away, later, newly
+
+
+def list_screened():
+    """--screened: the repos the screen turned away, newest first."""
+    state = load_screened()
+    if not state:
+        print(f"nothing screened out (no entries in {screened_path()})")
+        return 0
+    print(f"# {len(state)} repos screened out ({screened_path()}). To take one anyway: sudo gitreflector-add URL")
+    for k, v in sorted(state.items(), key=lambda kv: kv[1].get("at", ""), reverse=True):
+        print(f"{v.get('at', '')[:10]}  https://{k}  # {v.get('why')}" + (f" (from {v['from']})" if v.get("from") else ""))
+    return 0
+
+
 def listed(path):
     """{owner/repo lowered: (line number, url, still active)} for every address in the list,
     including commented-out ones (repos gone upstream are kept as comments)."""
@@ -928,6 +1432,7 @@ def main(argv):
     items, files, category, check, dry, now, everything = [], [], None, False, False, False, False
     sources, quiet, limit, origin, trim = [], False, 0, {}, False
     forks, archived, take_ignored, report = False, True, False, False
+    screen_cli, screen_of, forks_of = None, {}, {}
     args = iter(argv)
     for a in args:
         if a in ("-f", "--file", "-c", "--category", "--from", "-u", "--user", "--org", "--gitlab"):
@@ -957,6 +1462,12 @@ def main(argv):
             take_ignored = True
         elif a == "--rejected":
             report = True
+        elif a == "--screen":
+            screen_cli = True
+        elif a == "--no-screen":
+            screen_cli = False
+        elif a == "--screened":
+            return list_screened()
         elif a == "--no-archived":
             archived = False
         elif a == "--check":
@@ -994,11 +1505,18 @@ def main(argv):
     if report:
         return report_rejected(sources)
     failed_sources = 0
+    screen_default, screen_rules = screen_settings() if sources or screen_cli else (False, dict(SCREEN_RULES))
     for src in sources:
         address, _, keys_wanted = src.partition("#")
+        address, screen_here = without_screen(address)
+        screen_here = screen_cli if screen_cli is not None else screen_here if screen_here is not None else screen_default
+        query = dict(kv.partition("=")[::2] for kv in urlsplit(address).query.split("&") if kv)
+        forks_here = forks or query.get("forks") in ("1", "true", "yes")
         try:
             left = None
-            got = github_repos(address, forks, archived)
+            got = github_search(address)
+            if got is None:
+                got = github_repos(address, forks, archived)
             if got is None:
                 got = gitlab_repos(address, forks, archived)
             if got is not None:
@@ -1018,6 +1536,8 @@ def main(argv):
               + ("; --forks takes forks" if left.get("forks") else "") + ")" if skipped and not quiet else ""))
         for u in got:
             origin.setdefault(u, src)
+            screen_of.setdefault(u, screen_here)
+            forks_of.setdefault(u, forks_here)
         items.extend(got)
         check = True
     if sources and not items:
@@ -1087,7 +1607,22 @@ def main(argv):
         have[key.lower()] = (0, url, True)
         new.append(url)
         origin[url] = origin.get(item)
+        screen_of[url] = screen_of.get(item, screen_cli is True)   # by hand: only with --screen
+        forks_of[url] = forks_of.get(item, True)
         keys.append(key)
+    if any(screen_of.get(u) for u in new):   # port-watch's checks, before anything asks the host
+        passed, away, later, newly = screen([u for u in new if screen_of.get(u)], forks_of, origin, have, mirrors,
+                                     screen_rules, limit, quiet, dry)
+        out = set(away) | set(later)
+        if quiet and newly:   # the hourly run: ones turned away before are not news
+            print(f"{newly} named repos screened out (gitreflector-add --screened lists them and why)")
+        if later:
+            print(f"{len(later)} named repos left to screen next run")
+        new = [u for u in new if u not in out]
+        cut = {normalize(u)[1] for u in out}
+        for k in cut:
+            have.pop(k.lower(), None)
+        keys = [k for k in keys if k not in cut]
     folded = []   # (url, owner/repo, copy kept): copies saved in a mirror here, never cloned
     if (check or trim) and new:   # ask the hosts, 8 at a time
         with ThreadPoolExecutor(8) as pool:
