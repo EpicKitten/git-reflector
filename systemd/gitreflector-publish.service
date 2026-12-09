@@ -14,6 +14,10 @@ IOSchedulingClass=idle
 # A first torrent of a big mirror can checksum for hours; nothing waits on it
 TimeoutStartSec=6h
 TimeoutStopSec=30s
+# Count disk and network use too, so systemd's "Consumed ..." line at the end of each run
+# says how much was read from and written to disk, and received and sent
+IOAccounting=yes
+IPAccounting=yes
 # In order: gitreflector-github (GitHub releases, issues and repo info), gitreflector-tree,
 # gitreflector-stats, gitreflector-torrent. It logs each step as it starts and ends, and a
 # PUBLISH DONE banner at the end. A failed archive, tree or stats step doesn't stop it; the

@@ -344,6 +344,16 @@ if grep -qE '^ExecStartPost=\+-[^ ]*systemctl start --no-block gitreflector-publ
     echo "    the sync's log now ends with a line saying whether the publish run was started"
 fi
 sed -i -E 's/^Description=Sync Git mirrors( \(|, ).*/Description=git-reflector sync: fetch the mirrors, then start the publish run/' "$UNIT"
+# Disk and network use in systemd's "Consumed ..." line at the end of each run. Added
+# once, before the sandboxing lines; a setting the operator already has is left alone.
+if ! grep -qE '^(IOAccounting|IPAccounting)=' "$UNIT"; then
+    sed -i 's|^NoNewPrivileges=yes$|# Count disk and network use too, so systemd'"'"'s "Consumed ..." line at the end of each run\n# says how much was read from and written to disk, and received and sent\nIOAccounting=yes\nIPAccounting=yes\n\n&|' "$UNIT"
+    if grep -q '^IOAccounting=yes$' "$UNIT"; then
+        echo "    systemd's last line for each sync now also shows disk and network use"
+    else
+        echo "!!  could not add disk and network accounting to $UNIT (no NoNewPrivileges=yes line)"
+    fi
+fi
 # The service may only write where ReadWritePaths says; add each folder unless it's inside one
 for need in "$TREE_ROOT" "$ARCHIVE_ROOT"; do
     covered=0
