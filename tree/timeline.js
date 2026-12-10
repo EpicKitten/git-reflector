@@ -777,6 +777,7 @@ $("jump").addEventListener("change", (e) => {
   if (m) { seek(m.v); announce(m.text, m.kind); if (!playing) holdBanners(); }
 });
 for (const m of ["default", "all"]) $(`mode-${m}`).addEventListener("click", () => { opts.mode = m; load(); });
+searchable($("project"));
 $("project").addEventListener("change", (e) => { if (e.target.value !== "*") { opts.repos = e.target.value ? [e.target.value] : []; load(); } });
 document.addEventListener("keydown", (e) => {
   if (e.ctrlKey || e.metaKey || e.altKey || /SELECT|TEXTAREA/.test(document.activeElement.tagName)) return;

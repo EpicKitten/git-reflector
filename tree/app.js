@@ -540,6 +540,7 @@ $("refresh").addEventListener("click", async () => { $("refresh").hidden = true;
 // Opening the details narrows the tree column, so check again whenever its size changes.
 new ResizeObserver(revealLane).observe($("graph-scroll"));
 $("rows").addEventListener("scroll", () => { drawRows(); fill(); });
+searchable($("go-dead"), { jump: true, hint: "Search dead repos" });
 $("go-dead").addEventListener("change", (e) => { const id = e.target.value; e.target.value = ""; if (id) jumpToDead(id); });
 $("go-event").addEventListener("change", (e) => { const id = e.target.value; e.target.value = ""; if (id) jumpTo(id); });
 $("graph-scroll").addEventListener("scroll", (e) => $("log").style.setProperty("--gx", `${e.target.scrollLeft}px`));

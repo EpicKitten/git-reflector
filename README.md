@@ -834,6 +834,9 @@ new commits (on a big site this takes hours; cgit doesn't wait for it):
 - **Timeline** (`/timeline/`): commits played back over time
 - **Contributors** (`/contributors/`): lines added and removed per person
 
+The menus that list repos (projects, and dead repos) have a search box: type any part of an
+owner or repo name.
+
 Commit links open in cgit (`CGIT_URL`, linked by path when it is this server's own, so
 visitors stay on their domain). Gone projects and archived work are marked. Repos carrying the same work are spotted even
 under new hashes (same author, time and message) and labelled **same as**, **copy of** or
