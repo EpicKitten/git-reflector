@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The publish run (gitreflector-publish.service, started when each hourly sync ends):
-#   1. gitreflector-github   save GitHub releases, issues and repo info (the repo archive)
+#   1. gitreflector-github   save releases, issues and repo info from the git hosts (the repo archive)
 #   2. gitreflector-tree     build the tree view, timeline and contributors pages
 #   3. gitreflector-stats    write the stats page's data
 # in that order. Each step logs a line as it starts and as it ends (how long it took, and

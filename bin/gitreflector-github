@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Saves what git does not carry, from the GitHub API: release files, issues and
-pull request discussions, repo details and forks. Runs after each sync for at most
+"""Saves what git does not carry, from the API of GitHub and of Forgejo and Gitea sites
+(Codeberg too): release files, issues and pull request discussions, repo details and
+forks. Runs after each sync for at most
 GITHUB_MAX_MINUTES and carries on where it stopped next time, so a first pass over
 hundreds of repos is spread over several runs instead of holding up the hourly job.
 
@@ -10,6 +11,7 @@ time, with the time left. A file cut off by the time limit is resumed next run.
 
   gitreflector-github                # run by gitreflector-publish.service after the sync
   gitreflector-github owner/repo ... # just these repos, now, whatever their schedule
+                                     # (from the host repos.txt has them on, or GitHub)
 
 Writes to ARCHIVE_ROOT (default /srv/archive), served at /archive/:
   index.json                    every repo with its counts, read by the archive page
@@ -18,7 +20,7 @@ Writes to ARCHIVE_ROOT (default /srv/archive), served at /archive/:
   <owner>/<repo>/releases/<tag>/<file>   the release files themselves
   <owner>/<repo>/issues.json    issues and pull requests, with their comments
   <owner>/<repo>/forks.json     forks, most recently pushed first
-  <owner>/<repo>/rescue.json    once a repo is gone from GitHub: which forks still
+  <owner>/<repo>/rescue.json    once a repo is gone from its host: which forks still
                                 have it, and how many commits they have that the last
                                 backup lacks (their branches are fetched into the
                                 mirror under refs/forks/<fork owner>/)
@@ -31,8 +33,14 @@ A token (GITHUB_TOKEN_FILE, read-only access to public repos is enough) raises
 GitHub's limit from 60 to 5000 requests an hour. Answers that did not change since
 the last check (ETag) do not count against it, so after the first pass a daily
 check of every repo costs little.
+
+Forgejo and Gitea sites are recognized by their API (/api/v1/version) and need no token.
+ARCHIVE_FORGEJO=0 leaves them out. Repos on other hosts (GitLab, ...) are skipped.
+When repos.txt names another host for a repo than last time, what the old host had is
+put aside under <owner>/<repo>/releases/~<old host>/, so the two are never mixed up.
 """
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -45,7 +53,9 @@ import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from pathlib import Path
+from urllib.parse import urlsplit
 
 ENV = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"}
 SAFE = re.compile(r"[^A-Za-z0-9._+@=-]")
@@ -61,6 +71,16 @@ BIG_FILE = 50 << 20
 # A release file the host answered 404, 410 or 451 for is tried again only this often
 # (seconds), not every run: it is usually gone for good, but may come back
 UNAVAILABLE_RETRY = 24 * 3600
+# The host of every repo saved before other hosts than GitHub were archived
+GITHUB = "https://github.com"
+# A site that doesn't answer this many times in a row is left alone for the rest of the run
+HOST_TRIES = 3
+# Forgejo and Gitea: items asked for per page, the most items read as one stretch of time,
+# and the largest answer taken
+FORGE_PAGE = 50
+FORGE_WINDOW = 1000
+FORGE_ANSWER = 64 << 20
+FORK_NAME = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 
 
 class RateLimited(Exception):
@@ -69,6 +89,10 @@ class RateLimited(Exception):
 
 class OutOfTime(Exception):
     pass
+
+
+class HostDown(RuntimeError):
+    """The host itself doesn't answer, not just one address on it."""
 
 
 def log(msg):
@@ -84,7 +108,8 @@ def config():
     path = os.environ.get("GITREFLECTOR_CONFIG", "/etc/gitreflector/config.env")
     names = ["MIRROR_ROOT", "STATE_DIR", "REPO_LIST", "ARCHIVE_ROOT", "GITHUB_TOKEN_FILE", "GITHUB_API", "GITHUB_WEB",
              "GITHUB_EVERY_HOURS", "GITHUB_MAX_MINUTES", "SAVE_RELEASES", "SAVE_ISSUES", "SAVE_FORKS",
-             "RELEASE_MAX_MB", "GITHUB_DOWNLOAD_JOBS", "MIN_FREE_MB", "MIN_FREE_PERCENT", "FORK_RESCUE", "FETCH_TIMEOUT"]
+             "RELEASE_MAX_MB", "GITHUB_DOWNLOAD_JOBS", "MIN_FREE_MB", "MIN_FREE_PERCENT", "FORK_RESCUE", "FETCH_TIMEOUT",
+             "ARCHIVE_FORGEJO"]
     script = 'set -a; . "$1" >/dev/null; shift; for n; do printf "%s=%s\\0" "$n" "${!n}"; done'
     bash = shutil.which("bash") or "bash"
     out = subprocess.run([bash, "-c", script, "config", path, *names], capture_output=True, check=True).stdout
@@ -108,11 +133,13 @@ def config():
         "repos": Path(c.get("REPO_LIST") or "/etc/gitreflector/repos.txt"),
         "out": Path(c.get("ARCHIVE_ROOT") or "/srv/archive"),
         "state": state / "github" / "state.json",
+        "hosts": state / "github" / "hosts.json",
         "events": state / "events.tsv",
         "gone": state / "gone",
         "api": (c.get("GITHUB_API") or "https://api.github.com").rstrip("/"),
         "web": (c.get("GITHUB_WEB") or "https://github.com").rstrip("/"),
         "token": token,
+        "forgejo": (c.get("ARCHIVE_FORGEJO") or "1") != "0",
         "every": num("GITHUB_EVERY_HOURS", 24) * 3600,
         "minutes": num("GITHUB_MAX_MINUTES", 15),
         "releases": c.get("SAVE_RELEASES", "1") != "0",
@@ -164,19 +191,28 @@ def safe_name(text):
 
 
 def listed_repos(path):
-    """owner/repo for every github.com URL in repos.txt, in file order."""
-    out = []
+    """{owner/repo: address of its host} for every URL in repos.txt, in file order. The
+    first line wins when two hosts have the same owner/repo: they share one mirror."""
+    out = {}
     for line in path.read_text("utf-8", "replace").splitlines():
         url = re.sub(r"\s", "", line.split("#", 1)[0])
-        m = re.match(r"^https?://(?:www\.)?github\.com/([A-Za-z0-9-]+)/([A-Za-z0-9._-]+?)(?:\.git)?/?$", url)
-        if m and m.group(0) and f"{m.group(1)}/{m.group(2)}" not in out:
-            out.append(f"{m.group(1)}/{m.group(2)}")
+        m = re.match(r"^(https?)://([A-Za-z0-9.-]+(?::\d+)?)/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?$", url)
+        if not m or {m.group(3), m.group(4)} & {".", ".."}:
+            continue
+        host = m.group(2).lower()
+        base = GITHUB if host in ("github.com", "www.github.com") else f"{m.group(1)}://{host}"
+        out.setdefault(f"{m.group(3)}/{m.group(4)}", base)
     return out
 
 
 class Api:
-    def __init__(self, cfg, deadline):
-        self.base, self.token, self.deadline = cfg["api"], cfg["token"], deadline
+    """GitHub's API."""
+    forge = False
+    deadline = float("inf")   # when this run must stop, the same for every host
+
+    def __init__(self, cfg):
+        self.base, self.token = cfg["api"], cfg["token"]
+        self.home, self.web, self.label = GITHUB, cfg["web"], "GitHub"
         self.remaining, self.reset, self.calls = None, 0, 0
 
     def check_time(self):
@@ -221,6 +257,10 @@ class Api:
         reset = f", resets {datetime.fromtimestamp(self.reset, timezone.utc):%H:%M} UTC" if self.reset else ""
         return f"rate limit {self.remaining} left{reset}"
 
+    def limit_reached(self):
+        reset = f"; it resets at {datetime.fromtimestamp(self.reset, timezone.utc):%H:%M} UTC" if self.reset else ""
+        return f"{self.label} rate limit reached{reset}"
+
     def note(self, headers):
         if headers and headers.get("X-RateLimit-Remaining") is not None:
             self.remaining = int(headers["X-RateLimit-Remaining"])
@@ -250,9 +290,142 @@ class Api:
         return items, etag
 
 
+class ForgeApi(Api):
+    """The API of one Forgejo or Gitea site. Addresses and answers are GitHub's with a few
+    other names, which clean() puts right; paging and "since" work differently."""
+    forge = True
+
+    def __init__(self, base):
+        self.base, self.token = base + "/api/v1", ""
+        self.home, self.web, self.label = base, base, urlsplit(base).netloc
+        self.remaining, self.reset, self.calls = None, 0, 0
+        self.clock = 0   # the site's own time, from its last answer
+
+    def limit_text(self):
+        return f"{self.calls} requests to {self.label}"
+
+    def fetch(self, path):
+        """(status, parsed JSON or None, headers)."""
+        self.check_time()
+        self.calls += 1
+        url = self.base + path
+        req = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": "git-reflector"})
+        try:
+            with urllib.request.urlopen(req, timeout=60) as r:
+                body = r.read(FORGE_ANSWER + 1)
+                if len(body) > FORGE_ANSWER:
+                    raise RuntimeError(f"GET {url}: the answer is over {FORGE_ANSWER >> 20} MB")
+                try:
+                    self.clock = int(parsedate_to_datetime(r.headers.get("Date") or "").timestamp())
+                except (TypeError, ValueError):
+                    self.clock = int(time.time())
+                return r.status, json.loads(body or b"null"), r.headers
+        except urllib.error.HTTPError as e:
+            if e.code == 429:
+                raise RateLimited()
+            if e.code in (404, 410, 451):
+                return e.code, None, e.headers
+            raise (HostDown if e.code in (502, 503, 504) else RuntimeError)(f"GET {url}: HTTP {e.code}")
+        except ValueError as e:
+            raise RuntimeError(f"GET {url}: {e}")
+        except (OSError, http.client.HTTPException) as e:   # no connection, a timeout, cut off
+            raise HostDown(f"GET {url}: {e}")
+
+    def is_forge(self):
+        """Whether the site is Forgejo or Gitea: they answer this with {"version": "..."}."""
+        try:
+            data = self.fetch("/version")[1]
+        except HostDown:
+            raise
+        except RuntimeError:
+            return False
+        return isinstance(data, dict) and "version" in data
+
+    @staticmethod
+    def clean(x):
+        """A repo's details under GitHub's names. The API has no time of the last push, only
+        of the last change."""
+        return {**x, "stargazers_count": x.get("stars_count"), "homepage": x.get("website"),
+                "pushed_at": x.get("updated_at")}
+
+    def get(self, path, etag=None):
+        status, data, _ = self.fetch(path)
+        return status, self.clean(data) if isinstance(data, dict) else data, None, None
+
+    def pages(self, path, etag=None):
+        """Every item of a list. A page that fails stops the repo, so nothing is marked as
+        removed because it was on a page that didn't arrive."""
+        path = path.split("?")[0]
+        items, page, last = [], 1, None
+        while True:
+            status, data, headers = self.fetch(f"{path}?limit={FORGE_PAGE}&page={page}")
+            if status != 200:
+                if page == 1:
+                    return [], None   # switched off for this repo
+                raise RuntimeError(f"GET {path}: HTTP {status} on page {page}")
+            ids = [x["id"] for x in data or []]
+            if not ids or ids == last:
+                return items, None
+            items += [self.clean(x) if "full_name" in x else x for x in data]
+            total = headers.get("X-Total-Count") or ""
+            if page == 1 and total.isdigit() and len(ids) >= int(total):
+                return items, None
+            page, last = page + 1, ids
+
+    def changed(self, path, since):
+        """Yields (items, time) for everything in a list that changed since a time (seconds),
+        oldest changes first. A time with the items means all up to then has been read.
+
+        A page far down a long list can take a site many seconds, and not every version can
+        sort by change. So this reads stretches of time with at most FORGE_WINDOW items in
+        them, each from its last page to its first: an item that changes meanwhile leaves
+        its stretch (a later one, or the next run, has it), and the rest move up towards the
+        first page, where they are still to be read."""
+        sep = "&" if "?" in path else "?"
+        now = (self.clock or int(time.time())) - 2
+        # A minute of overlap with the last run, in case the site's clock was set back a bit
+        start = max(0, since - 60)
+        step = now - start
+        while start < now:
+            end = min(now, start + step)
+            stamps = [f"{datetime.fromtimestamp(t, timezone.utc):%Y-%m-%dT%H:%M:%SZ}" for t in (start, end)]
+            url = f"{path}{sep}limit={FORGE_PAGE}&since={stamps[0]}&before={stamps[1]}&page="
+            status, first, headers = self.fetch(url + "1")
+            if status != 200:
+                return   # switched off for this repo
+            first, total = first or [], headers.get("X-Total-Count") or ""
+            total = int(total) if total.isdigit() else None
+            step = end - start
+            if total is not None and total > FORGE_WINDOW and step > 1:
+                step //= 2
+                continue
+            if total is None:   # no count given: from the first page on, until one is empty
+                page, last = 1, None
+                while first and [x["id"] for x in first] != last:
+                    yield first, None
+                    last, page = [x["id"] for x in first], page + 1
+                    first = self.page(url, page)
+            elif first and len(first) < total:
+                for page in range(-(-total // len(first)), 0, -1):
+                    yield self.page(url, page), None
+            else:
+                yield first, None
+            yield [], end
+            start, step = end, step * 2
+
+    def page(self, url, page):
+        status, data, _ = self.fetch(f"{url}{page}")
+        if status != 200:
+            raise RuntimeError(f"GET {self.base}{url}{page}: HTTP {status}")
+        return data or []
+
+
 class Archiver:
-    def __init__(self, cfg, api):
-        self.cfg, self.api = cfg, api
+    def __init__(self, cfg, names):
+        self.cfg, self.names = cfg, names
+        self.github = Api(cfg)
+        self.apis = {GITHUB: self.github}   # each host's API; None when it has none we read
+        self.hosts = read_json(cfg["hosts"], {})
         self.state = read_json(cfg["state"], {})
         self.saved_files = self.saved_bytes = 0
         self.lock = threading.Lock()    # downloads run several at once
@@ -267,19 +440,84 @@ class Archiver:
         with open(self.cfg["events"], "a", encoding="utf-8") as f:
             f.write(f"{now_iso()}\t{kind}\t{repo}\t{clean(title)}\t{clean(detail)}\n")
 
+    # --- which host -------------------------------------------------------------
+
+    def readable(self, name):
+        """Whether the repo may be on a host we can read, from what earlier runs found out."""
+        base = self.names.get(name, GITHUB)
+        if base == GITHUB:
+            return True
+        known = self.hosts.get(base) or {}
+        return self.cfg["forgejo"] and (known.get("forge") is not False or
+                                        time.time() - known.get("checked", 0) >= max(3600, self.cfg["every"]))
+
+    def api_of(self, name):
+        """The API of the repo's host, or None. A site is asked once a run whether it (still)
+        is Forgejo or Gitea, so one that answers 404 to everything can't make its repos "gone"."""
+        base = self.names.get(name, GITHUB)
+        if base in self.apis:
+            return self.apis[base]
+        api, was = ForgeApi(base), (self.hosts.get(base) or {}).get("forge")
+        self.apis[base] = None
+        try:
+            forge = api.is_forge()
+        except (HostDown, RateLimited) as e:
+            log(f"{api.label} doesn't answer; its repos wait for the next run ({e or 'too many requests'})")
+            return None
+        if was and not forge:
+            log(f"{api.label}: its Forgejo or Gitea API doesn't answer; keeping what was saved, trying again next run")
+            return None
+        if forge:
+            self.apis[base] = api
+        elif was is None:
+            log(f"{api.label} is not GitHub, Forgejo or Gitea: no releases or issues are saved from it")
+        self.hosts[base] = {"forge": forge, "checked": int(time.time())}
+        write_json(self.cfg["hosts"], self.hosts)
+        return self.apis[base]
+
+    def put_aside(self, name, d, st, old):
+        """repos.txt now has the repo on another host, whose release and issue numbers mean
+        other things. What the old host had goes under releases/~<host>/ (which nginx serves
+        as downloads only, like all of releases/; no tag's folder starts with "~")."""
+        label = urlsplit(old).netloc
+        base = d / "releases" / f"~{safe_name(label)}"
+        to, n = base, 2
+        while to.exists():
+            to, n = base.with_name(f"{base.name}~{n}"), n + 1
+        lists = [p for p in d.glob("*.json") if not p.name.startswith(".")]
+        files = [p for p in (d / "releases").glob("*") if not p.name.startswith("~")]
+        if lists or files:
+            (to / "releases").mkdir(parents=True)
+            for p in lists:
+                os.rename(p, to / p.name)
+            for p in files:
+                os.rename(p, to / "releases" / p.name)
+            log(f"{name}: now on {self.api.label}; what {label} had is kept in {to}")
+        st.clear()
+
     # --- one repo -------------------------------------------------------------
 
-    def repo(self, name):
+    def repo(self, name, api):
+        self.api = api
         st = self.state.setdefault(name, {})
+        old = st.get("host", GITHUB)
+        if "etags" in st and old != api.home:
+            if api.get(f"/repos/{name}")[0] != 200:   # only once the new host has it
+                log(f"{name}: not on {api.label}; keeping what {urlsplit(old).netloc} had")
+                st["checked"] = int(time.time())
+                return
+            self.put_aside(name, self.cfg["out"] / name, st, old)
+        if api.forge:
+            st["host"] = api.home
         etags = st.setdefault("etags", {})
         first_pass = "checked" not in st
         d = self.cfg["out"] / name
         owner, repo = name.split("/")
 
-        status, info, tag, _ = self.api.get(f"/repos/{owner}/{repo}", etags.get("repo"))
+        status, info, tag, _ = api.get(f"/repos/{owner}/{repo}", etags.get("repo"))
         if status in (404, 410, 451):
             if not st.get("gone"):
-                log(f"{name}: gone from GitHub (HTTP {status}); keeping what was saved")
+                log(f"{name}: gone from {api.label} (HTTP {status}); keeping what was saved")
             st["gone"] = True
             self.rescue(name, d, st)
             st["checked"] = int(time.time())
@@ -290,15 +528,18 @@ class Archiver:
             keep["license"] = (info.get("license") or {}).get("spdx_id")
             keep["parent"] = (info.get("parent") or {}).get("full_name")
             write_json(d / "repo.json", keep)
-            etags["repo"] = tag
+            if tag:
+                etags["repo"] = tag
             st["summary"] = {**st.get("summary", {}), "description": keep["description"],
                              "stars": keep["stargazers_count"], "pushed": keep["pushed_at"]}
 
-        if self.cfg["releases"]:
+        # A Forgejo repo's details say when it has none of something: no need to ask for a list
+        none = lambda count, file: api.forge and info.get(count) == 0 and not read_json(d / file, [])
+        if self.cfg["releases"] and not none("release_counter", "releases.json"):
             self.releases(name, d, st, first_pass)
         if self.cfg["issues"]:
-            self.issues(name, d, st)
-        if self.cfg["forks"]:
+            (self.forge_issues if api.forge else self.issues)(name, d, st)
+        if self.cfg["forks"] and not none("forks_count", "forks.json"):
             self.forks(name, d, st)
         st["checked"] = int(time.time())
 
@@ -316,11 +557,15 @@ class Archiver:
                 assets = []
                 for a in r.get("assets") or []:
                     prev = old_assets.pop(a["id"], {})
+                    # A Forgejo release can also list a link to any address: noted, never fetched
+                    link = a.get("browser_download_url")
+                    away = self.api.forge and not (link or "").startswith(self.api.web + "/")
                     assets.append({"id": a["id"], "name": a["name"], "size": a.get("size") or 0,
                                    "content_type": a.get("content_type"), "digest": a.get("digest"),
                                    "downloads": a.get("download_count"), "created_at": a.get("created_at"),
-                                   "url": a.get("browser_download_url"), "file": prev.get("file"),
-                                   "skipped": prev.get("skipped"), "unavailable": prev.get("unavailable")})
+                                   "url": None if away else link, "file": prev.get("file"),
+                                   "skipped": "a link to another site" if away else prev.get("skipped"),
+                                   "unavailable": prev.get("unavailable"), **({"link": link} if away else {})})
                 for gone in old_assets.values():  # removed upstream: keep the record (and the file)
                     assets.append({**gone, "removed_upstream": gone.get("removed_upstream") or now_iso()})
                 saved[r["id"]] = {
@@ -427,8 +672,12 @@ class Archiver:
                 log(f"{name}: skipping {a['name']} ({a['size'] >> 20} MB > RELEASE_MAX_MB)")
             a["skipped"] = "larger than RELEASE_MAX_MB"
             return
-        self.api.check_time()
+        self.github.check_time()
         rel = Path("releases") / safe_name(release["tag"] or str(release["id"])) / safe_name(a["name"])
+        # Uploaded again under the same name, or twice: each gets a file of its own
+        if any(o["id"] != a["id"] and (o.get("file") == rel.as_posix() or
+                                       safe_name(o["name"]) == rel.name and o["id"] < a["id"]) for o in release["assets"]):
+            rel = rel.with_name(safe_name(f"{a['id']}-{a['name']}"))
         dest = d / rel
         tmp = dest.with_name(f".{dest.name}.part")
         want = (a.get("digest") or "").removeprefix("sha256:")
@@ -466,7 +715,7 @@ class Archiver:
             req.add_header("Range", f"bytes={have}-")   # carry on from where the last run stopped
         big = a["size"] >= BIG_FILE
         started = shown = time.time()
-        size, cut = have, False
+        size, cut, most = have, False, a["size"] or self.cfg["max_bytes"]
         if have and have == a["size"]:
             return self.keep(name, a, rel, dest, tmp, want, have, started, big, size)
         try:
@@ -480,7 +729,9 @@ class Archiver:
                     while chunk := r.read(1 << 20):
                         f.write(chunk)
                         size += len(chunk)
-                        if time.time() > self.api.deadline:
+                        if size > most:   # more than the host said: never fill the disk with it
+                            break
+                        if time.time() > Api.deadline:
                             cut = True
                             break
                         if time.time() - shown >= PROGRESS_EVERY:
@@ -506,6 +757,10 @@ class Archiver:
         except (urllib.error.URLError, TimeoutError, OSError) as e:
             # The part is kept: the next run carries on from it
             log(f"{name}: could not download {a['name']}: {e}" + (f" (kept {size >> 20} MB to resume)" if size else ""))
+            return
+        if size > most:
+            tmp.unlink(missing_ok=True)
+            log(f"{name}: {a['name']} is bigger than its git host says; not saved, will retry")
             return
         if cut:
             log(f"{name}: {a['name']}: time limit reached at {size >> 20} of {a['size'] >> 20} MB; resumes next run")
@@ -575,28 +830,62 @@ class Archiver:
                     for x in data or []:
                         changed = True
                         if kind == "issues":
-                            i = saved.setdefault(x["number"], {"comments": []})
-                            i.update({"number": x["number"], "title": x.get("title") or "", "state": x.get("state"),
-                                      "pull": "pull_request" in x, "user": (x.get("user") or {}).get("login"),
-                                      "labels": [l.get("name") for l in x.get("labels") or [] if isinstance(l, dict)],
-                                      "created_at": x.get("created_at"), "updated_at": x.get("updated_at"),
-                                      "closed_at": x.get("closed_at"), "body": x.get("body") or "",
-                                      "html_url": x.get("html_url")})
+                            self.add_issue(saved, x)
                         else:
-                            num = int((x.get("issue_url") or "0").rsplit("/", 1)[-1] or 0)
-                            i = saved.setdefault(num, {"number": num, "title": "", "comments": []})
-                            comments = {c["id"]: c for c in i["comments"]}
-                            comments[x["id"]] = {"id": x["id"], "user": (x.get("user") or {}).get("login"),
-                                                 "created_at": x.get("created_at"), "updated_at": x.get("updated_at"),
-                                                 "body": x.get("body") or ""}
-                            i["comments"] = sorted(comments.values(), key=lambda c: c["created_at"] or "")
+                            self.add_comment(saved, x)
                         st[f"{kind}_since"] = x.get("updated_at") or since
         finally:
             if changed or not (d / "issues.json").exists():
-                items = sorted(saved.values(), key=lambda i: -i["number"])
-                write_json(d / "issues.json", items)
-                st["summary"] = {**st.get("summary", {}), "issues": sum(not i.get("pull") for i in items),
-                                 "pulls": sum(bool(i.get("pull")) for i in items)}
+                self.finish_issues(d, st, saved)
+
+    def forge_issues(self, name, d, st):
+        """The same from a Forgejo or Gitea site. st["issues_to"] and st["comments_to"] are the
+        times (seconds, by the site's clock) up to which everything has been read."""
+        saved = {i["number"]: i for i in read_json(d / "issues.json", [])}
+        changed, read, shown = False, 0, time.time()
+        try:
+            for kind, path in (("issues", "issues?state=all"), ("comments", "issues/comments")):
+                for items, upto in self.api.changed(f"/repos/{name}/{path}", st.get(f"{kind}_to", 0)):
+                    for x in items:
+                        changed = True
+                        (self.add_issue if kind == "issues" else self.add_comment)(saved, x)
+                    read += len(items)
+                    if upto:
+                        st[f"{kind}_to"] = upto
+                    if time.time() - shown >= PROGRESS_EVERY:
+                        shown = time.time()
+                        log(f"{name}: {read} issues and comments read so far, {self.api.limit_text()}")
+        finally:
+            if changed or not (d / "issues.json").exists():
+                self.finish_issues(d, st, saved)
+
+    @staticmethod
+    def finish_issues(d, st, saved):
+        items = sorted(saved.values(), key=lambda i: -i["number"])
+        write_json(d / "issues.json", items)
+        st["summary"] = {**st.get("summary", {}), "issues": sum(not i.get("pull") for i in items),
+                         "pulls": sum(bool(i.get("pull")) for i in items)}
+
+    @staticmethod
+    def add_issue(saved, x):
+        i = saved.setdefault(x["number"], {"comments": []})
+        i.update({"number": x["number"], "title": x.get("title") or "", "state": x.get("state"),
+                  "pull": x.get("pull_request") is not None, "user": (x.get("user") or {}).get("login"),
+                  "labels": [l.get("name") for l in x.get("labels") or [] if isinstance(l, dict)],
+                  "created_at": x.get("created_at"), "updated_at": x.get("updated_at"),
+                  "closed_at": x.get("closed_at"), "body": x.get("body") or "",
+                  "html_url": x.get("html_url")})
+
+    @staticmethod
+    def add_comment(saved, x):
+        # Forgejo names the issue or the pull request, and leaves the other one empty
+        num = int((x.get("issue_url") or x.get("pull_request_url") or "0").rsplit("/", 1)[-1] or 0)
+        i = saved.setdefault(num, {"number": num, "title": "", "comments": []})
+        comments = {c["id"]: c for c in i["comments"]}
+        comments[x["id"]] = {"id": x["id"], "user": (x.get("user") or {}).get("login"),
+                             "created_at": x.get("created_at"), "updated_at": x.get("updated_at"),
+                             "body": x.get("body") or ""}
+        i["comments"] = sorted(comments.values(), key=lambda c: c["created_at"] or "")
 
     def forks(self, name, d, st):
         owner, repo = name.split("/")
@@ -605,7 +894,7 @@ class Archiver:
             return
         forks = sorted(({"full_name": f["full_name"], "html_url": f.get("html_url"), "pushed_at": f.get("pushed_at"),
                          "created_at": f.get("created_at"), "stars": f.get("stargazers_count"),
-                         "default_branch": f.get("default_branch")} for f in items),
+                         "default_branch": f.get("default_branch")} for f in items if FORK_NAME.fullmatch(f["full_name"])),
                        key=lambda f: f["pushed_at"] or "", reverse=True)
         write_json(d / "forks.json", forks)
         st["etags"]["forks"] = tag
@@ -629,7 +918,7 @@ class Archiver:
             self.api.check_time()
             tried += 1
             fowner = f["full_name"].split("/")[0]
-            url = f"{self.cfg['web']}/{f['full_name']}.git"
+            url = f"{self.api.web}/{f['full_name']}.git"
             log(f"{name}: gone upstream; fetching fork {f['full_name']} to look for newer commits")
             git = ["git", "--git-dir", str(mirror)]
             try:
@@ -645,7 +934,7 @@ class Archiver:
                                    env=ENV, capture_output=True, text=True).stdout.strip()
             branches = subprocess.run([*git, "for-each-ref", "--format=x", f"refs/forks/{fowner}/heads/"],
                                       env=ENV, capture_output=True, text=True).stdout.count("x")
-            found.append({"fork": f["full_name"], "url": f"https://github.com/{f['full_name']}",
+            found.append({"fork": f["full_name"], "url": f"{self.api.home}/{f['full_name']}",
                           "ahead": int(ahead or 0), "branches": branches, "pushed_at": f.get("pushed_at"),
                           "refs": f"refs/forks/{fowner}/heads/"})
         subprocess.run(["git", "--git-dir", str(mirror), "update-server-info"], env=ENV, capture_output=True)
@@ -658,7 +947,7 @@ class Archiver:
             commits = f"{best['ahead']} commit{'s' if best['ahead'] != 1 else ''}"
             log(f"{name}: fork {best['fork']} has {commits} the last backup lacks")
             self.event("rescue", name, f"{name}: fork {best['fork']} has {best['ahead']} newer {commits.split(' ')[1]}",
-                       f"{name} is gone from GitHub. Its forks' branches were saved in the mirror under refs/forks/. "
+                       f"{name} is gone from {self.api.label}. Its forks' branches were saved in the mirror under refs/forks/. "
                        f"To keep following the most up-to-date one, add {best['url']} to repos.txt.")
 
     # --- the list the archive page reads ----------------------------------------
@@ -669,7 +958,8 @@ class Archiver:
             st = self.state.get(n, {})
             if "checked" not in st:
                 continue
-            out.append({"name": n, "gone": bool(st.get("gone")), "checked": st["checked"], **st.get("summary", {})})
+            out.append({"name": n, "gone": bool(st.get("gone")), "checked": st["checked"],
+                        **({"host": st["host"]} if st.get("host") else {}), **st.get("summary", {})})
         write_json(self.cfg["out"] / "index.json", {"updated": now_iso(), "repos": out})
 
 
@@ -686,56 +976,80 @@ def main():
         return 0
     cfg["out"].mkdir(parents=True, exist_ok=True)
     start = time.time()
-    api = Api(cfg, start + cfg["minutes"] * 60)
-    arch = Archiver(cfg, api)
     names = listed_repos(cfg["repos"])
+    arch = Archiver(cfg, names)
     picked = [a.strip("/") for a in sys.argv[1:]]
     if picked:
-        todo = picked
-        api.deadline = float("inf")
+        todo = ours = picked
     else:
-        due = [n for n in names if start - arch.state.get(n, {}).get("checked", 0) >= cfg["every"]]
+        Api.deadline = start + cfg["minutes"] * 60
+        ours = [n for n in names if arch.readable(n)]
+        due = [n for n in ours if start - arch.state.get(n, {}).get("checked", 0) >= cfg["every"]]
         todo = sorted(due, key=lambda n: arch.state.get(n, {}).get("checked", 0))
-    if not cfg["token"]:
-        log("no token (GITHUB_TOKEN_FILE): limited to 60 requests an hour, so this goes slowly")
+    if not cfg["token"] and any(names.get(n, GITHUB) == GITHUB for n in todo):
+        log("no token (GITHUB_TOKEN_FILE): limited to 60 requests an hour, so GitHub repos go slowly")
     if picked:
         log(f"{len(todo)} repos asked for, no time limit")
     elif todo:
-        log(f"{len(todo)} of {len(names)} repos due (each is checked every {cfg['every'] // 3600}h); "
+        log(f"{len(todo)} of {len(ours)} repos due (each is checked every {cfg['every'] // 3600}h); "
             f"stops after {cfg['minutes']} min (GITHUB_MAX_MINUTES) and carries on next run")
     else:
-        log(f"none of {len(names)} repos due yet (each is checked every {cfg['every'] // 3600}h)")
+        log(f"none of {len(ours)} repos due yet (each is checked every {cfg['every'] // 3600}h)")
+    calls = lambda: sum(a.calls for a in arch.apis.values() if a)
     done, stopped, shown = 0, "", time.time()
+    silent, off = {}, {}   # per host: times in a row it didn't answer; why it is left alone
+    elsewhere = 0          # repos on a host with no API that we read, or that answers
     try:
         for i, n in enumerate(todo, 1):
+            base = names.get(n, GITHUB)
+            if base in off:
+                continue
+            api = arch.api_of(n)
+            if not api:
+                elsewhere += 1
+                continue
             try:
-                arch.repo(n)
+                arch.repo(n, api)
                 done += 1
+                silent[base] = 0
+            except RateLimited:   # this host only: the others go on
+                off[base] = api.limit_reached()
+                log(f"{off[base]}; its other repos wait for the next run")
+            except HostDown as e:
+                log(f"{n}: {e}")
+                silent[base] = silent.get(base, 0) + 1
+                if silent[base] >= HOST_TRIES:
+                    off[base] = f"{api.label} doesn't answer"
+                    log(f"{off[base]}; its other repos wait for the next run")
             except RuntimeError as e:
                 log(f"{n}: {e}")
+            except (AttributeError, KeyError, TypeError, ValueError) as e:
+                if not api.forge:
+                    raise
+                log(f"{n}: could not make sense of what {api.label} answered ({type(e).__name__}: {e})")
             finally:
                 arch.save_state()
             if time.time() - shown >= PROGRESS_EVERY and i < len(todo):
                 shown = time.time()
                 log(f"{i} of {len(todo)} repos ({n}), {arch.saved_files} files saved "
-                    f"({arch.saved_bytes / 1e6:.1f} MB), {api.calls} requests, {api.limit_text()}, "
+                    f"({arch.saved_bytes / 1e6:.1f} MB), {calls()} requests, {api.limit_text()}, "
                     f"{(shown - start) / 60:.0f} of {cfg['minutes']} min" if not picked else
-                    f"{i} of {len(todo)} repos ({n}), {api.calls} requests, {api.limit_text()}")
+                    f"{i} of {len(todo)} repos ({n}), {calls()} requests, {api.limit_text()}")
     except OutOfTime:
         stopped = f"time limit reached ({cfg['minutes']} min); carrying on next run"
-    except RateLimited:
-        stopped = f"GitHub rate limit reached; it resets at {datetime.fromtimestamp(api.reset, timezone.utc):%H:%M} UTC"
     arch.save_state()
     # Then the release files, with the time that is left (they need no API requests)
     files_left = 0
-    if cfg["releases"] and not stopped.startswith("time"):
-        files_left = arch.files(picked or names)
+    if cfg["releases"] and not stopped:
+        files_left = arch.files([n for n in picked or names if picked or cfg["forgejo"] or names[n] == GITHUB])
         arch.save_state()
     arch.index(sorted(set(names) | set(picked), key=str.lower))
-    left = len(todo) - done
+    left = len(todo) - done - elsewhere
+    why = "; ".join([*off.values(), *([stopped] if stopped else [])]) or "see above"
     log(f"{done} repos checked, {arch.saved_files} files saved ({arch.saved_bytes / 1e6:.1f} MB), "
-        f"{api.calls} requests in {time.time() - start:.0f}s, {api.limit_text()}"
-        + (f"; {left} left: {stopped}" if left else "")
+        f"{calls()} requests in {time.time() - start:.0f}s"
+        + (f", GitHub {arch.github.limit_text()}" if arch.github.calls else "")
+        + (f"; {left} left: {why}" if left else "")
         + (f"; {files_left} release files left for the next run" if files_left else ""))
     return 0
 

@@ -72,8 +72,10 @@ they are applied in place, and don't overwrite what the operator already has.
   Nothing that runs on its own (the hourly jobs, `trim --auto`, `--sources`) may delete.
 - **Not only GitHub.** The mirror works with any host that serves
   `https://<host>/<owner>/<repo>`. Text that users see says "git host", not "GitHub".
-  The exception is something that really is about GitHub: the repo archive
-  (`gitreflector-github`, GitHub's API) and the DMCA notices.
+  The exception is something that really is about GitHub: its token, its API limits and
+  the DMCA notices. The repo archive (`gitreflector-github`, named before it read other
+  hosts) also covers Forgejo and Gitea. What those sites answer is untrusted: any host can
+  end up in `repos.txt`.
 - **Times:** the homepage toggle sets the site-wide choice in localStorage
   `gitreflector.time` (`"utc"`, the default, or `"local"`). Every page that shows a time
   follows it, and labels the time with its zone. The timeline can also pick another

@@ -23,7 +23,7 @@ TimeoutStopSec=30s
 # says how much was read from and written to disk, and received and sent
 IOAccounting=yes
 IPAccounting=yes
-# In order: gitreflector-github (GitHub releases, issues and repo info), gitreflector-tree,
+# In order: gitreflector-github (releases, issues and repo info), gitreflector-tree,
 # gitreflector-stats. It logs each step as it starts and ends, and a PUBLISH DONE banner at
 # the end. A failed step doesn't stop it; the unit is marked failed when any step failed.
 # (Where there is no gitreflector-torrent.service, as in Docker, the torrent runs last here.)
