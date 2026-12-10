@@ -15,7 +15,7 @@ A minimal, read-only mirror of public repositories from any git host.
 - **Tree view** (`/tree/`): every project's history side by side as a list, a zoomable
   tree, a timeline and a contributors table, with forks and merges between projects
 - **Repo archive** (`/archive/`): release files, issues, pull request discussions and
-  forks, kept after the host loses them (GitHub repos for now)
+  forks, kept after the host loses them (from GitHub, Forgejo and Gitea, Codeberg included)
 - **Stats page** (`/stats/`): repo counts, sizes, the latest commit, repos added and
   removed most recently, the last sync and the busiest repos
 
@@ -419,10 +419,11 @@ commented-out one, and leaves `DOMAIN` and `SCHEME` to setup. Changes apply at t
 | `TRANSMISSION_RPC` | `localhost:9091` | where transmission-daemon listens |
 | **Repo archive** | | |
 | `SAVE_RELEASES`, `SAVE_ISSUES`, `SAVE_FORKS` | `1` | what the repo archive saves |
+| `ARCHIVE_FORGEJO` | `1` | also archive repos on Forgejo and Gitea sites; `0` = GitHub only |
 | `RELEASE_MAX_MB` | `2048` | release files bigger than this are listed, not saved |
 | `GITHUB_DOWNLOAD_JOBS` | `4` | release files downloaded at once |
 | `GITHUB_TOKEN_FILE` | `/etc/gitreflector/github-token` | file holding a GitHub token |
-| `GITHUB_EVERY_HOURS` | `24` | how often each repo's GitHub data is checked |
+| `GITHUB_EVERY_HOURS` | `24` | how often each repo is checked, on every host |
 | `GITHUB_MAX_MINUTES` | `15` | longest a repo archive run may take |
 | `FORK_RESCUE` | `5` | forks fetched when a repo disappears (`0` = off) |
 | **Updates** | | |
@@ -786,7 +787,8 @@ same owner and name on different hosts would share one mirror (a GitLab subgroup
 | Pull request commits | yes | yes | no | no |
 | Wiki | yes | yes | yes | if served there |
 | Gone detection | yes | yes | yes | from git errors and HTTP 404/410/451 |
-| Repo archive, DMCA notices | yes | no | no | no |
+| Repo archive | yes | yes | no | no |
+| DMCA notices | yes | no | no | no |
 
 ### Snapshots and torrents
 
@@ -806,7 +808,8 @@ first), so it still downloads when one stops answering.
 
 ### Repo archive
 
-For GitHub repos, `bin/gitreflector-github` saves under `/srv/archive/<owner>/<repo>/`:
+For repos on GitHub and on Forgejo and Gitea sites (Codeberg and self-hosted ones),
+`bin/gitreflector-github` saves under `/srv/archive/<owner>/<repo>/`:
 release files (checked against GitHub's SHA-256 where given; files over
 `RELEASE_MAX_MB` are only listed), issues and pull requests with every comment, repo
 details, and forks. Nothing is deleted: what goes upstream stays, marked with when it
@@ -815,12 +818,20 @@ requests only), then downloads the release files still missing across all repos,
 release first, `GITHUB_DOWNLOAD_JOBS` at a time, with the time that is left. So a repo with
 gigabytes of releases can't hold up the checks of the others. Each run stops after
 `GITHUB_MAX_MINUTES` and carries on next time; a file cut off there is kept as `.part`
-and resumed. A file that GitHub no longer serves (removed, or answered with 404, 410 or
+and resumed. A file that the host no longer serves (removed, or answered with 404, 410 or
 451) isn't asked for every run: removed files are left alone, and refused ones are tried
 again once a day. Each repo is checked every `GITHUB_EVERY_HOURS`. When a repo disappears, up to `FORK_RESCUE` of its
 forks are fetched into its mirror under `refs/forks/<owner>/heads/`, and the archive page
 names the fork with the most new work. Release files and snapshots are served as
 downloads only, so an uploaded `.html` or `.svg` can never run as a page of the site.
+
+Forgejo and Gitea sites are recognized by their API, which needs no token. All hosts share
+the time limit, and one that is down or has had enough requests doesn't hold up the others.
+A big repo's first pass reads its issues and comments in pieces, over several runs if it has
+to. Not saved: files attached to issues and comments, code review comments (GitHub's
+neither), and release entries that are only links to another site, which are listed. If
+`repos.txt` moves a repo to another host, what the old one had is put aside in the repo's
+`releases/~<old host>/` folder. `ARCHIVE_FORGEJO=0` archives GitHub repos only.
 
 ### Tree view
 
@@ -895,7 +906,7 @@ categories.txt, milestones.txt, news.txt   example tree view lists
 canary-statement.txt      the warrant canary's wording
 bin/gitreflector-sync     hourly: fetch what changed, record events, write stats and the updates feed
 bin/gitreflector-publish  the publish run: the three steps below in order, logged as each ends
-bin/gitreflector-github   publish run: the repo archive (GitHub API, time-limited)
+bin/gitreflector-github   publish run: the repo archive (GitHub, Forgejo and Gitea APIs, time-limited)
 bin/gitreflector-tree     publish run: the tree view's pages and data; --cgit, after each sync: cgit's groups and Idle dates
 bin/gitreflector-stats    publish run: the stats page's data (TREE_ROOT/stats/data.json)
 bin/gitreflector-torrent  its own service, every 24h: snapshot, torrent, magnet link, torrent feed

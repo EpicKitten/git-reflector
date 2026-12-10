@@ -106,6 +106,14 @@ function sortable(id, columns, fallback, row) {
 function path(name, rest) {
   return name.split("/").concat(rest ? rest.split("/") : []).map(encodeURIComponent).join("/");
 }
+// A link to the git host, with "On <host>" as its text unless another is given. Only web
+// addresses: the host's own answers name them, and they could hold anything.
+function upstream(url, text) {
+  let u;
+  try { u = new URL(url); } catch (e) { return null; }
+  if (u.protocol !== "https:" && u.protocol !== "http:") return null;
+  return el("a", { href: u.href, rel: "noreferrer", text: text || "On " + (u.hostname === "github.com" ? "GitHub" : u.host) });
+}
 async function json(url, fallback) {
   try {
     const r = await fetch(url, { cache: "no-cache" });
@@ -189,7 +197,7 @@ async function repo(name) {
     json(path(name, "repo.json"), null), json(path(name, "releases.json"), []),
     json(path(name, "forks.json"), []), json(path(name, "rescue.json"), null), json("index.json", { repos: [] })]);
   let issues = null;  // loaded when its tab opens: it can be large
-  const gone = (idx.repos.find((r) => r.name === name) || {}).gone;
+  const entry = idx.repos.find((r) => r.name === name) || {}, gone = entry.gone;
   const facts = info ? [
     info.language, info.license && "License " + info.license, `★ ${num(info.stargazers_count)}`,
     info.created_at && "Created " + day(info.created_at), info.pushed_at && "Last push " + day(info.pushed_at),
@@ -219,7 +227,7 @@ async function repo(name) {
       // This server's cgit, like the tree view's links; it is still there after the git host drops the repo
       el("a", { href: "/repos/" + path(name) + "/", title: name + " in the repository browser, to read the code or clone it",
         text: "In the mirror" }),
-      el("a", { href: "https://github.com/" + path(name), rel: "noreferrer", text: "On GitHub" }),
+      upstream((info && info.html_url) || (entry.host || "https://github.com") + "/" + path(name)),
       info && info.homepage && /^https?:\/\//.test(info.homepage) && el("a", { href: info.homepage, rel: "noreferrer nofollow", text: "Homepage" }),
       el("a", { href: path(name) + "/", text: "All files" })),
     tabs, pane);
@@ -286,7 +294,7 @@ function threads(name, all, pulls) {
       body.append(...[el("div", { class: "text", text: i.body || "(no description)" }),
         ...i.comments.map((c) => el("div", { class: "thread" },
           el("div", { class: "who", text: `${c.user || "?"} · ${day(c.created_at)}` }), el("div", { class: "text", text: c.body }))),
-        i.html_url && el("p", { class: "who" }, el("a", { href: i.html_url, rel: "noreferrer", text: "On GitHub" })),
+        i.html_url && el("p", { class: "who" }, upstream(i.html_url)),
         pulls && el("p", { class: "who", text: `Its commits are in the mirror as refs/pull/${i.number}/head: ` +
           `git fetch <mirror URL> pull/${i.number}/head` })].filter(Boolean));
     });
@@ -320,7 +328,7 @@ function forkList(forks) {
     { key: "pushed", label: "Last push", n: true, sort: (f) => emptyFork(f) ? "" : f.pushed_at || "" },
     { key: "stars", label: "Stars", n: true, sort: (f) => f.stars || 0 },
   ], "pushed:desc", (f) => el("tr", {},
-    el("td", {}, el("a", { href: "https://github.com/" + path(f.full_name), rel: "noreferrer", text: f.full_name }),
+    el("td", {}, upstream(f.html_url || "https://github.com/" + path(f.full_name), f.full_name) || f.full_name,
       emptyFork(f) && el("span", { class: "badge", text: "empty", title: "No pushes since it was forked" })),
     el("td", { class: "n", text: day(f.created_at) || "–" }),
     el("td", { class: "n", text: emptyFork(f) ? "never" : day(f.pushed_at) || "–" }),
@@ -351,7 +359,7 @@ function rescueTable(forks) {
     { key: "branches", label: "Branches", n: true, sort: (f) => f.branches || 0 },
     { key: "pushed", label: "Last push", n: true, sort: (f) => f.pushed_at || "" },
   ], "ahead:desc", (f) => el("tr", {},
-    el("td", {}, el("a", { href: f.url, rel: "noreferrer", text: f.fork })),
+    el("td", {}, upstream(f.url, f.fork) || f.fork),
     el("td", { class: "n", text: num(f.ahead) }), el("td", { class: "n", text: num(f.branches) }),
     el("td", { class: "n", text: day(f.pushed_at) })));
   table.set(forks);
@@ -360,7 +368,7 @@ function rescueTable(forks) {
 
 function route() {
   const name = decodeURIComponent(location.hash.slice(1));
-  if (/^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/.test(name)) repo(name); else list();
+  if (/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(name)) repo(name); else list();
 }
 window.addEventListener("hashchange", route);
 route();

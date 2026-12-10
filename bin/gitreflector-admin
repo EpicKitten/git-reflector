@@ -268,7 +268,7 @@ def plural(n, one, many):
 # it), then the publish run. While any of them runs, mirrors must not be moved or removed.
 # The torrent counts only while it makes its snapshot (torrent_snapshotting, below).
 HOURLY_UNITS = ("gitreflector-update.service", "gitreflector.service", "gitreflector-publish.service")
-PUBLISH_WHAT = {"github": "saving GitHub releases, issues and repo info", "tree": "building the tree view",
+PUBLISH_WHAT = {"github": "saving releases, issues and repo info", "tree": "building the tree view",
                 "stats": "writing the stats page", "torrent": "publishing the snapshot torrent"}
 
 
