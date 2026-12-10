@@ -540,6 +540,7 @@ function apply() {
   return load();
 }
 $("go-event").addEventListener("change", (e) => { const id = e.target.value; e.target.value = ""; if (id) goToEvent(id); });
+searchable($("go-dead"), { jump: true, hint: "Search dead repos" });
 $("go-dead").addEventListener("change", (e) => { const id = e.target.value; e.target.value = ""; if (id) goToEvent(id); });
 $("go-cross").addEventListener("change", (e) => { const row = e.target.value; e.target.value = ""; if (row !== "") goTo(Number(row)); });
 $("cross").addEventListener("change", async (e) => { remember("cross", e.target.checked ? "1" : "0"); await loadCross(); redraw(); });
@@ -549,6 +550,7 @@ $("zoom-out").addEventListener("click", () => setZoom(zoom / 1.25));
 $("zoom-reset").addEventListener("click", () => setZoom(1));
 $("zoom-all").addEventListener("click", toggleWhole);
 for (const m of ["default", "all"]) $(`mode-${m}`).addEventListener("click", () => { opts.mode = m; opts.branch = ""; apply(); });
+searchable($("project"));
 $("project").addEventListener("change", (e) => {
   if (e.target.value === "*") return;
   opts.repos = e.target.value ? [e.target.value] : [];

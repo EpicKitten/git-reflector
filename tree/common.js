@@ -398,6 +398,122 @@ function eventText(e) {
   return `${e.name} · ${e.by ? "by " : e.about ? "about " : ""}${d} (${ago(e.t)})`;
 }
 
+// --- Searchable menus ------------------------------------------------------
+
+// Gives a <select> that lists repos a search box. The select stays on the page and keeps its
+// value, look and "change" event, so the pages use it as before. An invisible button over it
+// opens our own list instead of the browser's.
+// jump: the menu goes somewhere rather than holding a choice, so its first option is only its label.
+function searchable(select, { jump = false, hint = "Search repos" } = {}) {
+  const name = select.getAttribute("aria-label"), listId = `${select.id}-list`;
+  const button = el("button", { type: "button", "aria-haspopup": "listbox", "aria-expanded": "false" });
+  const box = el("input", { type: "search", placeholder: hint, autocomplete: "off", spellcheck: false, role: "combobox",
+    "aria-label": hint, "aria-expanded": "true", "aria-autocomplete": "list", "aria-controls": listId });
+  const list = el("div", { id: listId, role: "listbox", "aria-label": name });
+  const none = el("p", { role: "status" });
+  const panel = el("div", { className: "pick-panel", hidden: true }, box, list, none);
+  const wrap = el("span", { className: "pick" });
+  select.replaceWith(wrap);
+  wrap.append(button, select);
+  document.body.append(panel);
+  select.tabIndex = -1;
+  select.setAttribute("aria-hidden", "true");
+  let at = -1;
+
+  // The button follows the select: hidden, disabled, and read out with the current choice.
+  const sync = () => {
+    wrap.hidden = select.hidden;
+    button.disabled = select.disabled;
+    button.title = select.title;
+    const now = select.selectedOptions[0]?.text;
+    button.setAttribute("aria-label", jump || !now ? name : `${name}: ${now}`);
+    if (!panel.hidden && (select.hidden || select.disabled)) close();
+  };
+  // Below the button, or above it when there is more room there; always inside the window.
+  const place = () => {
+    const r = button.getBoundingClientRect(), gap = 4, edge = 8;
+    const below = innerHeight - r.bottom - gap - edge, above = r.top - gap - edge, up = below < 200 && above > below;
+    panel.style.maxHeight = `${Math.min(420, Math.max(120, up ? above : below))}px`;
+    panel.style.left = `${Math.max(edge, Math.min(r.left, innerWidth - panel.offsetWidth - edge))}px`;
+    panel.style.top = up ? "auto" : `${r.bottom + gap}px`;
+    panel.style.bottom = up ? `${innerHeight - r.top + gap}px` : "auto";
+  };
+  const mark = (i) => {
+    list.children[at]?.classList.remove("at");
+    at = i;
+    const n = list.children[at];
+    if (!n) { box.removeAttribute("aria-activedescendant"); return; }
+    n.classList.add("at");
+    n.scrollIntoView({ block: "nearest" });
+    box.setAttribute("aria-activedescendant", n.id);
+  };
+  // Every word typed has to be somewhere in the option. "All projects" and the like show only before a search.
+  const fill = () => {
+    const words = box.value.toLowerCase().split(/\s+/).filter(Boolean);
+    const found = [...select.options].filter((o) => words.length
+      ? o.value && o.value !== "*" && words.every((w) => o.text.toLowerCase().includes(w)) : o.value || !jump);
+    list.replaceChildren(...found.map((o, i) => el("div", { id: `${listId}-${i}`, role: "option", title: o.title || o.text,
+      "aria-selected": String(!jump && o.selected), on: { click: () => choose(o.value) } }, o.text)));
+    none.textContent = found.length ? "" : "No repos match";
+    none.hidden = found.length > 0;
+    list.scrollTop = 0;
+    mark(found.length ? Math.max(0, words.length || jump ? 0 : found.findIndex((o) => o.selected)) : -1);
+  };
+  const outside = (e) => { if (!panel.contains(e.target) && !wrap.contains(e.target)) close(); };
+  const open = () => {
+    if (!panel.hidden) return;
+    panel.hidden = false;
+    button.setAttribute("aria-expanded", "true");
+    box.value = "";
+    place();
+    fill();
+    box.focus({ preventScroll: true });
+    document.addEventListener("pointerdown", outside, true);
+    addEventListener("resize", place);
+  };
+  const close = (refocus = false) => {
+    if (panel.hidden) return;
+    if (refocus) button.focus({ preventScroll: true });
+    panel.hidden = true;
+    button.setAttribute("aria-expanded", "false");
+    document.removeEventListener("pointerdown", outside, true);
+    removeEventListener("resize", place);
+  };
+  const choose = (value) => {
+    close(true);
+    if (select.value === value) return;
+    select.value = value;
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  };
+
+  button.addEventListener("click", () => { if (panel.hidden) open(); else close(true); });
+  // The pages have shortcuts of their own (arrows, Space, Escape); keys pressed in here are not for them.
+  button.addEventListener("keydown", (e) => {
+    e.stopPropagation();
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); open(); }
+  });
+  panel.addEventListener("keydown", (e) => {
+    e.stopPropagation();
+    if (e.isComposing) return;
+    const n = list.children.length, page = 10;
+    const to = { ArrowDown: (at + 1) % n, ArrowUp: (at - 1 + n) % n, PageDown: Math.min(n - 1, at + page), PageUp: Math.max(0, at - page) }[e.key];
+    if (to !== undefined) { e.preventDefault(); if (n) mark(to); }
+    else if (e.key === "Enter") { e.preventDefault(); list.children[at]?.click(); }
+    else if (e.key === "Escape") { e.preventDefault(); close(true); }
+    else if (e.key === "Tab") close(true); // and Tab then moves on from the button
+  });
+  // Clicking the list keeps the cursor in the search box
+  list.addEventListener("mousedown", (e) => e.preventDefault());
+  box.addEventListener("input", fill);
+  panel.addEventListener("focusout", (e) => { if (e.relatedTarget && !panel.contains(e.relatedTarget) && !wrap.contains(e.relatedTarget)) close(); });
+  // Pages also set the value themselves, which fires no event
+  const native = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value");
+  Object.defineProperty(select, "value", { get: () => native.get.call(select), set: (v) => { native.set.call(select, v); sync(); } });
+  new MutationObserver(() => { sync(); if (!panel.hidden) fill(); })
+    .observe(select, { childList: true, attributes: true, attributeFilter: ["hidden", "disabled", "title"] });
+  sync();
+}
+
 // --- Tree layout -----------------------------------------------------------
 
 // Places commits in lanes, newest first. Each lane holds the commit its line is heading towards.

@@ -108,6 +108,7 @@ function syncUrl() {
 }
 
 for (const m of ["default", "all"]) $(`mode-${m}`).addEventListener("click", () => { opts.mode = m; load(); });
+searchable($("project"));
 $("project").addEventListener("change", (e) => { opts.project = e.target.value; load(); });
 $("since").addEventListener("change", (e) => { opts.since = e.target.value; syncUrl(); rank(); });
 for (const k of ["bulk", "bots"]) $(k).addEventListener("change", (e) => { opts[k] = e.target.checked; syncUrl(); rank(); });
