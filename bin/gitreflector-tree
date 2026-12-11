@@ -19,7 +19,8 @@ separate sites share that one build and its data (/tree/data/):
   /timeline/           commits played back over time       (TREE_ROOT/timeline/)
   /contributors/       who wrote how many lines             (TREE_ROOT/contributors/)
 
-It reads the mirrors only. All their branches and tags, and any work upstream
+It reads the mirrors only, except for the bots' icons on the contributors page: those
+come from GitHub (see bot_icons) and are kept in $STATE_DIR/tree/bot-icons.json. All their branches and tags, and any work upstream
 rewrote or deleted (refs/archive/*, kept by gitreflector-sync), are gathered in
 one ref-only repo, $STATE_DIR/tree/hub.git, that borrows the mirrors' objects, so
 one git log covers every project. Line counts are cached in $STATE_DIR/tree; author
@@ -37,7 +38,9 @@ Optional files next to config.env:
   news.txt         "<time> | good, bad or neutral | <title> | <link or note>" lines,
                    drawn across every view in the colour of their kind
 """
+import base64
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -46,10 +49,12 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 ENV = {**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0", "GIT_NO_LAZY_FETCH": "1",
        "GIT_CONFIG_NOSYSTEM": "1", "LC_ALL": "C"}
@@ -70,8 +75,43 @@ REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}/[A-Za-z0-9._-]{1,100}")
 OTHER = {"key": "other", "label": "Other", "icon": "\U0001f4e6"}
 NOREPLY = re.compile(r"(?:\d+\+)?([^@]+)@users\.noreply\.github\.com")
 BOT = re.compile(r"\[bot\]|^(github-actions|dependabot|renovate|web-flow|github)$", re.I)
+# A bot's GitHub account, from the name it commits under: "<app>[bot]", or one of these
+BOT_LOGIN = re.compile(r"[a-z0-9][a-z0-9-]{0,60}\[bot\]")
+BOT_LOGINS = {"github-actions": "github-actions[bot]", "dependabot": "dependabot[bot]", "renovate": "renovate[bot]",
+              "web-flow": "web-flow", "github": "github"}
+# AI assistants are bots too, each shown as one contributor whatever model or version signed
+# the commit: (name shown, GitHub account with its icon, names, email addresses)
+AI = [(label, login, re.compile(rf"(?:{names})(?:[ ._/:-]*(?:ai|agent|assistant|bot|code|coder|cli|chat|model|llm|"
+                                r"opus|sonnet|haiku|fable|instant|reasoner|thinking|pro|max|plus|mini|flash|ultra|turbo|"
+                                r"fast|preview|latest|codex|[vrk]?\d[\w.]*))*"), re.compile(mails or r"(?!)"))
+      for label, login, names, mails in (
+    ("Claude", "claude", r"claude|anthropic(?: claude)?", r"(no-?reply|claude)@anthropic\.com|.*@claude\.(ai|com)"),
+    ("Codex", "openai", r"(?:openai[ -]?)?codex|openai|chatgpt(?:[ -]codex[ -]connector)?|gpt", r"(no-?reply|codex)@openai\.com"),
+    ("Copilot", "copilot-swe-agent[bot]", r"(?:github[ -]?)?copilot(?:[ -]swe[ -]agent)?", r"copilot@github\.com"),
+    ("Cursor", "cursoragent", r"cursor", r"(cursoragent|no-?reply)@cursor\.(com|sh)"),
+    ("DeepSeek", "deepseek-ai", r"deep[ -]?seek", r".*@deepseek\.com"),
+    ("Gemini", "google-gemini", r"(?:google[ -]?)?gemini(?:[ -]code[ -]assist)?", ""),
+    ("Jules", "google-labs-jules[bot]", r"(?:google[ -]labs[ -])?jules", ""),
+    ("Devin", "devin-ai-integration[bot]", r"devin(?:[ -]ai[ -]integration)?", r".*@(devin\.ai|cognition\.ai)"),
+    ("Qwen", "QwenLM", r"qwen", r"(no-?reply|qwen.*)@alibaba(-inc|cloud)\.com"),
+    ("Kimi", "MoonshotAI", r"kimi|moonshot", r".*@moonshot\.(ai|cn)"),
+    ("GLM", "zai-org", r"glm|chatglm|z\.ai|zhipu", r".*@(z|zhipuai)\.(ai|cn)"),
+    ("Grok", "xai-org", r"(?:xai[ -]?)?grok", r"(no-?reply|grok)@x\.ai"),
+    ("Mistral", "mistralai", r"mistral|devstral|codestral", r"(no-?reply|vibe)@mistral\.ai"),
+    ("MiniMax", "MiniMax-AI", r"minimax", r".*@minimax(i\.com|\.io)"),
+    ("Aider", "Aider-AI", r"aider", r".*@aider\.chat"),
+    ("OpenHands", "openhands-agent", r"openhands", r"openhands@all-hands\.dev"),
+)]
+AI_LOGIN = {label: login for label, login, _, _ in AI}
+# These are people's names as well: on their own, with a personal email, they are a person
+HUMAN_NAMES = {"claude", "devin", "jules", "kimi", "gemini", "mistral"}
+# Bot icons: asked for again after this many days (sooner when GitHub had none), at most this
+# many in one build (anyone can commit as "something[bot]"), and the largest file taken
+ICON_DAYS, NO_ICON_DAYS, ICONS_PER_BUILD, ICON_BYTES = 30, 7, 30, 64 << 10
+ICON_HOST = "avatars.githubusercontent.com"
+ICON_TYPES = ((b"\x89PNG\r\n\x1a\n", "png"), (b"\xff\xd8\xff", "jpeg"), (b"GIF8", "gif"))
 # Changes when the data files gain something new, so every install rebuilds them once.
-DATA_VERSION = 2
+DATA_VERSION = 3
 # A project sharing at least this part of its main line with another is called its fork.
 FORK_SHARE = 0.05
 # Too widely shared to mean "same person".
@@ -143,7 +183,8 @@ def config():
     """Settings from config.env, read the way the shell scripts read it."""
     path = os.environ.get("GITREFLECTOR_CONFIG", "/etc/gitreflector/config.env")
     names = ["MIRROR_ROOT", "STATE_DIR", "TREE_ROOT", "TREE_ASSETS", "CGIT_URL", "TORRENT_ROOT",
-             "CATEGORIES", "MILESTONES", "NEWS", "DOMAIN", "SCHEME", "ARCHIVE_ROOT"]
+             "CATEGORIES", "MILESTONES", "NEWS", "DOMAIN", "SCHEME", "ARCHIVE_ROOT",
+             "GITHUB_API", "GITHUB_TOKEN_FILE"]
     script = 'set -a; . "$1" >/dev/null; shift; for n; do printf "%s=%s\\0" "$n" "${!n}"; done'
     bash = shutil.which("bash") or "bash"  # by PATH: on Windows, System32 would otherwise win
     out = subprocess.run([bash, "-c", script, "config", path, *names], capture_output=True, check=True).stdout
@@ -163,6 +204,8 @@ def config():
         "news": Path(c.get("NEWS") or etc / "news.txt"),
         "moved": etc / "moved.txt",
         "archive": Path(c.get("ARCHIVE_ROOT") or "/srv/archive"),
+        "api": (c.get("GITHUB_API") or "https://api.github.com").rstrip("/"),
+        "token": Path(c.get("GITHUB_TOKEN_FILE") or "/etc/gitreflector/github-token"),
     }
 
 
@@ -870,9 +913,23 @@ def line_counts(git, work, oids):
     return stats, len(need)
 
 
+def assistant(name, mail):
+    """The AI assistant (a name in AI) that commits under this name and email, in lower
+    case, or None."""
+    noreply = NOREPLY.fullmatch(mail)
+    plain = name.removesuffix("[bot]").strip()
+    for label, login, names, mails in AI:
+        if mails.fullmatch(mail) or noreply and noreply[1] == login.lower():
+            return label
+        if names.fullmatch(plain) and (name not in HUMAN_NAMES or SHARED_MAILS.search(mail)):
+            return label
+    return None
+
+
 def people(stats, oids):
     """Groups commits by person: same author email or same name, ignoring generic ones.
-    Returns ({commit: index}, [{"name", "bot"}])."""
+    Each AI assistant is one "person", whoever's email it commits with.
+    Returns ({commit: index}, [{"name", "bot"}], {bot's name: its GitHub account})."""
     parent = {}
 
     def find(x):
@@ -885,6 +942,10 @@ def people(stats, oids):
     keys = {}
     for name, mail in {(stats[o][2], stats[o][3]) for o in oids}:
         n, m = " ".join(name.lower().split()), mail.strip().lower()
+        ai = assistant(n, m)
+        if ai:
+            keys[name, mail] = f"ai:{ai}"
+            continue
         noreply = NOREPLY.fullmatch(m)
         mail_key = f"gh:{noreply[1]}" if noreply else f"m:{m}"
         ids = ([mail_key] if noreply or not SHARED_MAILS.search(m) else []) + \
@@ -900,7 +961,102 @@ def people(stats, oids):
             names.append(Counter())
         names[i][name] += 1
         who[o] = i
-    return who, [{"name": clean(c.most_common(1)[0][0]) or "(no name)", "bot": any(BOT.search(n) for n in c)} for c in names]
+    folks, bots = [], {}
+    for root, c in zip(order, names):
+        used = [n for n, _ in c.most_common()]
+        ai = root[3:] if root.startswith("ai:") else None
+        shown = ai or clean(used[0]) or "(no name)"
+        bot = bool(ai) or any(BOT.search(n) for n in used)
+        folks.append({"name": shown, "bot": bot})
+        login = AI_LOGIN[ai] if ai else bot_login(used) if bot else None
+        if login:
+            bots.setdefault(shown, login)
+    return who, folks, bots
+
+
+def bot_login(names):
+    """The GitHub account of a bot, from the names it commits under."""
+    for n in (n.strip().lower() for n in names):
+        if BOT_LOGIN.fullmatch(n) or n in BOT_LOGINS:
+            return BOT_LOGINS.get(n, n)
+    return None
+
+
+def known_bots(cfg):
+    """The bots of the last build, for a run that has nothing new to build."""
+    try:
+        return json.loads((cfg["work"] / "bots.json").read_text("utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def fetch_icon(cfg, login, token):
+    """A GitHub account's profile picture as a data: address, or None when it has none. The
+    pages allow no outside requests, so the picture itself goes in the data."""
+    headers = {"Accept": "application/vnd.github+json", "User-Agent": "git-reflector"}
+    req = urllib.request.Request(f"{cfg['api']}/users/{quote(login)}", headers=headers)
+    if token:
+        req.add_unredirected_header("Authorization", f"Bearer {token}")
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
+            url = json.loads(r.read(1 << 20)).get("avatar_url") or ""
+        if urlsplit(url).scheme != "https" or urlsplit(url).netloc != ICON_HOST:
+            return None
+        url += ("&" if "?" in url else "?") + "s=40"   # shown at 20 pixels, sharp on dense screens
+        with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "git-reflector"}), timeout=15) as r:
+            body = r.read(ICON_BYTES + 1)
+    except urllib.error.HTTPError as e:
+        if e.code in (404, 410, 451):
+            return None
+        raise
+    kind = next((k for magic, k in ICON_TYPES if body.startswith(magic)), None)
+    if not kind or len(body) > ICON_BYTES:
+        return None
+    return f"data:image/{kind};base64,{base64.b64encode(body).decode()}"
+
+
+def bot_icons(cfg, bots):
+    """{bot's name: its icon}, fetching the ones that are missing or old. Never fails the
+    build: when GitHub doesn't answer, the icons saved before are used and the rest wait."""
+    file = cfg["work"] / "bot-icons.json"
+    try:
+        saved = json.loads(file.read_text("utf-8"))
+    except (OSError, ValueError):
+        saved = {}
+    now = time.time()
+    due = [b for b in dict.fromkeys(bots.values()) if b not in saved or
+           now - saved[b]["checked"] > 86400 * (ICON_DAYS if saved[b]["icon"] else NO_ICON_DAYS)]
+    due.sort(key=lambda b: saved[b]["checked"] if b in saved else 0)   # never asked for: first
+    try:
+        token = cfg["token"].read_text().strip()
+    except OSError:
+        token = ""
+    got = 0
+    for login in due[:ICONS_PER_BUILD]:
+        try:
+            icon = fetch_icon(cfg, login, token)
+        except (OSError, http.client.HTTPException, ValueError, AttributeError) as e:
+            log(f"bot icons: stopped at {login} ({e}); the rest wait for the next build")
+            break
+        # An account that is gone keeps the icon it had
+        saved[login] = {"checked": int(now), "icon": icon or saved.get(login, {}).get("icon")}
+        got += bool(icon)
+        write_json(file, saved)
+    if got:
+        log(f"bot icons: {got} fetched from GitHub")
+    return {name: saved[b]["icon"] for name, b in bots.items() if saved.get(b, {}).get("icon")}
+
+
+def refresh_icons(cfg):
+    """The icons beside the last build's data, without rebuilding it."""
+    icons, f = bot_icons(cfg, known_bots(cfg)), cfg["out"] / "data" / "icons.json"
+    try:
+        if json.loads(f.read_text("utf-8")) == icons:
+            return
+    except (OSError, ValueError):
+        pass
+    write_json(f, icons)
+    os.chmod(f, 0o644)
 
 
 def old_shards(out):
@@ -1023,6 +1179,8 @@ def build(cfg, force=False):
     if have and not stamp.is_file() and legacy.is_file() and changed == 0:
         stamp.write_text(fp + "\n")  # built by an older version and no ref moved since: keep it
     if not force and have and stamp.is_file() and stamp.read_text().strip() == fp:
+        phase("checking the bots' icons")
+        refresh_icons(cfg)
         pages = cfg["work"] / "pages"
         if not pages.is_file() or pages.read_text().strip() != page_hash(cfg):
             phase(None)
@@ -1043,7 +1201,10 @@ def build(cfg, force=False):
     phase("counting lines")
     stats, new_lines = line_counts(git, cfg["work"], oids)
     phase("grouping commits by person")
-    who, folks = people(stats, oids)
+    who, folks, bots = people(stats, oids)
+    write_json(cfg["work"] / "bots.json", bots)
+    phase("fetching the bots' icons")
+    icons = bot_icons(cfg, bots)
 
     authors = {}
     rows = [[c["h"], [at[p] for p in c["p"] if p in at], authors.setdefault(c["an"], len(authors)), c["ct"], c["s"]]
@@ -1139,6 +1300,7 @@ def build(cfg, force=False):
     (new / "data" / "d").mkdir(parents=True)
     write_json(new / "data" / "commits.json", {"fp": fp, **data})
     write_json(new / "data" / "stats.json", {"fp": fp, **lines})
+    write_json(new / "data" / "icons.json", icons)
     for mode, events in cross.items():
         write_json(new / "data" / f"cross-{mode}.json", {"fp": fp, "events": events})
     shards = {}

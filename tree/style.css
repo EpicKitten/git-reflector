@@ -256,6 +256,7 @@ a.event-name:hover { text-decoration: underline; }
 #people tbody tr:hover { background: var(--hover); }
 #people .num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
 #people td.rank, #people small { color: var(--dim); }
+#people .bot-icon { display: inline-block; width: 20px; height: 20px; margin-right: 7px; border-radius: 5px; vertical-align: middle; text-align: center; font-size: 15px; line-height: 20px; }
 #people .projects { display: flex; flex-wrap: wrap; gap: 2px 12px; color: var(--dim); font-size: 11px; margin-top: 2px; }
 #people .projects span { display: inline-flex; gap: 5px; align-items: center; }
 #people .projects .dot { width: 24px; height: 14px; }
