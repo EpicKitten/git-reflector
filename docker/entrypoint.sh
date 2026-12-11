@@ -92,8 +92,9 @@ for f in categories.txt milestones.txt news.txt; do
     [ -e "$ETC/$f" ] || install -m 664 "$SHARE/$f" "$ETC/"
 done
 [ -e "$ETC/cgit-header.html" ] || install -m 664 "$SHARE/cgit/header.html" "$ETC/cgit-header.html"
-# Lets cgit and git-http-backend read the repos whoever owns them (copied-in mirrors)
-printf '[safe]\n\tdirectory = *\n' > "$ETC/www-gitconfig"
+# Lets cgit and git-http-backend read the repos whoever owns them (copied-in mirrors),
+# and allows partial clones (--filter=blob:none only)
+bash "$SHARE/tools/www-gitconfig.sh" "$ETC/www-gitconfig"
 install -m 664 "$SHARE/archive/index.html" "$SHARE/archive/archive.js" "$ARCHIVE_ROOT/"
 # The stats page; gitreflector-stats writes its data.json next to it
 install -d -m 2775 "$TREE_ROOT/stats"

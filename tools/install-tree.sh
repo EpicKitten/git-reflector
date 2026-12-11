@@ -11,6 +11,8 @@
 #   repository before every sync (AUTO_UPDATE)
 # - warns when the system is older than git-reflector supports (tools/check-os.sh)
 # - lists wikis in cgit again where a short-lived version hid them (ignore=1)
+# - allows partial clones (git clone --filter=blob:none, no other filter) in
+#   /etc/gitreflector/www-gitconfig, adding only the settings it lacks (tools/www-gitconfig.sh)
 # - adds the stats page (/stats/): its page in TREE_ROOT/stats/, its nginx location and
 #   gitreflector-stats in the hourly run, after the tree build
 # - adds the repo archive (/archive/): gitreflector-github after the sync, its page,
@@ -61,6 +63,11 @@ if ! GITREFLECTOR_CONFIG="$CONFIG" GITREFLECTOR_CONFIG_EXAMPLE="$PWD/config.env"
 fi
 # shellcheck source=/dev/null
 . "$CONFIG"
+# Partial clones (--filter=blob:none) for cgit's git-http-backend: only settings the file
+# lacks are added, so any changed by hand stay as they are
+if ! bash tools/www-gitconfig.sh /etc/gitreflector/www-gitconfig; then
+    echo "!!  could not update /etc/gitreflector/www-gitconfig; clones work, but not partial ones"
+fi
 
 echo "==> Scripts and pages"
 # Too old a system (or its git and Python) only gets a warning here: the server is running
