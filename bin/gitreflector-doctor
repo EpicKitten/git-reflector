@@ -849,6 +849,7 @@ if have curl && have nginx && [ -n "${DOMAIN:-}" ]; then
     [ "$web" = http ] || [ "$in_docker" = 1 ] && port=80 web=http
     paths="/ /repos/ /torrents/stats.json /tree/ /stats/ /archive/"
     [ -f "$HOME_ROOT/.well-known/canary.txt" ] && paths="$paths /.well-known/canary.txt"
+    [ -f "$HOME_ROOT/repos.txt" ] && paths="$paths /repos.txt"
     [ -f "$HOME_ROOT/blocklist.txt" ] && paths="$paths /blocklist.txt"
     [ -f "$HOME_ROOT/moved.txt" ] && paths="$paths /moved.txt"
     for path in $paths; do

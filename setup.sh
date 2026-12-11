@@ -182,8 +182,8 @@ else
     tools/render-homepage.sh single "$SCHEME" /srv/www/home "$DOMAIN"
 fi
 install -d /etc/gitreflector
-# The public copies of the blocklist and of moved.txt, at /blocklist.txt and /moved.txt
-# (gitreflector-admin block and trim keep them current)
+# The public copies of the blocklist, moved.txt and the repo list, at /blocklist.txt,
+# /moved.txt and /repos.txt (gitreflector-admin block and trim keep them current)
 /usr/local/bin/gitreflector-admin block --migrate >/dev/null 2>&1 || true
 install -m 644 cgit/header.html /etc/gitreflector/cgit-header.html
 
