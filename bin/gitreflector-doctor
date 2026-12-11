@@ -347,7 +347,7 @@ if [ -d "${MIRROR_ROOT:-}" ]; then
     # their folders wait in .attic/ for the operator to delete
     if [ -d "$MIRROR_ROOT/.attic" ]; then
         n=$(find "$MIRROR_ROOT/.attic" -mindepth 1 -maxdepth 3 -type d -name '*.git' 2>/dev/null | wc -l)
-        [ "$n" -gt 0 ] && info "$n retired $([ "$n" = 1 ] && echo copy || echo copies) in $MIRROR_ROOT/.attic ($(sizeof "$MIRROR_ROOT/.attic")): delete that folder to free the space"
+        [ "$n" -gt 0 ] && info "$n retired $([ "$n" = 1 ] && echo copy || echo copies) in $MIRROR_ROOT/.attic ($(sizeof "$MIRROR_ROOT/.attic")): sudo gitreflector-admin attic --clean checks them and frees the space"
     fi
 fi
 

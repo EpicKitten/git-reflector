@@ -603,6 +603,8 @@ sudo gitreflector-admin check [--online]                  # problems in the list
 sudo gitreflector-admin banner "Maintenance at 22:00 UTC" --warning --link https://example.com/status
 sudo gitreflector-admin banner --clear
 sudo gitreflector-admin trim [--apply|--pick] [--no-original] [--wait|--interrupt]   # copies of other repos
+sudo gitreflector-admin attic                             # is all the work of retired copies kept?
+sudo gitreflector-admin attic --clean [-n] [--wait]       # ... and delete the copies where it is
 sudo gitreflector-admin block [-c malware]                # what is blocked, when and why
 sudo gitreflector-admin block [-n] owner/repo https://host/owner -c spam -m "SEO pages"   # never mirror these
 sudo gitreflector-admin block owner/repo -m "New reason"  # change why a blocked one is blocked (or -c)
@@ -636,7 +638,7 @@ sudo gitreflector-admin config KEY VALUE                  # see Settings
   too) leaves it out, so the most commits wins. For each other copy it fetches all its branches and tags into the
   kept mirror under `refs/forks/<owner>/<repo>/` (and checks they arrived), comments it
   out of `repos.txt`, takes it out of `categories.txt`, moves its folder to
-  `<MIRROR_ROOT>/.attic/` (delete it yourself to free space), and records it in
+  `<MIRROR_ROOT>/.attic/` (`attic --clean` frees the space), and records it in
   `/etc/gitreflector/moved.txt` so its cgit pages, clone address and tree view links
   redirect to the kept copy. That list is public at `/moved.txt` (linked from the
   homepage), rewritten whenever the redirects are. Commit counts are cached and counted `SYNC_JOBS` at once,
@@ -646,6 +648,14 @@ sudo gitreflector-admin config KEY VALUE                  # see Settings
   back, uncomment it, delete its `moved.txt` line and run `trim --redirects`. While its
   `moved.txt` line is there, the sync never clones it again, even if it is listed again
   (`check` and the doctor point such a line out).
+- **Attic** is where trim puts the folders of retired copies; nothing else goes there.
+  `attic` compares every branch, tag and pull request in them with the mirror that kept
+  their work, and changes nothing. `--clean` then deletes the ones whose work is all there,
+  for good, after you type yes; `-n` only shows them. A copy with anything missing, or whose
+  kept mirror is gone, is marked `CHECK` with the reason and never deleted. Name repos to
+  look at only those. `moved.txt` and the redirects stay, so retired repos aren't cloned
+  again. A trim can't be undone by moving the folder back once it is deleted. Nothing
+  deletes from the attic on its own.
 - **Auto-trim** (`AUTO_TRIM=1`): after each sync, `trim --auto` looks only at repos
   `gitreflector-add` added since (by hand or from `REPO_SOURCES`) and retires a new one
   that is a copy of a repo already here and still fetched. It never retires a repo that

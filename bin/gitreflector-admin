@@ -37,6 +37,11 @@
   gitreflector-admin trim --auto                        with AUTO_TRIM=1, run by the hourly service
                                                         after each sync: retire new repos that are
                                                         copies of repos already here
+  sudo gitreflector-admin attic [owner/repo ...]        check the folders of copies trim retired:
+                                                        is all their work in the kept mirrors?
+  sudo gitreflector-admin attic --clean [-n] [--yes] [--wait] [owner/repo ...]
+                                                        ... and delete the ones where it is, to
+                                                        free their space (-n only shows them)
   sudo gitreflector-admin block [-c CATEGORY]           what is blocked (blocklist.txt): site,
                                                         owner, repo, address, category, when, why
   sudo gitreflector-admin block [-n] ENTRY ... [-c CATEGORY] [-m "why"]
@@ -99,9 +104,14 @@ tree view, timeline, contributors and archive.
 
 trim keeps every commit: each retired copy's branches and tags are fetched into the kept
 mirror under refs/forks/<owner>/<repo>/, and its folder is moved to <MIRROR_ROOT>/.attic/
-(delete that folder yourself to free the space). /etc/gitreflector/moved.txt records
+(attic --clean deletes it, to free the space). /etc/gitreflector/moved.txt records
 what was retired into what; cgit pages, clone addresses and tree view links of a retired
 copy go to the kept one.
+
+attic compares every branch, tag and pull request of each retired copy with the mirror it
+went into, and changes nothing. With --clean it then deletes, for good, the copies whose work
+is all there, after showing them and asking you to type yes (--yes doesn't ask). Any other is
+left where it is, with the reason. moved.txt and the redirects stay.
 
 block writes /etc/gitreflector/blocklist.txt, one per line: site | owner | repo | address |
 category | time (UTC) | comment. gitreflector-add reads it: a blocked repo is never added,
@@ -489,8 +499,8 @@ def stop_hourly(cfg, units):
 
 
 def wait_for_hourly(cfg, task):
-    """Called before a task that moves or deletes mirrors (trim --apply, block --remove, unpack
-    --apply). Says which hourly job is running, if one is, and queues the task behind it:
+    """Called before a task that moves or deletes mirrors (trim --apply, attic --clean, block
+    --remove, unpack --apply). Says which hourly job is running, if one is, and queues the task behind it:
     with --wait, or when the operator says so at the prompt, it shows that job's progress
     until it ends, then goes on. It then holds $STATE_DIR/locks/admin.lock to the end, and
     the hourly jobs wait for that lock before they start, so none starts under the task."""
@@ -2314,9 +2324,155 @@ def cmd_trim(cfg, args):
             done += 1
             print(f"retired  {old} -> {keep}", flush=True)
     ok = write_redirects(cfg) if done else True
-    print(f"\n{done} retired, {failed} failed. Their folders are in {cfg['mirrors'] / '.attic'}: delete them to free the "
-          "space once you're happy. The tree view and cgit leave them out after the next hourly build.")
+    print(f"\n{done} retired, {failed} failed. Their folders are in {cfg['mirrors'] / '.attic'}: once you're happy, "
+          "gitreflector-admin attic --clean checks them and frees the space. The tree view and cgit leave them out after the next hourly build.")
     return 0 if ok and not failed else 1
+
+
+def attic_copies(cfg):
+    """[(owner/repo, folder)] for every copy trim retired whose folder is still in .attic/."""
+    out = []
+    for p in sorted((cfg["mirrors"] / ".attic").glob("*/*.git*")):
+        m = re.fullmatch(r"(.+?)\.git(\..*)?", p.name)
+        if m and p.is_dir() and not p.is_symlink():
+            out.append((f"{p.parent.name}/{m[1]}", p))
+    return out
+
+
+def ref_tips(folder):
+    """The objects a repo's refs point to. Asking for their type makes git look each one up,
+    so a repo that has lost one is an error, not a match."""
+    return {l.split(" ", 1)[0] for l in git_out(folder, "for-each-ref", "--format=%(objectname) %(objecttype)").splitlines()}
+
+
+def not_kept(folder, tips, ours):
+    """How many of tips (a retired copy's) the mirror in folder doesn't keep, where ours is
+    its own tips. One that is no tip there but is part of a branch's history is kept too."""
+    left = sorted(tips - ours)
+    if not left:
+        return 0
+    kinds = [l.split()[1] for l in git_out(folder, "cat-file", "--batch-check", input="".join(f"{o}\n" for o in left)).splitlines()]
+    other = sum(k != "commit" for k in kinds)   # missing, or a tag object that no tag there points to
+    commits = [o for o, k in zip(left, kinds) if k == "commit"]
+    if commits:
+        loose = set(git_out(folder, "rev-list", "--stdin", "--not", "--all", input="".join(f"{o}\n" for o in commits)).split())
+        other += sum(o in loose for o in commits)
+    return other
+
+
+def check_attic(cfg, copies):
+    """[(owner/repo, folder, kept mirror or None, why it can't be deleted or None)] for copies.
+    Only reads."""
+    moved = {k.lower(): v for k, v in read_moved(cfg["moved"]).items()}
+
+    def mirror(name):
+        return cfg["mirrors"] / f"{name}.git"
+
+    def tips_of(folder):
+        try:
+            return ref_tips(folder), None
+        except (RuntimeError, OSError) as e:
+            return None, str(e) or "git can't read it"
+    # The mirror it was folded into; or its own, for a copy that was taken back since
+    into = {name: [k for k in dict.fromkeys((moved.get(name.lower()), name)) if k and mirror(k).is_dir()] for name, _ in copies}
+    keeps = sorted({k for ks in into.values() for k in ks})
+
+    def check(copy):
+        name, folder = copy
+        tips, err = tips_of(folder)
+        if err:
+            return name, folder, None, f"its refs can't be read: {err}"
+        if not tips:
+            return name, folder, None, "it has no branches or tags to compare"
+        if not into[name]:
+            gone = moved.get(name.lower())
+            return name, folder, None, f"the mirror it was kept in, {gone}, is gone" if gone else "moved.txt doesn't say which mirror it was kept in"
+        why = []
+        for k in into[name]:
+            ours, err = have[k]
+            try:
+                borrowed = mirror(k) / "objects" / "info" / "alternates"
+                if err:
+                    why.append(f"{k} can't be read: {err}")
+                elif borrowed.is_file() and borrowed.read_text("utf-8", "replace").strip():
+                    why.append(f"{k} borrows objects from another folder (objects/info/alternates)")
+                else:
+                    n = not_kept(mirror(k), tips, ours)
+                    if not n:
+                        return name, folder, k, None
+                    why.append(f"{n} of its {plural(len(tips), 'branch, tag or pull request tip', 'branch, tag and pull request tips')} "
+                               f"{'is' if n == 1 else 'are'} not in {k}")
+            except (RuntimeError, OSError) as e:
+                why.append(f"couldn't compare it with {k}: {e}")
+        return name, folder, None, "; ".join(why)
+    with ThreadPoolExecutor(cfg["jobs"]) as pool:
+        have = dict(zip(keeps, pool.map(lambda k: tips_of(mirror(k)), keeps)))
+        return list(pool.map(check, copies))
+
+
+def cmd_attic(cfg, args):
+    flags = {a for a in args if a.startswith("-")}
+    want = {a.lower() for a in args if not a.startswith("-")}
+    if flags - {"--clean", "-n", "--yes"} or (flags and "--clean" not in flags):
+        die("usage: gitreflector-admin attic [--clean [-n] [--yes] [--wait]] [owner/repo ...]", 2)
+    clean, dry = "--clean" in flags, "-n" in flags
+    if clean and not dry:
+        if "--yes" not in flags and not sys.stdin.isatty():
+            die("--clean deletes for good and asks first: run it in a terminal, or add --yes")
+        # Nothing may trim, or delete a kept mirror, between the check and the delete
+        wait_for_hourly(cfg, "attic --clean")
+    copies = attic_copies(cfg)
+    unknown = want - {name.lower() for name, _ in copies}
+    if unknown:
+        die(f"not in {cfg['mirrors'] / '.attic'}: {', '.join(sorted(unknown))}", 2)
+    if want:
+        copies = [c for c in copies if c[0].lower() in want]
+    if not copies:
+        print(f"nothing in the attic ({cfg['mirrors'] / '.attic'})")
+        return 0
+    if len(copies) > 20:
+        log(f"checking {len(copies)} retired copies against the mirrors that kept their work")
+    safe, unsafe, total = [], 0, 0
+    for name, folder, keep, why in check_attic(cfg, copies):
+        size = size_of(folder)
+        if why:
+            unsafe += 1
+            print(f"CHECK  {name}: {why} ({human(size)}, {folder})")
+        else:
+            safe.append((name, folder))
+            total += size
+            print(f"ok     {name}: everything is in {keep} ({human(size)})")
+    left = f"{plural(unsafe, 'copy', 'copies')} to look at (CHECK above)" + (", never deleted by this command" if clean else "")
+    print(f"\n{plural(len(safe), 'copy', 'copies')} safe to delete ({human(total)})" + (f", {left}" if unsafe else "") + ".")
+    if not clean or dry or not safe:
+        if safe:
+            print("Nothing was deleted" + (" (-n)." if dry else ". To delete the safe ones: sudo gitreflector-admin attic --clean"))
+        return 1 if unsafe else 0
+    if "--yes" not in flags:
+        print("This deletes them for good: it can't be undone. Their work stays in the kept mirrors, under refs/forks/.")
+        try:
+            answer = input("Type yes to delete them: ")
+        except (EOFError, KeyboardInterrupt):
+            answer = ""
+        if answer.strip().lower() != "yes":
+            print("nothing changed")
+            return 1
+    failed = 0
+    for name, folder in safe:
+        rm_tree(folder)
+        if folder.exists():
+            print(f"PROBLEM  could not delete {folder} completely")
+            failed += 1
+            continue
+        print(f"deleted  {name}", flush=True)
+        for d in (folder.parent, folder.parent.parent):   # the owner's folder and the attic, once empty
+            try:
+                d.rmdir()
+            except OSError:
+                break
+    print(f"\n{plural(len(safe) - failed, 'copy', 'copies')} deleted" + (f", {failed} failed (above)" if failed else "") + ". "
+          "Space that torrent snapshots share with them comes back when a new snapshot replaces those.")
+    return 1 if failed or unsafe else 0
 
 
 def size_of(path):
@@ -3514,7 +3670,7 @@ def cmd_screen(cfg, args):
 
 
 COMMANDS = {"categories": cmd_categories, "move": cmd_move, "unsorted": cmd_unsorted, "check": cmd_check, "banner": cmd_banner,
-            "trim": cmd_trim, "config": cmd_config, "block": cmd_block, "unblock": cmd_unblock,
+            "trim": cmd_trim, "attic": cmd_attic, "config": cmd_config, "block": cmd_block, "unblock": cmd_unblock,
             "log": cmd_log, "unpack": cmd_unpack, "screen": cmd_screen}
 
 
@@ -3525,7 +3681,7 @@ def main(argv):
         print(__doc__.strip())
         return 0 if argv else 2
     global WAIT, INTERRUPT
-    if "--wait" in argv[1:]:   # trim --apply, block --remove, unpack --apply: see wait_for_hourly
+    if "--wait" in argv[1:]:   # trim --apply, attic --clean, block --remove, unpack --apply: see wait_for_hourly
         WAIT = True
         argv = [a for a in argv if a != "--wait"]
     if "--interrupt" in argv[1:]:   # the same tasks: stop the sync or publish run, start it again after
