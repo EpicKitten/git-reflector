@@ -16,8 +16,8 @@ const COLUMNS = [
 const params = new URLSearchParams(location.search);
 const opts = { project: (params.get("repos") || "").split(",")[0], mode: params.get("mode") === "all" ? "all" : "default",
   since: params.get("since") || "", bulk: params.get("bulk") === "1",
-  bots: params.get("bots") === "1", sort: COLUMNS.some((c) => c.id === params.get("sort") && c.id !== "rank") ? params.get("sort") : "total" };
-let data = null, ranked = [], gen = 0;
+  bots: ["only", "0"].includes(params.get("bots")) ? params.get("bots") : "", sort: COLUMNS.some((c) => c.id === params.get("sort") && c.id !== "rank") ? params.get("sort") : "total" };
+let data = null, ranked = [], gen = 0, icons = {};
 const fmt = (n) => n.toLocaleString();
 
 async function load() {
@@ -43,7 +43,7 @@ function rank() {
   let commits = 0, add = 0, del = 0, skipped = 0, skippedLines = 0;
   for (const [who, a, d, t, repo, merge] of data.commits) {
     // A merge's lines belong to the commits it merges, so counting it would count them twice.
-    if (merge || t < from || (data.people[who].bot && !opts.bots)) continue;
+    if (merge || t < from || (data.people[who].bot ? opts.bots === "0" : opts.bots === "only")) continue;
     if (opts.bulk && a + d > BULK) { skipped++; skippedLines += a + d; continue; }
     let p = people.get(who);
     if (!p) people.set(who, p = { name: data.people[who].name, bot: data.people[who].bot, add: 0, del: 0, commits: 0, biggest: 0, last: 0, repos: new Map() });
@@ -62,7 +62,9 @@ function rank() {
   const col = COLUMNS.find((c) => c.id === opts.sort);
   ranked.sort(col.sort || ((a, b) => b[col.id] - a[col.id] || b.total - a.total || a.name.localeCompare(b.name)));
   ranked.forEach((p, i) => { p.rank = i + 1; });
-  $("status").textContent = `${fmt(ranked.length)} contributor${ranked.length === 1 ? "" : "s"}`;
+  const bots = ranked.filter((p) => p.bot).length, noun = opts.bots === "only" ? "bot" : "contributor";
+  $("status").textContent = `${fmt(ranked.length)} ${noun}${ranked.length === 1 ? "" : "s"}`
+    + (bots && !opts.bots ? ` (${fmt(bots)} ${bots === 1 ? "bot" : "bots"})` : "");
   $("summary").textContent = `${fmt(commits)} commits, +${fmt(add)} −${fmt(del)} lines. Merges aren't counted, and a commit shared by several projects counts once.`
     + (skipped ? ` Skipped ${fmt(skipped)} commits over ${fmt(BULK)} lines (${fmt(skippedLines)} lines).` : "");
   draw();
@@ -77,6 +79,12 @@ function draw() {
   $("table").replaceChildren(...list.map((p) => personRow(p, top)));
   if (!list.length) $("table").append(el("tr", {}, el("td", { colSpan: COLUMNS.length, className: "note" }, "No contributors match.")));
 }
+// A bot's profile picture, saved by the hourly build, or a robot when there is none.
+function botIcon(name) {
+  const src = Object.hasOwn(icons, name) ? icons[name] : "";
+  return typeof src === "string" && src.startsWith("data:image/") ? el("img", { className: "bot-icon", src, alt: "" })
+    : el("span", { className: "bot-icon", "aria-hidden": "true" }, "🤖");
+}
 function personRow(p, top) {
   const repos = [...p.repos].sort((a, b) => b[1] - a[1]).map(([i]) => data.repos[i]);
   const bar = el("div", { className: "bar", "aria-hidden": "true" });
@@ -89,7 +97,7 @@ function personRow(p, top) {
   const projects = el("div", { className: "projects", title: repos.join("\n") },
     ...repos.slice(0, 4).map((r) => el("span", {}, dot(r), short(r))), repos.length > 4 ? `+${repos.length - 4}` : null);
   return el("tr", {}, el("td", { className: "num rank" }, fmt(p.rank)),
-    el("td", {}, el("a", { href: `${LIST_URL}?${search}`, title: "Search for this name on the list page" }, p.name), p.bot ? " (bot)" : null, projects),
+    el("td", {}, p.bot ? botIcon(p.name) : null, el("a", { href: `${LIST_URL}?${search}`, title: "Search for this name on the list page" }, p.name), p.bot ? " (bot)" : null, projects),
     el("td", { className: "num" }, fmt(p.total), bar),
     el("td", { className: "num plus" }, `+${fmt(p.add)}`), el("td", { className: "num minus" }, `−${fmt(p.del)}`),
     el("td", { className: "num" }, `${p.net < 0 ? "−" : "+"}${fmt(Math.abs(p.net))}`),
@@ -100,7 +108,7 @@ function personRow(p, top) {
 }
 function syncUrl() {
   const q = Object.entries({ repos: opts.project, mode: opts.mode === "all" ? "all" : "", since: opts.since,
-    bulk: opts.bulk ? "1" : "", bots: opts.bots ? "1" : "", sort: opts.sort === "total" ? "" : opts.sort }).filter(([, v]) => v);
+    bulk: opts.bulk ? "1" : "", bots: opts.bots, sort: opts.sort === "total" ? "" : opts.sort }).filter(([, v]) => v);
   history.replaceState(null, "", location.pathname + (q.length ? `?${new URLSearchParams(q)}` : ""));
   if ($("back")) $("back").href = `${LIST_URL}?${new URLSearchParams(q.filter(([k]) => k === "repos" || k === "mode"))}`;
   $("mode-default").setAttribute("aria-pressed", String(opts.mode === "default"));
@@ -111,7 +119,8 @@ for (const m of ["default", "all"]) $(`mode-${m}`).addEventListener("click", () 
 searchable($("project"));
 $("project").addEventListener("change", (e) => { opts.project = e.target.value; load(); });
 $("since").addEventListener("change", (e) => { opts.since = e.target.value; syncUrl(); rank(); });
-for (const k of ["bulk", "bots"]) $(k).addEventListener("change", (e) => { opts[k] = e.target.checked; syncUrl(); rank(); });
+$("bulk").addEventListener("change", (e) => { opts.bulk = e.target.checked; syncUrl(); rank(); });
+$("bots").addEventListener("change", (e) => { opts.bots = e.target.value; syncUrl(); rank(); });
 $("filter").addEventListener("input", () => { if (data) draw(); });
 
 (async () => {
@@ -127,8 +136,10 @@ $("filter").addEventListener("input", () => { if (data) draw(); });
     $("since").hidden = !EVENTS.length;
     $("since").value = opts.since;
     $("bulk").checked = opts.bulk;
-    $("bots").checked = opts.bots;
+    $("bots").value = opts.bots;
     $("bulk").parentElement.title = `Leaves out single commits that change more than ${fmt(BULK)} lines, such as imported code`;
     load();
+    // The table doesn't wait for the icons, and works without them
+    api("icons").then((d) => { icons = d || {}; if (data) draw(); }).catch(() => {});
   } catch (e) { $("status").textContent = `Could not load: ${e.message}`; }
 })();

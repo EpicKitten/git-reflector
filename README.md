@@ -858,7 +858,12 @@ new commits (on a big site this takes hours; cgit doesn't wait for it):
 - **Full tree** (`/tree/graph/`): the whole history as one zoomable tree, with where
   projects start, fork, merge each other's work and end
 - **Timeline** (`/timeline/`): commits played back over time
-- **Contributors** (`/contributors/`): lines added and removed per person
+- **Contributors** (`/contributors/`): lines added and removed per person. Bots are shown
+  too, and can be left out or shown alone. AI assistants that commit under their own name
+  or email (Claude, Codex, Copilot, DeepSeek, Qwen...) are bots, one row each whatever the
+  version; the list is `AI` in `bin/gitreflector-tree`. Their icons come from their GitHub profiles:
+  the build fetches them (with `GITHUB_TOKEN_FILE` if there is one) and checks them again
+  every 30 days, so visitors' browsers ask only this server
 
 The menus that list repos (projects, and dead repos) have a search box: type any part of an
 owner or repo name.

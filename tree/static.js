@@ -172,6 +172,8 @@ const staticApi = (() => {
         return [...s.lines.commits[i], s.commits[i].t, repos.get(r), s.commits[i].p.length > 1 ? 1 : 0];
       }), repos: [...repos.keys()] };
     },
+    // Bots' profile pictures by name. No file until the first build that fetched them.
+    async icons() { return read("icons.json", { cache: "no-cache" }); },
     async about(q) {
       const s = await snapshot(), r = s.meta.repos.find((x) => x.name === q.repo);
       if (!r) throw new Error("unknown project");
