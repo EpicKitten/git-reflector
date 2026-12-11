@@ -645,8 +645,9 @@ sudo gitreflector-admin config KEY VALUE                  # see Settings
   keeps one: the one still fetched, then the original (the repo its git host says the
   others were forked from), then the most commits, then branches. Without
   `--apply` it only shows the plan; `--pick` lets you choose, listing what speaks for and
-  against each copy. Which is the original is only known for repos the repo archive has
-  read from GitHub; `--no-original` (or `TRIM_ORIGINAL=0`, which `trim --auto` follows
+  against each copy, and what decided the suggestion. Which is the original is only known
+  when the repo archive has read from GitHub that another copy here is a fork of it; a known
+  fork comes after the rest, and otherwise the most commits wins. `--no-original` (or `TRIM_ORIGINAL=0`, which `trim --auto` follows
   too) leaves it out, so the most commits wins. For each other copy it fetches all its branches and tags into the
   kept mirror under `refs/forks/<owner>/<repo>/` (and checks they arrived), comments it
   out of `repos.txt`, takes it out of `categories.txt`, moves its folder to

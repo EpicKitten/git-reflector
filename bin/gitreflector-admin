@@ -1910,12 +1910,11 @@ def trim_plan(cfg, only=None, original=False):
 
     def origin(name):
         """How sure it is that this copy is the original, from what the repo archive saved of
-        its git host (GitHub only): 4 not a fork, and others here are forks of it; 3 not a
-        fork; 2 not known; 1 a fork that others here are forks of; 0 a fork."""
-        h = facts[name]["host"]
-        if "fork" not in h:
-            return 2
-        return (1 if h["fork"] else 3) + (name.lower() in parents)
+        its git host (GitHub only): 3 others here are forks of it; 2 not a fork, or not known;
+        1 a fork that others here are forks of; 0 a fork. Not a fork is no better than not
+        known: the archive may not have read that repo yet, and a copy pushed as a new repo
+        isn't a fork to its git host either."""
+        return (0 if facts[name]["host"].get("fork") else 2) + (name.lower() in parents)
 
     def rank(name):
         """score, with the original first among the copies still fetched (original=True)."""
@@ -1966,6 +1965,23 @@ def trim_plan(cfg, only=None, original=False):
     return plan, facts, {"reach": reach, "score": rank, "origin": origin, "repos": repos}
 
 
+def deciding(keep, others, extra):
+    """Why keep is suggested over the others: for each, the first thing trim_plan's ranking
+    compares that sets the two apart."""
+    mine, by = extra["score"](keep), {}
+    says = ["still fetched", "most commits", "most branches", "newest commit", "mirrored here first", "by name only: they are alike"]
+    if len(mine) > len(says):   # the original comes first (TRIM_ORIGINAL)
+        says.insert(1, "the original: others here are forks of it" if extra["origin"](keep) == 3 else
+                    "a fork, but others here are forks of it" if extra["origin"](keep) == 1 else "not known to be a fork")
+    for n in others:
+        i = next(i for i, (a, b) in enumerate(zip(mine, extra["score"](n))) if a != b)
+        by.setdefault(i, []).append(n)
+    if len(by) == 1:
+        return says[next(iter(by))]
+    return "; ".join(f"{says[i]} (over {', '.join(ns[:3])}{f' and {len(ns) - 3} more' if len(ns) > 3 else ''})"
+                     for i, ns in sorted(by.items()))
+
+
 def day(t):
     return time.strftime("%Y-%m-%d", time.gmtime(t)) if t else "?"
 
@@ -1994,7 +2010,7 @@ def reasons(names, facts):
     # Who copied whom: GitHub says which repo is a fork, and of what (from the repo archive)
     for n in names:
         h = f[n]["host"]
-        kids = [m for m in names if m != n and f[m]["host"].get("parent") == n]
+        kids = [m for m in names if m != n and (f[m]["host"].get("parent") or "").lower() == n.lower()]
         if kids:
             out[n][0].append(f"the original: {', '.join(kids)} {'is a fork' if len(kids) == 1 else 'are forks'} of it")
         elif h.get("fork") is False and any(f[m]["host"].get("fork") for m in names if m != n):
@@ -2028,17 +2044,20 @@ def reasons(names, facts):
     return out
 
 
-def pick(plan, facts):
+def pick(plan, facts, extra):
     """Asks, group by group, which copy to keep. Returns [(keep, [(retire, kind)])]."""
     chosen = []
     for g, (keep, rest) in enumerate(plan, 1):
         names = [keep] + [n for n, _ in rest]
         kinds = dict(rest)
         why = reasons(names, facts)
+        because = deciding(keep, names[1:], extra)
         print(f"\nGroup {g} of {len(plan)}: {len(names)} copies of the same work")
         for i, n in enumerate(names, 1):
             f = facts[n]
             print(f"  {i}) {n}" + ("   (suggested)" if n == keep else ""))
+            if n == keep:
+                print(f"       suggested because: {because}")
             for r in why[n][0]:
                 print(f"       + {r}")
             for r in why[n][1]:
@@ -2371,13 +2390,13 @@ def cmd_trim(cfg, args):
         die("--pick asks questions: run it in a terminal")
     if apply:
         wait_for_hourly(cfg, "trim " + args[0])
-    plan, facts, _ = trim_plan(cfg, original=original)
+    plan, facts, extra = trim_plan(cfg, original=original)
     if not plan:
         print("nothing to trim: no repo is the same as, or a copy of, another (as of the last tree build)")
         return 0
     words = {"same": "the same main line", "copy": "everything on its main line is in the kept copy"}
     if args == ["--pick"]:
-        plan = pick(plan, facts)
+        plan = pick(plan, facts, extra)
         n = sum(len(rest) for _, rest in plan)
         if not n:
             print("\nnothing chosen; nothing changed")
