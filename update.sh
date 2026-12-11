@@ -53,14 +53,15 @@ if [ "$(as_owner git rev-parse HEAD)" = "$(as_owner git rev-parse '@{u}')" ]; th
     [ "$auto" = 1 ] && exit 0
 fi
 
-# The doctor first (DOCTOR_BEFORE_UPDATE, on unless set to 0), so the log shows how the
-# server was doing before the update. It only reports: problems don't stop the update,
-# which may be what fixes them. Unattended, only warnings and problems are shown.
+# A quick doctor first (DOCTOR_BEFORE_UPDATE, on unless set to 0), so the log shows whether
+# the basic files and folders were in place before the update. It only reports: problems
+# don't stop the update, which may be what fixes them. Unattended, only warnings and
+# problems are shown. The full check (sudo gitreflector-doctor) can take minutes.
 doctor=$( . /etc/gitreflector/config.env 2>/dev/null; echo "${DOCTOR_BEFORE_UPDATE:-1}")
-if [ "$doctor" = 1 ] && [ -x /usr/local/bin/gitreflector-doctor ]; then
-    echo "==> Doctor, before updating (DOCTOR_BEFORE_UPDATE=0 in config.env turns this off)"
+if [ "$doctor" = 1 ] && grep -qs -- '--quick)' /usr/local/bin/gitreflector-doctor; then   # (one from before --quick is skipped)
+    echo "==> Quick doctor, before updating (DOCTOR_BEFORE_UPDATE=0 in config.env turns this off)"
     rc=0   # (set -e: a non-zero exit here must not end the update)
-    if [ "$auto" = 1 ]; then /usr/local/bin/gitreflector-doctor -q || rc=$?; else /usr/local/bin/gitreflector-doctor || rc=$?; fi
+    if [ "$auto" = 1 ]; then /usr/local/bin/gitreflector-doctor --quick -q || rc=$?; else /usr/local/bin/gitreflector-doctor --quick || rc=$?; fi
     [ "$rc" -eq 0 ] || echo "    the doctor found problems (above); updating anyway"
     echo
 fi

@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Checks a git-reflector install and says what is wrong, with a hint for each problem.
 #
-#   sudo gitreflector-doctor        # every check
-#   sudo gitreflector-doctor -q     # only warnings and problems
+#   sudo gitreflector-doctor          # every check
+#   sudo gitreflector-doctor --quick  # only that the basic files and folders are in place
+#   sudo gitreflector-doctor -q       # only warnings and problems (also with --quick)
 #
 # It only reads: nothing is changed, started or fixed. Exit status 0 when nothing is
 # wrong (warnings allowed), 1 when something is. Run it as root to see everything
@@ -11,13 +12,13 @@ set -uo pipefail
 
 CONFIG=${GITREFLECTOR_CONFIG:-/etc/gitreflector/config.env}
 USER_=${GIT_USER:-gitreflector}
-quiet=0
-case "${1:-}" in
+quiet=0 quick=0
+for arg in "$@"; do case "$arg" in
     -q|--quiet) quiet=1 ;;
-    -h|--help) sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
-    "") ;;
-    *) echo "usage: $0 [-q]"; exit 2 ;;
-esac
+    --quick) quick=1 ;;
+    -h|--help) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) echo "usage: $0 [--quick] [-q]"; exit 2 ;;
+esac; done
 
 if [ -t 1 ]; then G=$'\e[32m' Y=$'\e[33m' R=$'\e[31m' B=$'\e[1m' D=$'\e[2m' N=$'\e[0m'; else G="" Y="" R="" B="" D="" N=""; fi
 problems=0 warnings=0 section="" checking=""
@@ -70,6 +71,19 @@ bad()  { spin_label "$checking"; title; printf '%s  %s✗%s %s\n' "$CL" "$R" "$N
 info() { spin_label "$checking"; [ "$quiet" = 1 ] || printf '%s    %s%s%s\n' "$CL" "$D" "$1" "$N"; }
 have() { command -v "$1" >/dev/null 2>&1; }
 plural() { if [ "$1" = 1 ]; then echo "1 $2"; else echo "$1 ${3:-${2}s}"; fi; }
+# Prints the summary and ends with the exit status
+finish() {
+    spin_stop
+    echo
+    if [ "$problems" -gt 0 ]; then
+        printf '%s%d problem(s)%s, %d warning(s)\n' "$R" "$problems" "$N" "$warnings"; exit 1
+    elif [ "$warnings" -gt 0 ]; then
+        printf '%sNo problems%s, %d warning(s)\n' "$G" "$N" "$warnings"
+    else
+        printf '%sAll good%s\n' "$G" "$N"
+    fi
+    exit 0
+}
 # Age of a file or a time, as "3h 12m"
 ago() { local s=$1; [ "$s" -lt 0 ] && s=0; if [ "$s" -ge 86400 ]; then echo "$((s / 86400))d $((s % 86400 / 3600))h"; elif [ "$s" -ge 3600 ]; then echo "$((s / 3600))h $((s % 3600 / 60))m"; else echo "$((s / 60))m"; fi; }
 age_of() { echo $(( $(date +%s) - $(stat -c %Y "$1") )); }
@@ -112,6 +126,61 @@ for k in MIRROR_ROOT SNAPSHOT_ROOT TORRENT_ROOT STATE_DIR; do
     [ -n "${!k:-}" ] || bad "$k is not set in $CONFIG" "copy it from the repo's config.env"
 done
 TREE_ROOT=${TREE_ROOT:-/srv/www/tree} ARCHIVE_ROOT=${ARCHIVE_ROOT:-/srv/archive}
+
+# --- Quick check (--quick) ------------------------------------------------------
+# Only whether what an install is made of is in place: one line per group, a second or
+# two whatever the number of repos. No pages are fetched, no mirrors read and no folder
+# sizes counted. update.sh runs this before each update.
+if [ "$quick" = 1 ]; then
+    if [ "$in_docker" = 1 ]; then fix="pull the image again and restart the container"; else fix="run update.sh from the git-reflector checkout"; fi
+    # in_place <what> <file>...: every file exists and isn't empty (a full disk leaves empty ones)
+    in_place() {
+        local what=$1 f gone=""; shift
+        for f in "$@"; do [ -s "$f" ] || gone="$gone $f"; done
+        if [ -n "$gone" ]; then bad "$what: missing or empty:$gone" "$fix"; else ok "$what"; fi
+    }
+    head_ "Programs"
+    gone=""
+    for p in git curl python3 nginx mktorrent; do have "$p" || gone="$gone $p"; done
+    if [ -n "$gone" ]; then bad "not installed:$gone" "install with your package manager (apt, dnf, pacman or zypper)"; else ok "git, curl, python3, nginx and mktorrent"; fi
+    gone=""
+    for b in sync github tree stats publish torrent add admin doctor; do
+        f=/usr/local/bin/gitreflector-$b
+        [ -x "$f" ] && [ -s "$f" ] || gone="$gone $f"
+    done
+    if [ -n "$gone" ]; then bad "missing, empty or not executable:$gone" "$fix"; else ok "git-reflector's commands"; fi
+
+    head_ "Folders"
+    if id "$USER_" >/dev/null 2>&1; then
+        gone="" locked=""
+        for k in MIRROR_ROOT SNAPSHOT_ROOT TORRENT_ROOT STATE_DIR TREE_ROOT ARCHIVE_ROOT; do
+            d=${!k:-}
+            [ -n "$d" ] || continue   # reported under Settings
+            if [ ! -d "$d" ]; then gone="$gone $d"
+            elif ! as_user test -w "$d" && { [ "$(id -u)" = 0 ] || [ "$in_docker" = 1 ]; }; then locked="$locked $d"; fi
+        done
+        [ -z "$gone" ] || bad "missing:$gone" "is a disk not mounted? If not: install -d -o $USER_ -g $USER_ -m 2775$gone"
+        [ -z "$locked" ] || bad "$USER_ cannot write to:$locked" "chown $USER_:$USER_$locked"
+        [ -n "$gone$locked" ] || ok "mirrors, snapshots, torrents, state, tree view and archive"
+    else
+        bad "user $USER_ does not exist" "re-run setup"
+    fi
+
+    head_ "Files"
+    in_place "homepage" "$HOME_ROOT/index.html"
+    in_place "archive and stats pages" "$ARCHIVE_ROOT"/{index.html,archive.js} "$TREE_ROOT"/stats/{index.html,stats.js,stats.css}
+    if [ "$in_docker" = 0 ]; then
+        in_place "templates" /usr/local/share/gitreflector/{config.env,tools/render-homepage.sh,web/index.html,web/index-multi.html,tree/app.js}
+        fix="$fix; if that doesn't bring it back, re-run setup"   # updates edit most of these, but don't create them
+        in_place "systemd units" /etc/systemd/system/gitreflector{.service,.timer,-publish.service,-torrent.service,-update.service}
+    fi
+    in_place "nginx and cgit settings" /etc/cgitrc /etc/nginx/gitreflector-{tree,download,home,security}.inc
+    if [ ! -s /etc/nginx/conf.d/gitreflector.conf ] && [ ! -s /etc/nginx/sites-available/gitreflector ]; then
+        bad "no git-reflector nginx site found" "re-run setup, or tools/split-domains.sh for several domains"
+    fi
+    finish
+fi
+
 # Settings added since this config.env was written: the scripts use their defaults, and
 # every update adds them (gitreflector-admin config --fill); commented-out ones stay as they are
 example=""
@@ -1133,12 +1202,4 @@ if have getenforce && [ "$(getenforce 2>/dev/null)" = Enforcing ]; then
 fi
 
 # --- Summary --------------------------------------------------------------------
-spin_stop
-echo
-if [ "$problems" -gt 0 ]; then
-    printf '%s%d problem(s)%s, %d warning(s)\n' "$R" "$problems" "$N" "$warnings"; exit 1
-elif [ "$warnings" -gt 0 ]; then
-    printf '%sNo problems%s, %d warning(s)\n' "$G" "$N" "$warnings"
-else
-    printf '%sAll good%s\n' "$G" "$N"
-fi
+finish
