@@ -178,6 +178,7 @@ import fcntl
 import fnmatch
 import gzip
 import hashlib
+import ipaddress
 import json
 import os
 import re
@@ -804,27 +805,62 @@ def publish_blocklist(cfg):
 
 
 REPOS_HELP = """# Every repo this mirror follows, one address per line. Updated every hour.
+# After each address: the day it was added here (UTC) and the page that named it, where known.
 #
 """
+# The line gitreflector-add writes above the repos it adds. It covers the lines below it,
+# up to a blank line or another note; a repo commented out in between doesn't end it.
+ADDED = re.compile(r"#\s*added (\d{4}-\d\d-\d\d)\b(?: from (https?://.+))?", re.I)
+OFF_LIST = re.compile(r"#[#\s]*(?:(?:https?|git|ssh)://|git@)", re.I)
+
+
+def public_source(url):
+    """The address of a page that named repos, fit to publish, or None for one on a private
+    or local address. Names, passwords and what follows ? or # (it can hold a token) are
+    left out; a GitHub search keeps its words, which are all it is."""
+    try:
+        u = urlsplit(url.strip())
+        host, port = (u.hostname or "").lower(), u.port
+    except ValueError:
+        return None
+    try:
+        if not ipaddress.ip_address(host).is_global:
+            return None
+    except ValueError:   # a name
+        if "." not in host or host.endswith((".localhost", ".local", ".lan", ".internal", ".home.arpa", ".test")):
+            return None
+    out = f"{u.scheme}://{f'[{host}]' if ':' in host else host}{f':{port}' if port else ''}{u.path}"
+    if host in ("github.com", "www.github.com") and u.path.rstrip("/") == "/search":
+        words = [p for p in u.query.split("&") if p.startswith(("q=", "type="))]
+        out += "?" + "&".join(words) if words else ""
+    return re.sub(r"\s", "%20", out).replace("#", "%23")
 
 
 def publish_repos(cfg):
     """Copies the addresses in repos.txt to where nginx serves them (/repos.txt), so anyone
-    can see what this mirror follows, or mirror the same repos. Comments (notes by hand,
+    can see what this mirror follows, or mirror the same repos, each with the day it was
+    added and the page that named it, where the list says. Other comments (notes by hand,
     repos taken off the list), names and passwords in an address, and folders on this
     computer are left out."""
     dest, src = cfg["public_repos"], cfg["repos"]
     if not dest.parent.is_dir() or not src.is_file():
         return False
-    urls = []
+    urls, note = {}, ""   # {address: its note}; the first line for an address counts
     for line in src.read_text("utf-8", "replace").splitlines():
         url = "".join(line.split("#", 1)[0].split())   # as the sync reads it
+        if not url:
+            if m := ADDED.match(line.strip()):
+                page = public_source(m[2]) if m[2] else None
+                note = f"   # added {m[1]}" + (f" from {page}" if page else "")
+            elif not OFF_LIST.match(line.strip()):
+                note = ""
+            continue
         if not re.match(r"(?:https?|git|ssh)://|git@", url, re.I):
             continue
         url = re.sub(r"^(https?://)[^/]*@", r"\1", url, flags=re.I)
         url = re.sub(r"^(\w+://[^/:@]*):[^/]*@", r"\1@", url)   # ssh://git:password@host
-        urls.append(url)
-    text = REPOS_HELP + ("".join(u + "\n" for u in dict.fromkeys(urls)) if urls else "# No repos are listed.\n")
+        urls.setdefault(url, note)
+    text = REPOS_HELP + ("".join(u + n + "\n" for u, n in urls.items()) if urls else "# No repos are listed.\n")
     tmp = dest.with_name(f".{dest.name}.tmp")
     try:
         with open(tmp, "w", encoding="utf-8", newline="\n") as f:
@@ -3384,7 +3420,8 @@ def cmd_unpack(cfg, args):
     if added_urls:
         text = cfg["repos"].read_text("utf-8") if cfg["repos"].is_file() else ""
         with open(cfg["repos"], "a", encoding="utf-8", newline="\n") as f:
-            f.write(("" if not text or text.endswith("\n") else "\n") + "\n".join(added_urls) + "\n")
+            f.write(("" if not text or text.endswith("\n") else "\n")
+                    + f"# added {stamp[:10]} by gitreflector-admin unpack\n" + "\n".join(added_urls) + "\n\n")
     if any(k != "have" for *_, k, _ in plan):
         empty_cgit_cache(cfg)
     gone = ""

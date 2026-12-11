@@ -1773,15 +1773,15 @@ def main(argv):
                 groups = {}
                 for u in new:
                     groups.setdefault(origin.get(u), []).append(u)
-                for src, urls in groups.items():
+                for src, urls in groups.items():   # the blank line ends the group: a line added by hand below isn't in it
                     f.write(f"# added {stamp} " + (f"from {src}" if src else "with gitreflector-add") + "\n"
-                            + "".join(u + "\n" for u in urls))
+                            + "".join(u + "\n" for u in urls) + "\n")
         note_new(pending, [normalize(u)[1] for u in new])
         if folded:   # on record like a repo trimmed later: commented out, and in moved.txt
             stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d")
             with open(repo_list, "a", encoding="utf-8", newline="\n") as f:
                 f.write(f"# added {stamp}, already here as a copy (gitreflector-add --trim)\n"
-                        + "".join(f"# {u}   # trimmed {stamp}: copy kept is {keep}\n" for u, _, keep in folded))
+                        + "".join(f"# {u}   # trimmed {stamp}: copy kept is {keep}\n" for u, _, keep in folded) + "\n")
             moved = moved_path()
             when = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
             with open(moved, "a", encoding="utf-8", newline="\n") as f:

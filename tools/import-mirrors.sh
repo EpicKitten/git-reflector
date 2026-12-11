@@ -183,9 +183,12 @@ if [[ -n $REPO_LIST && -f $REPO_LIST ]]; then
   done < "$REPO_LIST"
   for u in "${LIVE_URLS[@]}"; do
     if [[ -z ${LISTED[$(norm "$u")]:-} ]]; then
+      # Say when, like gitreflector-add; the blank line below ends the group
+      (( added )) || echo "# added $(date -u +%F) with import-mirrors.sh" >> "$tmp"
       echo "$u" >> "$tmp"; LISTED[$(norm "$u")]=1; added=$((added + 1))
     fi
   done
+  (( added )) && echo >> "$tmp"
   cat "$tmp" > "$REPO_LIST"; rm -f "$tmp"
   echo "$REPO_LIST: $added added, $commented gone ones commented out (backup: $REPO_LIST.bak)"
 else
