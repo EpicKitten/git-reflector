@@ -247,14 +247,209 @@ function more(items, render, into) {
   return btn;
 }
 
+// --- all files of a release as one zip -----------------------------------------------
+
+// The zip is put together here, in the browser, when it is asked for: the files are fetched
+// one after another and written into it as they are (release files are packed already). So
+// the server keeps no zips and spends nothing on making them.
+const ZIP32 = 0xffffffff;          // sizes and places from here on need zip's 64-bit fields
+const ZIP_PIECE = 8 << 20;         // handed on in pieces of this size
+const ZIP_ASK = 512 << 20;         // from this size on, written straight to disk where the browser can
+
+const CRC = new Uint32Array(256).map((_, n) => { for (let k = 0; k < 8; k++) n = n & 1 ? 0xedb88320 ^ (n >>> 1) : n >>> 1; return n; });
+function crc32(crc, data) {
+  for (let i = 0; i < data.length; i++) crc = CRC[(crc ^ data[i]) & 255] ^ (crc >>> 8);
+  return crc;
+}
+// Numbers as zip stores them, lowest byte first: [bytes, value], ... (text is added as it is)
+function packed(...fields) {
+  const out = new Uint8Array(fields.reduce((n, f) => n + (f instanceof Uint8Array ? f.length : f[0]), 0)), view = new DataView(out.buffer);
+  let at = 0;
+  for (const f of fields) {
+    if (f instanceof Uint8Array) { out.set(f, at); at += f.length; continue; }
+    const [bytes, value] = f;
+    if (bytes === 2) view.setUint16(at, value, true);
+    else if (bytes === 4) view.setUint32(at, value, true);
+    else view.setBigUint64(at, BigInt(value), true);
+    at += bytes;
+  }
+  return out;
+}
+// What a file's header and its line in the zip's list share. e: { name, time, crc, size, wide }
+function zipFields(e) {
+  const t = e.time, year = Math.max(t.getFullYear(), 1980), size = e.wide ? ZIP32 : e.size;
+  return [[2, e.wide ? 45 : 20], [2, 0x800], [2, 0],   // version needed; names are UTF-8; stored as they are
+    [2, t.getHours() << 11 | t.getMinutes() << 5 | t.getSeconds() >> 1], [2, (year - 1980) << 9 | (t.getMonth() + 1) << 5 | t.getDate()],
+    [4, e.crc], [4, size], [4, size], [2, e.name.length]];
+}
+function zipHeader(e) {
+  const extra = e.wide ? packed([2, 1], [2, 16], [8, e.size], [8, e.size]) : new Uint8Array();
+  return packed([4, 0x04034b50], ...zipFields(e), [2, extra.length], e.name, extra);
+}
+// The list at the end of the zip: every file and where it starts
+function zipList(entries, at) {
+  const lines = entries.map((e) => {
+    const far = e.at >= ZIP32, more = [...(e.wide ? [[8, e.size], [8, e.size]] : []), ...(far ? [[8, e.at]] : [])];
+    const extra = more.length ? packed([2, 1], [2, more.length * 8], ...more) : new Uint8Array();
+    return packed([4, 0x02014b50], [2, 45], ...zipFields(e), [2, extra.length], [2, 0], [2, 0], [2, 0], [4, 0], [4, far ? ZIP32 : e.at], e.name, extra);
+  });
+  const n = entries.length, size = lines.reduce((a, l) => a + l.length, 0);
+  if (at >= ZIP32 || size >= ZIP32 || n >= 0xffff) {
+    lines.push(packed([4, 0x06064b50], [8, 44], [2, 45], [2, 45], [4, 0], [4, 0], [8, n], [8, n], [8, size], [8, at]),
+      packed([4, 0x07064b50], [4, 0], [8, at + size], [4, 1]));
+  }
+  const short = Math.min(n, 0xffff);
+  lines.push(packed([4, 0x06054b50], [2, 0], [2, 0], [2, short], [2, short], [4, Math.min(size, ZIP32)], [4, Math.min(at, ZIP32)], [2, 0]));
+  return lines;
+}
+
+// Where the zip goes. add() takes the next pieces; hold() leaves room for a file's header,
+// which is only known once the whole file has been read, and returns what fills it in.
+function zipInBrowser(name) {   // kept by the browser, then saved like any download
+  const parts = [];
+  return {
+    async add(pieces) { parts.push(new Blob(pieces)); },
+    async hold() { const i = parts.push("") - 1; return async (header) => { parts[i] = header; }; },
+    async close() {
+      const url = URL.createObjectURL(new Blob(parts, { type: "application/zip" }));
+      const a = el("a", { href: url, download: name });
+      document.body.append(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+    },
+    async drop() { parts.length = 0; },
+  };
+}
+async function zipOnDisk(handle) {   // straight into the file the visitor picked
+  const file = await handle.createWritable();
+  let end = 0;
+  const add = async (pieces) => { const b = new Blob(pieces); await file.write(b); end += b.size; };
+  return {
+    add,
+    async hold(bytes) {
+      const at = end;
+      await add([new Uint8Array(bytes)]);
+      return async (header) => { await file.write({ type: "write", position: at, data: header }); await file.seek(end); };
+    },
+    close: () => file.close(),
+    async drop() {
+      await file.abort();
+      // The browser made an empty file when it was picked
+      if (handle.remove && !(await handle.getFile()).size) await handle.remove();
+    },
+  };
+}
+
+// files: { name, url, size, time }. got(bytes) is called as they arrive.
+async function makeZip(files, out, signal, got) {
+  const entries = [];
+  let at = 0;
+  for (const f of files) {
+    const r = await fetch(f.url, { cache: "no-store", signal });
+    if (!r.ok) throw new Error(`${f.name}: the server answered HTTP ${r.status}`);
+    const e = { name: new TextEncoder().encode(f.name), time: f.time, crc: 0, size: 0, at, wide: !f.size || f.size >= ZIP32 };
+    const room = zipHeader(e).length, fill = await out.hold(room), reader = r.body.getReader();
+    let crc = -1, pieces = [], waiting = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (value) {
+        crc = crc32(crc, value);
+        e.size += value.length;
+        waiting += value.length;
+        pieces.push(value);
+        got(value.length);
+      }
+      if (pieces.length && (done || waiting >= ZIP_PIECE)) { await out.add(pieces); pieces = []; waiting = 0; }
+      if (done) break;
+    }
+    if (f.size && e.size !== f.size) throw new Error(`${f.name} did not arrive whole`);
+    e.crc = (crc ^ -1) >>> 0;
+    await fill(zipHeader(e));
+    entries.push(e);
+    at += room + e.size;
+  }
+  signal.throwIfAborted();
+  await out.add(zipList(entries, at));
+  await out.close();
+}
+
+// Zips being made, in a corner of the page: they carry on while the visitor looks around
+const zips = el("div", { class: "zips" }), making = new Set();
+document.body.append(zips);
+window.addEventListener("beforeunload", (e) => { if (making.size) e.preventDefault(); });
+
+async function downloadZip(name, files) {
+  const key = files[0].url;   // forks can have the same repo name and tag
+  if (making.has(key)) return;
+  making.add(key);
+  const total = files.reduce((n, f) => n + f.size, 0), stop = new AbortController();
+  let out = null, have = 0, shown = 0;
+  const bar = el("progress", { max: total || 1, value: 0, "aria-label": "Progress of " + name });
+  const count = el("span", { class: "muted" }), label = el("div", { role: "status" });
+  const btn = el("button", { class: "btn", type: "button", text: "Cancel", onclick: () => stop.abort() });
+  const row = el("div", { class: "card" }, label, bar, el("div", { class: "total" }, count, btn));
+  const progress = () => { bar.value = have; count.textContent = `${size(have)} of ${size(total)}`; };
+  const end = (text) => { label.textContent = text; bar.remove(); btn.textContent = "Close"; btn.onclick = () => row.remove(); };
+  try {
+    if (total >= ZIP_ASK && window.showSaveFilePicker) {
+      let handle = null;
+      try {
+        handle = await showSaveFilePicker({ suggestedName: name, types: [{ description: "Zip file", accept: { "application/zip": [".zip"] } }] });
+      } catch (e) {
+        if (e.name === "AbortError") return;   // closed without picking a place
+      }
+      if (handle) out = await zipOnDisk(handle);
+    }
+    const kept = !out && total >= ZIP_ASK;
+    out = out || zipInBrowser(name);
+    label.textContent = "Making " + name;
+    if (kept) row.insertBefore(el("div", { class: "who", text: "This browser holds the whole zip until it is done. If that fails, download the files one by one." }), bar);
+    progress();
+    zips.append(row);
+    await makeZip(files, out, stop.signal, (bytes) => {
+      have += bytes;
+      if (Date.now() - shown >= 200) { shown = Date.now(); progress(); }
+    });
+    progress();
+    end(name + " is ready");
+    setTimeout(() => row.remove(), 10000);
+  } catch (e) {
+    const cancelled = stop.signal.aborted;
+    stop.abort();
+    if (out) await out.drop().catch(() => {});
+    if (cancelled) { row.remove(); return; }
+    zips.append(row);
+    end(`Could not make ${name}: ${e.message}`);
+    count.textContent = "The files can still be downloaded one by one.";
+  } finally { making.delete(key); }
+}
+
+// How many files a release has and their size together, and the button for all of them
+function releaseFiles(name, r) {
+  const saved = r.assets.filter((a) => a.file), bytes = saved.reduce((n, a) => n + (a.size || 0), 0);
+  const text = saved.length === r.assets.length ? plural(saved.length, "file") : `${num(saved.length)} of ${plural(r.assets.length, "file")} saved`;
+  // The saved names: no two in a release are the same, and they are safe as file names
+  const part = (a, i) => a.file.split("/").at(i);
+  const when = (a) => { const t = new Date(a.created_at || r.published_at || r.created_at || NaN); return isNaN(t) ? new Date() : t; };
+  return el("div", { class: "total" },
+    el("span", { class: "muted", text: text + (saved.length ? " · " + size(bytes) : "") }),
+    saved.length > 1 && el("button", { class: "btn", type: "button", text: "Download all (.zip)",
+      title: `All ${num(saved.length)} files in one zip, made in your browser`,
+      onclick: () => downloadZip(`${name.split("/")[1]}-${part(saved[0], -2)}.zip`,
+        saved.map((a) => ({ name: part(a, -1), url: path(name, a.file), size: a.size || 0, time: when(a) }))) }));
+}
+
 function releaseList(name, releases) {
   if (!releases.length) return el("p", { class: "note", text: "No releases saved." });
   const box = el("div"), foot = el("div"), count = el("span", { class: "muted" });
+  const saved = releases.flatMap((r) => r.assets.filter((a) => a.file));
+  const all = saved.length ? `, ${plural(saved.length, "file")} · ${size(saved.reduce((n, a) => n + (a.size || 0), 0))}` : "";
   const [hideBare, hideBox] = toggle("hide-bare-releases", "Hide releases without files",
     "Leaves out releases that have only notes: their source code is in the mirror anyway", update);
   function update() {
     const shown = releases.filter((r) => !(hideBox.checked && !r.assets.length));
-    count.textContent = shown.length === releases.length ? plural(releases.length, "release") : `${num(shown.length)} of ${plural(releases.length, "release")}`;
+    count.textContent = (shown.length === releases.length ? plural(releases.length, "release") : `${num(shown.length)} of ${plural(releases.length, "release")}`) + all;
     box.replaceChildren();
     foot.replaceChildren(shown.length ? more(shown, card, box) : el("p", { class: "note", text: "No releases with files." }));
   }
@@ -264,6 +459,7 @@ function releaseList(name, releases) {
       r.removed_upstream && el("span", { class: "badge warn", text: "removed upstream " + day(r.removed_upstream) })),
     el("div", { class: "who", text: [r.tag, day(r.published_at || r.created_at), r.author && "by " + r.author].filter(Boolean).join(" · ") }),
     r.body && el("details", {}, el("summary", { text: "Release notes" }), el("div", { class: "text", text: r.body })),
+    r.assets.length > 0 && releaseFiles(name, r),
     r.assets.length ? el("ul", { class: "files" }, ...r.assets.map((a) => el("li", {},
       el("span", {}, a.file ? el("a", { href: path(name, a.file), download: a.name, text: a.name }) : el("span", { text: a.name }),
         a.removed_upstream && el("span", { class: "badge warn", text: "removed upstream" }),

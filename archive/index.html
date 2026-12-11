@@ -51,6 +51,12 @@
   .text { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.92rem; margin: 8px 0 0; }
   .files { margin: 10px 0 0; padding: 0; list-style: none; font-size: 0.9rem; }
   .files li { display: flex; gap: 10px; justify-content: space-between; padding: 3px 0; border-top: 1px solid var(--line); }
+  /* A release's files together: how many, how big, and all of them as one zip */
+  .total { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; justify-content: space-between; margin: 10px 0 0; font-size: 0.9rem; }
+  /* Zips being made, in the corner of the screen */
+  .zips { position: fixed; right: 16px; bottom: 16px; z-index: 10; width: min(360px, calc(100vw - 32px)); }
+  .zips .card { margin: 8px 0 0; box-shadow: 0 4px 18px #0003; overflow-wrap: anywhere; }
+  .zips progress { display: block; width: 100%; margin: 8px 0 0; accent-color: var(--accent); }
   details > summary { cursor: pointer; }
   .thread { border-top: 1px solid var(--line); padding: 8px 0 0; margin: 8px 0 0; }
   .who { font-size: 0.85rem; color: var(--muted); }
