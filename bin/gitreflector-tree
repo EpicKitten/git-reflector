@@ -47,6 +47,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -134,8 +135,9 @@ def dur(s):
 
 
 # A build can take hours on a big site: each step logs how long it took when it ends, and
-# a "still ..." line every minute while it runs, so the log shows where the time goes
-STEP = {"name": None, "since": 0.0}
+# a "still ..." line every minute while it runs, so the log shows where the time goes.
+# Steps that know how much there is to do also say how far they are (see progress).
+STEP = {"name": None, "since": 0.0, "at": None}
 
 
 def phase(name):
@@ -144,14 +146,37 @@ def phase(name):
     now = time.time()
     if STEP["name"]:
         log(f"{STEP['name']}: {dur(now - STEP['since'])}")
-    STEP["name"], STEP["since"] = name, now
+    STEP["name"], STEP["since"], STEP["at"] = name, now, None
+
+
+def progress(done, items, unit):
+    """How far the step running now is: the first `done` of `items` are finished."""
+    at = STEP["at"]
+    began = at[3] if at and at[1] is items else time.time()
+    STEP["at"] = (done, items, unit, began)
+
+
+def how_far(at, before):
+    """The end of a "still ..." line: how much is done and about how long the rest takes,
+    or what it is busy with when nothing was finished since the line before."""
+    done, items, unit, began = at
+    text = f": {done} of {len(items)} {unit} done ({100 * done // max(len(items), 1)}%)"
+    if done >= len(items):
+        return text
+    if before and before[1] is items and before[0] == done:
+        return f"{text}, none since the last line, busy with {items[done]}"
+    if done:
+        text += f", about {dur((time.time() - began) / done * (len(items) - done))} left at this pace"
+    return text
 
 
 def heartbeat(stop):
+    before = None
     while not stop.wait(60):
-        name, since = STEP["name"], STEP["since"]
+        name, since, at = STEP["name"], STEP["since"], STEP["at"]
         if name:
-            log(f"still {name}, {dur(time.time() - since)} so far")
+            log(f"still {name}, {dur(time.time() - since)} so far{how_far(at, before) if at else ''}")
+        before = at
 
 
 def peak_memory():
@@ -264,6 +289,41 @@ class Git:
         if check and p.returncode:
             raise RuntimeError(f"git {args[0]}: {p.stderr.decode('utf-8', 'replace').strip()[-300:]}")
         return p.stdout.decode("utf-8", "replace")
+
+    def per_commit(self, *args, oids):
+        """The output of a git log that reads the commits in `oids` from stdin and starts
+        each with \\x01, one batch at a time. Git writes a commit out as soon as it is done
+        with it, so counting them as they arrive tells the log how far it is."""
+        for i in range(0, len(oids), BATCH):
+            progress(i, oids, "commits")
+            batch, seen, out = oids[i:i + BATCH], 0, []
+            with tempfile.TemporaryFile() as asked, tempfile.TemporaryFile() as err:
+                asked.write(("\n".join(batch) + "\n").encode())
+                asked.seek(0)
+                cmd = ["git", "--git-dir", str(self.path), "-c", "core.quotePath=false", "-c", "gc.auto=0",
+                       "-c", "core.longpaths=true", *args]
+                with subprocess.Popen(cmd, env=ENV, stdin=asked, stdout=subprocess.PIPE, stderr=err) as p:
+                    late = threading.Event()
+                    timer = threading.Timer(3600, lambda: (late.set(), p.kill()))
+                    timer.daemon = True
+                    timer.start()
+                    try:
+                        while chunk := p.stdout.read1(1 << 16):
+                            out.append(chunk)
+                            seen += chunk.count(b"\x01")
+                            progress(i + min(seen, len(batch)), oids, "commits")
+                    except BaseException:
+                        p.kill()
+                        raise
+                    finally:
+                        timer.cancel()
+                if late.is_set():
+                    raise RuntimeError(f"git {args[0]}: gave up after an hour on one batch of {len(batch)} commits")
+                if p.returncode:
+                    err.seek(0)
+                    raise RuntimeError(f"git {args[0]}: {err.read().decode('utf-8', 'replace').strip()[-300:]}")
+            yield b"".join(out).decode("utf-8", "replace")
+        progress(len(oids), oids, "commits")
 
     def ok(self, *args):
         return subprocess.run(["git", "--git-dir", str(self.path), "-c", "core.longpaths=true", *args], env=ENV, capture_output=True).returncode == 0
@@ -851,10 +911,9 @@ def read_commits(git, tips):
 def read_files(git, oids):
     """{commit: [count, added, deleted, first files]}, against the first parent."""
     out = {}
-    for i in range(0, len(oids), BATCH):
-        raw = git("log", "--no-walk=unsorted", "-z", "--numstat", "--diff-merges=first-parent", "--no-renames",
-                  "--no-ext-diff", "--no-textconv", "--no-show-signature", "--stdin", "--format=tformat:%x01%H",
-                  stdin="\n".join(oids[i:i + BATCH]) + "\n")
+    for raw in git.per_commit("log", "--no-walk=unsorted", "-z", "--numstat", "--diff-merges=first-parent", "--no-renames",
+                              "--no-ext-diff", "--no-textconv", "--no-show-signature", "--stdin",
+                              "--format=tformat:%x01%H", oids=oids):
         cur = None
         for token in raw.split("\0"):
             token = token.lstrip("\n")
@@ -883,10 +942,9 @@ def line_counts(git, work, oids):
     except (OSError, ValueError, KeyError, IndexError):
         stats = {}
     need = [o for o in oids if o not in stats]
-    for i in range(0, len(need), BATCH):
-        raw = git("log", "--no-walk=unsorted", "--stdin", "-z", "--numstat", "-M", "--no-ext-diff",
-                  "--no-textconv", "--no-show-signature", "--format=tformat:%x01%H%x02%an%x02%ae%x02",
-                  stdin="\n".join(need[i:i + BATCH]) + "\n")
+    for raw in git.per_commit("log", "--no-walk=unsorted", "--stdin", "-z", "--numstat", "-M", "--no-ext-diff",
+                              "--no-textconv", "--no-show-signature", "--format=tformat:%x01%H%x02%an%x02%ae%x02",
+                              oids=need):
         cur, tokens = None, iter(raw.split("\0"))
         for t in tokens:
             t = t.lstrip("\n")
@@ -1233,7 +1291,8 @@ def build(cfg, force=False):
         about_cache = {}
     abouts = {}
     repos = []
-    for r in names:
+    for n, r in enumerate(names):
+        progress(n, names, "projects")
         path = mirrors.get(r)
         default = default_branch(path) if path else None
         main = next((e["oid"] for e in branches[r] if e["name"] == default), None) or \
