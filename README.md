@@ -870,7 +870,8 @@ new commits (on a big site this takes hours; cgit doesn't wait for it):
   or email (Claude, Codex, Copilot, DeepSeek, Qwen...) are bots, one row each whatever the
   version; the list is `AI` in `bin/gitreflector-tree`. Their icons come from their GitHub profiles:
   the build fetches them (with `GITHUB_TOKEN_FILE` if there is one) and checks them again
-  every 30 days, so visitors' browsers ask only this server
+  every 30 days, so visitors' browsers ask only this server. The homepage's Contributors card
+  lists the top 5 humans and top 5 bots by lines added (main branches, all time)
 
 The menus that list repos (projects, and dead repos) have a search box: type any part of an
 owner or repo name.
