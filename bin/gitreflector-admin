@@ -158,11 +158,12 @@ trim --apply/--pick, block --remove and unpack --apply move or delete mirrors, s
 run beside the hourly sync or the publish run after it. If one is running, they say which
 (and which step, and for how long) and offer to queue the task: it waits, showing that
 job's progress, and starts by itself when it ends. --wait queues without asking (for
-scripts); with no terminal and no --wait they stop instead. While the sync is fetching, or
-the publish run is going, they also offer to stop it now and start it again when the task is
-done (--interrupt does that without asking): the sync fetches every repo again from the start,
-and a stopped publish run starts over. Not the self-update, a torrent making its snapshot,
-or the short steps before and after the sync's fetching: those it still waits for. A sync
+scripts); with no terminal and no --wait they stop instead. While the sync is fetching, the
+publish run is going, or the torrent is making its snapshot, they also offer to stop it now
+and start it again when the task is done (--interrupt does that without asking): the sync
+fetches every repo again from the start, and a stopped publish run or snapshot starts over.
+Not the self-update, or the short steps before and after the sync's fetching: those it still
+waits for. A sync
 that starts while the task runs waits for it. Follow every job with: sudo gitreflector-admin log
 
 config only knows the settings in the repository's config.env (installed as
@@ -405,7 +406,7 @@ def admin_lock_free(cfg):
 
 ADMIN_LOCK = None   # held until this command exits
 WAIT = False        # --wait: queue behind a running hourly job without asking
-INTERRUPT = False   # --interrupt: stop a running sync or publish run, and start it again after
+INTERRUPT = False   # --interrupt: stop a running sync, publish run or torrent snapshot, and start it again after
 SYNC_UNIT, PUBLISH_UNIT = "gitreflector.service", "gitreflector-publish.service"
 
 
@@ -420,17 +421,22 @@ def sync_fetching(cfg, ran):
     return started >= time.time() - ran - 5 and st.get("state") == "running"
 
 
+def can_stop():
+    """Whether this command can stop the hourly jobs at all: as root, with systemd (not in Docker)."""
+    return os.geteuid() == 0 and Path("/run/systemd/system").is_dir() and shutil.which("systemctl") is not None
+
+
 def interruptible(cfg):
     """The units --interrupt may stop, when every hourly job running now is one it may stop;
     else []. The sync only while it is fetching: stopped then, it only leaves repos it can
     fetch again (new ones are made in a .partial folder), and the steps after it (trim --auto,
     cgit's groups, starting the publish run) don't run. The publish run at any step: it
-    writes its files whole and starts over next time. Never the self-update (it installs
-    files), the steps around the sync's fetching (they edit repos.txt and move mirrors), or
-    a torrent making its snapshot. Only as root, with systemd (not in Docker)."""
-    if os.geteuid() != 0 or not Path("/run/systemd/system").is_dir() or not shutil.which("systemctl"):
-        return []
-    if torrent_snapshotting(cfg) or unit_running("gitreflector-update.service") is not None:
+    writes its files whole and starts over next time. The torrent while it makes its snapshot:
+    that is a hidden .tmp folder of links, which it deletes when stopped (or the next build
+    does), and it counts as built only at the very end. Once it checksums, nothing waits for
+    it, so it is left alone. Never the self-update (it installs files) or the steps around
+    the sync's fetching (they edit repos.txt and move mirrors). Only where can_stop()."""
+    if not can_stop() or unit_running("gitreflector-update.service") is not None:
         return []
     units = []
     ran = unit_running(SYNC_UNIT)
@@ -440,6 +446,8 @@ def interruptible(cfg):
         units.append(SYNC_UNIT)
     if unit_running(PUBLISH_UNIT) is not None:
         units.append(PUBLISH_UNIT)
+    if torrent_snapshotting(cfg):
+        units.append(TORRENT_UNIT)
     return units
 
 
@@ -464,10 +472,11 @@ def locked_repos(cfg):
 def stop_hourly(cfg, units):
     """Stops the units (systemctl stop waits for them, 30 seconds at most, then kills), deletes
     the lock files a killed git fetch leaves in the repos it was fetching (they would make the
-    next fetch of those repos fail), and starts the job again when this command ends: the
-    sync, which starts the publish run itself when it ends, or else the publish run. True if
-    they stopped."""
-    names = " and ".join("the hourly sync" if u == SYNC_UNIT else "the publish run" for u in units)
+    next fetch of those repos fail), and starts the jobs again when this command ends: the
+    sync, which starts the publish run itself when it ends, or else the publish run; and the
+    torrent, if it was stopped. True if they stopped."""
+    called = {SYNC_UNIT: "the hourly sync", PUBLISH_UNIT: "the publish run", TORRENT_UNIT: "the torrent"}
+    names = " and ".join(", ".join(called[u] for u in units).rsplit(", ", 1))
     fetching = locked_repos(cfg) if SYNC_UNIT in units else []
     print(f"Stopping {names}; {'it starts' if len(units) == 1 else 'they start'} again when this is done.", file=sys.stderr)
     p = subprocess.run(["systemctl", "stop", *units], capture_output=True, text=True)
@@ -483,19 +492,20 @@ def stop_hourly(cfg, units):
                     lock.unlink()
                 except OSError:
                     pass
-    again = SYNC_UNIT if SYNC_UNIT in units else PUBLISH_UNIT
+    again = [u for u in units if u != PUBLISH_UNIT or SYNC_UNIT not in units]
 
     def start_again():
-        if ADMIN_LOCK is not None:   # let go first, so the job doesn't wait for this command
+        if ADMIN_LOCK is not None:   # let go first, so the jobs don't wait for this command
             os.ftruncate(ADMIN_LOCK, 0)
             fcntl.flock(ADMIN_LOCK, fcntl.LOCK_UN)
-        what = "the hourly sync" if again == SYNC_UNIT else "the publish run"
-        q = subprocess.run(["systemctl", "start", "--no-block", again], capture_output=True, text=True)
-        if q.returncode:
-            print(f"could not start {what} again ({(q.stderr or q.stdout).strip()[-300:]}); the next hourly run "
-                  f"does it, or now: sudo systemctl start {again}", file=sys.stderr)
-        else:
-            print(f"Started {what} again. Follow it with: sudo gitreflector-admin log", file=sys.stderr)
+        for unit in again:
+            q = subprocess.run(["systemctl", "start", "--no-block", unit], capture_output=True, text=True)
+            if q.returncode:
+                print(f"could not start {called[unit]} again ({(q.stderr or q.stdout).strip()[-300:]}); the next hourly "
+                      f"run does it, or now: sudo systemctl start {unit}", file=sys.stderr)
+            else:
+                follow = "sudo gitreflector-admin log" + (" torrent" if unit == TORRENT_UNIT else "")
+                print(f"Started {called[unit]} again. Follow it with: {follow}", file=sys.stderr)
     atexit.register(start_again)
     return True
 
@@ -556,6 +566,9 @@ def wait_for_hourly(cfg, task):
                     print("It can't be stopped at this step (--interrupt): waiting until it can be, or it ends.",
                           file=sys.stderr)
                 elif not WAIT:
+                    if not stoppable and can_stop() and not busy[0][0].startswith("another"):
+                        print("It can't be stopped at this step, which is a short one. To stop it as soon as that is "
+                              "safe, run this again with --interrupt.", file=sys.stderr)
                     if not sys.stdin.isatty():
                         die("nothing changed. Run it again with --wait to queue it: it starts by itself when that ends"
                             + (", or --interrupt to stop it now and start it again after." if stoppable else "."))

@@ -741,11 +741,13 @@ sudo gitreflector-admin config KEY VALUE                  # see Settings
   long, and offer to queue the task: it waits, showing that job's progress, and starts by
   itself when it ends (Ctrl-C stops waiting and changes nothing). `--wait` queues without
   asking, for scripts and cron; without a terminal and without `--wait` they stop instead.
-  While the sync is fetching, or the publish run is going, they also offer to stop it now
-  and start it again when the task is done (`--interrupt` does that without asking). The
-  sync then fetches every repo again from the start, and the publish run starts over; lock
-  files a stopped fetch left in its repos are deleted. They still wait for the self-update,
-  a torrent making its snapshot, and the short steps before and after the sync's fetching
+  While the sync is fetching, the publish run is going, or the torrent is making its
+  snapshot, they also offer to stop it now and start it again when the task is done
+  (`--interrupt` does that without asking). The sync then fetches every repo again from the
+  start, and the publish run and the snapshot start over; lock files a stopped fetch left in
+  its repos are deleted. A torrent that is already computing its checksums no longer reads
+  the mirrors, so it is left running. They still wait for the self-update and the short
+  steps before and after the sync's fetching
   (new repos from `REPO_SOURCES`, `trim --auto`, cgit's groups), which edit `repos.txt` or
   move mirrors. Not in Docker, which has no systemd to stop them with.
   While the task runs it holds `$STATE_DIR/locks/admin.lock`, and a sync or publish run
