@@ -111,7 +111,7 @@ ICON_DAYS, NO_ICON_DAYS, ICONS_PER_BUILD, ICON_BYTES = 30, 7, 30, 64 << 10
 ICON_HOST = "avatars.githubusercontent.com"
 ICON_TYPES = ((b"\x89PNG\r\n\x1a\n", "png"), (b"\xff\xd8\xff", "jpeg"), (b"GIF8", "gif"))
 # Changes when the data files gain something new, so every install rebuilds them once.
-DATA_VERSION = 3
+DATA_VERSION = 4
 # A project sharing at least this part of its main line with another is called its fork.
 FORK_SHARE = 0.05
 # Too widely shared to mean "same person".
@@ -974,6 +974,19 @@ def people(stats, oids):
     return who, folks, bots
 
 
+def top_adders(commits, reach, who, folks, stats, count=5):
+    """The people and the bots who added the most lines, for the homepage: {"people": [[name,
+    lines added]], "bots": [...]}. Counts what the contributors page does when it opens: the
+    commits in reach (the main branches), without merges."""
+    added = Counter()
+    for c in commits:
+        if c["h"] in reach and len(c["p"]) < 2:
+            added[who[c["h"]]] += stats[c["h"]][0]
+    ranked = sorted(((folks[i]["name"], n, folks[i]["bot"]) for i, n in added.items() if n), key=lambda x: (-x[1], x[0]))
+    return {"people": [[name, n] for name, n, bot in ranked if not bot][:count],
+            "bots": [[name, n] for name, n, bot in ranked if bot][:count]}
+
+
 def bot_login(names):
     """The GitHub account of a bot, from the names it commits under."""
     for n in (n.strip().lower() for n in names):
@@ -1258,6 +1271,7 @@ def build(cfg, force=False):
                 stack.extend(p for p in commits[at[h]]["p"] if p in at)
         cross[mode] = [e for e in cross_events([p for p in parents if p[0] in reach], tip_of, gone)]
         if mode == "default":
+            top = top_adders(commits, reach, who, folks, stats)
             main_tips = {r: sorted(v, key=lambda h: -commits[at[h]]["ct"]) for r, v in tip_of.items()}
     # Repos that are copies of each other, matching copied commits by what they are, not their hash
     phase("finding copies and forks")
@@ -1317,7 +1331,7 @@ def build(cfg, force=False):
     # meta.json last: the pages read it first, and it names the build the other files belong to.
     write_json(new / "data" / "meta.json", {"fp": fp, "checked": int(time.time()), "repos": repos, "sections": sections,
                                             "deaths": died, "news": posts, "links": links, "milestones": marks,
-                                            "contributors": sum(not f["bot"] for f in folks)})
+                                            "contributors": sum(not f["bot"] for f in folks), "top": top})
     for f in new.rglob("*"):
         os.chmod(f, 0o755 if f.is_dir() else 0o644)
 

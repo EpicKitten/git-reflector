@@ -79,6 +79,16 @@
   .card p { margin: 0; color: var(--muted); font-size: 0.93rem; }
   .stat { font-size: 0.85rem; color: var(--muted); min-height: 1.3em; }
   .stat b { color: var(--fg); font-weight: 600; }
+  /* Contributors card: the people and the bots who added the most lines, side by side
+     where there is room */
+  .tops { display: flex; flex-wrap: wrap; gap: 10px 20px; font-size: 0.85rem; }
+  .tops[hidden] { display: none; }
+  .tops div { flex: 1 1 170px; min-width: 0; }
+  .tops h3 { font-size: 0.8rem; font-weight: 600; color: var(--muted); margin: 0 0 4px; }
+  .tops ol { list-style: none; margin: 0; padding: 0; }
+  .tops li { display: flex; justify-content: space-between; gap: 10px; }
+  .tops li span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tops li b { color: var(--accent); font-weight: 600; font-variant-numeric: tabular-nums; }
   .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: auto; padding-top: 6px; }
   .actions + p { margin-top: 6px; }
   .btn {
@@ -192,6 +202,7 @@
       <h2>Contributors</h2>
       <p>Who wrote how many lines, across all projects or one, for any period. Bots and bulk commits can be left out.</p>
       <div class="stat" id="people-stat">&nbsp;</div>
+      <div class="tops" id="people-top" hidden></div>
       <div class="actions"><a class="btn primary" href="/contributors/"><span class="emo" aria-hidden="true">👥</span> Open contributors</a></div>
     </div>
 
@@ -524,6 +535,25 @@
       pe.textContent = "";
       pe.append(bold(meta.contributors.toLocaleString()), " contributors");
     }
+    // The people and the bots who added the most lines (not in data built by an older version)
+    var top = meta.top || {}, tops = document.getElementById("people-top");
+    tops.textContent = "";
+    [["people", "Top humans by lines added"], ["bots", "Top bots by lines added"]].forEach(function (kind) {
+      var list = top[kind[0]] || [];
+      if (!list.length) return;
+      var box = document.createElement("div"), h = document.createElement("h3"), ol = document.createElement("ol");
+      h.textContent = kind[1];
+      list.forEach(function (p) {
+        var li = document.createElement("li"), name = document.createElement("span");
+        name.textContent = name.title = p[0];
+        li.append(name, bold("+" + p[1].toLocaleString()));
+        ol.append(li);
+      });
+      box.append(h, ol);
+      tops.append(box);
+    });
+    tops.hidden = !tops.firstChild;
+    tops.title = "Lines added on the main branches, all time. Merges aren't counted.";
   }).catch(function () {});
 
   // Stats page: the latest commit across every mirror, from its data (made after each sync)
