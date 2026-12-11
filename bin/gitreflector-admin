@@ -202,7 +202,7 @@ URL = re.compile(r"(?:https?://|git@)\S+")
 
 def config():
     path = os.environ.get("GITREFLECTOR_CONFIG", "/etc/gitreflector/config.env")
-    names = ["REPO_LIST", "CATEGORIES", "TORRENT_ROOT", "MIRROR_ROOT", "STATE_DIR", "TREE_ROOT", "ARCHIVE_ROOT", "AUTO_TRIM", "TRIM_ORIGINAL", "SYNC_JOBS"]
+    names = ["REPO_LIST", "CATEGORIES", "TORRENT_ROOT", "MIRROR_ROOT", "STATE_DIR", "TREE_ROOT", "ARCHIVE_ROOT", "AUTO_TRIM", "TRIM_ORIGINAL", "SYNC_JOBS", "REPO_SOURCES"]
     script = 'set -a; . "$1" >/dev/null; shift; for n; do printf "%s=%s\\0" "$n" "${!n}"; done'
     out = subprocess.run([shutil.which("bash") or "bash", "-c", script, "config", path, *names],
                          capture_output=True, check=True).stdout
@@ -229,6 +229,10 @@ def config():
         "public_moved": Path(os.environ.get("GITREFLECTOR_PUBLIC_MOVED", "/srv/www/home/moved.txt")),
         # The public copy of repos.txt, served at /repos.txt (trim --auto writes it every hour)
         "public_repos": Path(os.environ.get("GITREFLECTOR_PUBLIC_REPOS", "/srv/www/home/repos.txt")),
+        # The pages in REPO_SOURCES, read before every sync
+        "sources": (c.get("REPO_SOURCES") or "").split(),
+        # The public list of pages repos come from, served at /repo_sources.txt (written with /repos.txt)
+        "public_sources": Path(os.environ.get("GITREFLECTOR_PUBLIC_SOURCES", "/srv/www/home/repo_sources.txt")),
         "state": Path(c.get("STATE_DIR") or "/var/lib/gitreflector"),
         # The sync panel's live status, which gitreflector-sync rewrites before every repo
         "status": Path(c.get("TORRENT_ROOT") or "/srv/www/torrents") / "status.json",
@@ -836,31 +840,29 @@ def public_source(url):
     return re.sub(r"\s", "%20", out).replace("#", "%23")
 
 
-def publish_repos(cfg):
-    """Copies the addresses in repos.txt to where nginx serves them (/repos.txt), so anyone
-    can see what this mirror follows, or mirror the same repos, each with the day it was
-    added and the page that named it, where the list says. Other comments (notes by hand,
-    repos taken off the list), names and passwords in an address, and folders on this
-    computer are left out."""
-    dest, src = cfg["public_repos"], cfg["repos"]
-    if not dest.parent.is_dir() or not src.is_file():
-        return False
-    urls, note = {}, ""   # {address: its note}; the first line for an address counts
+def public_repos(src):
+    """{address: (day added or None, public page that named it or None)} for every repo
+    repos.txt follows, as fit to publish: names and passwords in an address are left out,
+    and so are folders on this computer. The first line for an address counts."""
+    urls, note = {}, (None, None)
     for line in src.read_text("utf-8", "replace").splitlines():
         url = "".join(line.split("#", 1)[0].split())   # as the sync reads it
         if not url:
             if m := ADDED.match(line.strip()):
-                page = public_source(m[2]) if m[2] else None
-                note = f"   # added {m[1]}" + (f" from {page}" if page else "")
+                note = (m[1], public_source(m[2]) if m[2] else None)
             elif not OFF_LIST.match(line.strip()):
-                note = ""
+                note = (None, None)
             continue
         if not re.match(r"(?:https?|git|ssh)://|git@", url, re.I):
             continue
         url = re.sub(r"^(https?://)[^/]*@", r"\1", url, flags=re.I)
         url = re.sub(r"^(\w+://[^/:@]*):[^/]*@", r"\1@", url)   # ssh://git:password@host
         urls.setdefault(url, note)
-    text = REPOS_HELP + ("".join(u + n + "\n" for u, n in urls.items()) if urls else "# No repos are listed.\n")
+    return urls
+
+
+def write_public(dest, text):
+    """Writes a public list where nginx serves it, all at once. False if it couldn't."""
     tmp = dest.with_name(f".{dest.name}.tmp")
     try:
         with open(tmp, "w", encoding="utf-8", newline="\n") as f:
@@ -871,6 +873,57 @@ def publish_repos(cfg):
         print(f"PROBLEM  could not publish {dest}: {e}")
         return False
     return True
+
+
+SOURCES_HELP = """# The pages this mirror takes repos from. Updated every hour.
+# After each page: how many repos on /repos.txt it named, and the days they were added (UTC).
+#
+"""
+
+
+def publish_sources(cfg, urls):
+    """Writes the pages repos came from to where nginx serves them (/repo_sources.txt): those in
+    REPO_SOURCES, read before every sync, then those repos were added from once (gitreflector-add
+    --from and the like). urls is public_repos(). Pages on private or local addresses are left
+    out, and so is what follows ? or # in an address (public_source)."""
+    dest = cfg["public_sources"]
+    if not dest.parent.is_dir():
+        return False
+    days = {}   # {page: [days its repos were added]}
+    for day, page in urls.values():
+        if page:
+            days.setdefault(page, []).append(day)
+
+    def line(page):
+        d = sorted(days.get(page, []))
+        if not d:
+            return page + "   # no repos yet\n"
+        when = d[0] if d[0] == d[-1] else f"{d[0]} to {d[-1]}"
+        return f"{page}   # {plural(len(d), 'repo', 'repos')}, added {when}\n"
+
+    followed = [p for p in dict.fromkeys(public_source(s) for s in cfg["sources"]) if p]
+    once = sorted(p for p in days if p not in followed)
+    text = SOURCES_HELP
+    text += "# Read before every sync: new repos they name are added.\n"
+    text += "".join(line(p) for p in followed) if followed else "# None.\n"
+    text += "\n# Repos were added from these once, by hand.\n"
+    text += "".join(line(p) for p in once) if once else "# None.\n"
+    return write_public(dest, text)
+
+
+def publish_repos(cfg):
+    """Copies the addresses in repos.txt to where nginx serves them (/repos.txt), so anyone
+    can see what this mirror follows, or mirror the same repos, each with the day it was
+    added and the page that named it, where the list says. Other comments (notes by hand,
+    repos taken off the list), names and passwords in an address, and folders on this
+    computer are left out. The pages repos came from go to /repo_sources.txt."""
+    dest, src = cfg["public_repos"], cfg["repos"]
+    if not dest.parent.is_dir() or not src.is_file():
+        return False
+    urls = public_repos(src)
+    publish_sources(cfg, urls)
+    lines = [u + (f"   # added {d}" + (f" from {p}" if p else "") if d else "") for u, (d, p) in urls.items()]
+    return write_public(dest, REPOS_HELP + ("".join(l + "\n" for l in lines) if lines else "# No repos are listed.\n"))
 
 
 def covers(rule, url):
