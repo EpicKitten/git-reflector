@@ -77,6 +77,11 @@ repos that gitreflector-admin trim retired into another copy. Repos in blocklist
 (gitreflector-admin block) are never added, from anywhere. The next hourly sync
 fetches the new ones.
 
+A page or file can name any address, so repos it names on a private or local one
+(localhost, 192.168.x.x, a name that leads there) are skipped, unless they are on the same
+host as the page itself or on one set in GITHUB_WEB or GITLAB_HOSTS. To mirror one, add it
+by hand: addresses you give yourself are not checked for this.
+
 Repo Screening: repos from --from, --user, --gitlab and --sources are screened first, by the rules
 port-watch's scout (github.com/4lwayz/portwatch-vi) uses on what its searches find. Each
 number is a setting in config.env (default in brackets; 0 turns that rule off). Turned away:
@@ -99,11 +104,13 @@ the screen off for every source; ?screen=0 on a source's address turns it off fo
 (?screen=1 on for that one when SOURCE_SCREEN=0); --no-screen and --screen win over both.
 """
 import fnmatch
+import ipaddress
 import json
 import os
 import re
 import shlex
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -1345,6 +1352,42 @@ def listed(path):
     return out
 
 
+def is_private(host):
+    """True when a host name leads to an address that is not on the public internet: this
+    machine, the local network, a VPN. One such address among several is enough. False when the
+    name can't be looked up: behind a proxy that is normal, and a repo on a host that doesn't
+    exist is skipped when it doesn't answer."""
+    try:
+        found = {a[4][0].split("%")[0] for a in socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)}
+    except (OSError, UnicodeError):
+        return False
+    for text in found:
+        ip = ipaddress.ip_address(text)
+        ip = getattr(ip, "ipv4_mapped", None) or ip   # ::ffff:127.0.0.1 is 127.0.0.1
+        if not ip.is_global or ip.is_multicast:
+            return True
+    return False
+
+
+def on_private_host(origin):
+    """Of {url: the source that named it}, the urls on a private or local address. Whoever
+    writes a source must not be able to make this server ask machines only it can reach.
+    Hosts the operator named pass (the source's own, GITHUB_WEB, GITLAB_HOSTS), and so do
+    the well-known ones."""
+    if not origin:
+        return set()
+    named = {github_settings()[1]} | gitlab_settings()[1]
+    ask = {}   # host name: the urls on it
+    for url, src in origin.items():
+        u = urlsplit(url)
+        if u.netloc in named or u.netloc == urlsplit(src).netloc.lower() or REPO_LINK.match(f"https://{u.netloc}/a/b "):
+            continue
+        ask.setdefault(u.hostname, []).append(url)
+    with ThreadPoolExecutor(8) as pool:
+        private = dict(zip(ask, pool.map(is_private, ask)))
+    return {url for host, urls in ask.items() if private[host] for url in urls}
+
+
 def reachable(url):
     try:
         return subprocess.run(["git", "ls-remote", "--heads", url], capture_output=True, timeout=60,
@@ -1526,6 +1569,7 @@ def main(argv):
             items.extend(line.split())
     if report:
         return report_rejected(sources)
+    typed = set(items)   # given by hand, even if a source names them too
     failed_sources = 0
     screen_default, screen_rules = screen_settings() if sources or screen_cli else (False, dict(SCREEN_RULES))
     for src in sources:
@@ -1587,6 +1631,7 @@ def main(argv):
     gone_into = trimmed()
     block_file, rules = blocklist()
     new, keys, fetch, problems = [], [], [], 0
+    by_hand = set()   # of new, the ones typed or in an -f file
     for item in items:
         try:
             url, key = normalize(item)
@@ -1628,10 +1673,28 @@ def main(argv):
             continue
         have[key.lower()] = (0, url, True)
         new.append(url)
+        if item in typed:
+            by_hand.add(url)
         origin[url] = origin.get(item)
         screen_of[url] = screen_of.get(item, screen_cli is True)   # by hand: only with --screen
         forks_of[url] = forks_of.get(item, True)
         keys.append(key)
+    # Before anything asks the hosts: a source can't send this server to private addresses
+    private = on_private_host({u: origin[u] for u in new if origin.get(u) and u not in by_hand})
+    if private:
+        for u in new:
+            if u in private and not quiet:
+                print(f"SKIP  {u}: on a private or local address, named by {origin[u]}; "
+                      f"to mirror it anyway, add it by hand: gitreflector-add {shlex.quote(u)}")
+        if quiet:
+            print(f"{len(private)} named repos are on private or local addresses; skipped (add one by hand to mirror it)")
+        else:
+            problems += len(private)
+        new = [u for u in new if u not in private]
+        cut = {normalize(u)[1] for u in private}
+        for k in cut:
+            have.pop(k.lower(), None)
+        keys = [k for k in keys if k not in cut]
     if any(screen_of.get(u) for u in new):   # port-watch's checks, before anything asks the host
         passed, away, later, newly = screen([u for u in new if screen_of.get(u)], forks_of, origin, have, mirrors,
                                      screen_rules, limit, quiet, dry)
