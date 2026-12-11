@@ -428,7 +428,7 @@ commented-out one, and leaves `DOMAIN` and `SCHEME` to setup. Changes apply at t
 | `FORK_RESCUE` | `5` | forks fetched when a repo disappears (`0` = off) |
 | **Updates** | | |
 | `AUTO_UPDATE` | `1` | update git-reflector from its repository before every sync |
-| `DOCTOR_BEFORE_UPDATE` | `1` | run `gitreflector-doctor` before each update and log what it finds (never stops the update) |
+| `DOCTOR_BEFORE_UPDATE` | `1` | run `gitreflector-doctor --quick` before each update and log what it finds (never stops the update) |
 
 ## Admin commands
 
@@ -440,6 +440,7 @@ sudo gitreflector-admin log                                # follow it: every se
 sudo gitreflector-admin log publish --since today          # one service, from a time, then follow
 systemctl list-timers gitreflector.timer                   # next run
 sudo gitreflector-doctor                                   # what is wrong, and how to fix it
+sudo gitreflector-doctor --quick                           # only: are the basic files in place?
 ```
 
 A run is: the self-update (only with new commits upstream), `REPO_SOURCES`, the sync
@@ -765,6 +766,12 @@ and certificates, the homepage on every domain and through Cloudflare, the secur
 headers, sandboxes and firewall, the warrant canary, and SELinux denials. With several
 domains, every `<domain>` and `git.<domain>` is asked for its page, certificate, headers
 and HTTPS redirect.
+
+`--quick` checks only that the basics are in place: the main settings, the programs and
+commands, the folders (and that the service can write to them), the pages, the systemd
+units, and the nginx and cgit settings. It fetches no pages, reads no mirrors and counts
+no folder sizes, so it takes a second or two on any size of site. Updates run this one.
+With `-q` too, it shows only what is wrong.
 
 ## How it works
 
