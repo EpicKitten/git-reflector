@@ -67,7 +67,9 @@ they are applied in place, and don't overwrite what the operator already has.
   kept (`refs/archive/`, `refs/forks/`), and repos that disappear are frozen, not
   removed. Don't add pruning. The exceptions are run by an operator, by hand:
   `gitreflector-admin trim` folds a copy's refs into the kept mirror first, and moves its
-  folder to `.attic/` instead of deleting it; `gitreflector-admin block --remove` deletes
+  folder to `.attic/` instead of deleting it; `gitreflector-admin attic --clean` deletes
+  such a folder only after checking that all its refs are in the kept mirror, and asking
+  them to type yes; `gitreflector-admin block --remove` deletes
   repos the operator names, for good, after showing what goes and asking them to type yes.
   Nothing that runs on its own (the hourly jobs, `trim --auto`, `--sources`) may delete.
 - **Not only GitHub.** The mirror works with any host that serves
