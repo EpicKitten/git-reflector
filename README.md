@@ -319,6 +319,7 @@ the first tree build, copy another tool's `linestats.json` to
 | `/torrents/updates.xml` | RSS of repo updates (new backups, commits, removals, releases) |
 | `/torrents/stats.json`, `status.json`, `schedule.json` | homepage data: stats with last and next sync, the live sync panel, the snapshot schedule |
 | `/repos.txt` | the address of every repo this mirror follows (from `repos.txt`, updated every hour), with the day it was added and the page that named it, where known; other comments, names and passwords in addresses, and pages on private addresses are left out |
+| `/repo_sources.txt` | the pages this mirror takes repos from: those in `REPO_SOURCES`, read before every sync, then pages repos were added from by hand, each with how many repos it named and when (updated every hour); pages on private addresses, and what follows `?` or `#` in an address, are left out |
 | `/blocklist.txt` | what this mirror refuses to mirror, and why (a public copy of the blocklist) |
 | `/moved.txt` | repos trimmed into another copy of the same work, which copy was kept, and when |
 | `/.well-known/` | files in `/srv/www/home/.well-known/`, the warrant canary among them |
@@ -985,4 +986,5 @@ tools/selinux-fix.sh      show (and optionally allow) SELinux denials
 Not in the checkout: `/etc/gitreflector/blocklist.txt` (made by `gitreflector-admin
 block`, published at `/blocklist.txt`) and `/etc/gitreflector/moved.txt` (made by `trim`,
 published at `/moved.txt`). The addresses in `/etc/gitreflector/repos.txt` are published
-at `/repos.txt`, with when and from where each was added.
+at `/repos.txt`, with when and from where each was added, and the pages they came from
+(`REPO_SOURCES` among them) at `/repo_sources.txt`.
