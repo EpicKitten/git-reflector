@@ -312,7 +312,7 @@ the first tree build, copy another tool's `linestats.json` to
 | `/archive/` | repo archive: releases and their files (one by one, or a release's files as one zip), issues, pull requests, forks |
 | `/stats/` | stats page: counts, sizes, latest commit, recent additions and removals, last sync, busiest and largest repos, git hosts |
 | cgit: `/repos/` (or `git.<domain>/`) | web viewer, grouped by `categories.txt`, 100 repos a page; each description ends with the repo's size |
-| `/git/<owner>/<repo>.git` | read-only `git clone` |
+| `/git/<owner>/<repo>.git` | read-only `git clone`; `--filter=blob:none` gets the history first and each file only when needed (other filters are refused) |
 | `/snapshots/latest/<owner>/<repo>.git` | clone the latest snapshot over plain HTTP |
 | `/torrents/latest.torrent`, `latest.magnet` | newest snapshot torrent |
 | `/torrents/feed.xml` | RSS of snapshot torrents |
@@ -971,6 +971,7 @@ tools/split-domains.sh    homepage on <domain>, cgit on git.<domain>, for severa
 tools/cgit-sites.sh       each git.<domain>'s cgit title, Home link and logo link (setup, updates run it)
 tools/install-tree.sh     bring an older install up to date (tree view, stats, units)
 tools/install-security.sh security headers, HSTS and sandboxing (setup and updates run it)
+tools/www-gitconfig.sh    git settings for cgit and clones: partial clones (setup and updates run it)
 tools/install-default-server.sh  refuse requests for names this server doesn't serve
 tools/nginx-security.py, tools/nginx-well-known.py   per-server-block nginx helpers
 tools/cloudflare.sh       visitors' addresses behind Cloudflare, and the Cloudflare-only firewall
