@@ -225,6 +225,8 @@ def config():
         "public_blocklist": Path(os.environ.get("GITREFLECTOR_PUBLIC_BLOCKLIST", "/srv/www/home/blocklist.txt")),
         # The public copy of moved.txt, served at /moved.txt (write_redirects keeps it current)
         "public_moved": Path(os.environ.get("GITREFLECTOR_PUBLIC_MOVED", "/srv/www/home/moved.txt")),
+        # The public copy of repos.txt, served at /repos.txt (trim --auto writes it every hour)
+        "public_repos": Path(os.environ.get("GITREFLECTOR_PUBLIC_REPOS", "/srv/www/home/repos.txt")),
         "state": Path(c.get("STATE_DIR") or "/var/lib/gitreflector"),
         # The sync panel's live status, which gitreflector-sync rewrites before every repo
         "status": Path(c.get("TORRENT_ROOT") or "/srv/www/torrents") / "status.json",
@@ -776,6 +778,40 @@ def publish_blocklist(cfg):
         return False
     src = cfg["blocklist"]
     text = src.read_text("utf-8") if src.is_file() else BLOCK_HELP + "#\n# Nothing is blocked.\n"
+    tmp = dest.with_name(f".{dest.name}.tmp")
+    try:
+        with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, dest)
+    except OSError as e:
+        print(f"PROBLEM  could not publish {dest}: {e}")
+        return False
+    return True
+
+
+REPOS_HELP = """# Every repo this mirror follows, one address per line. Updated every hour.
+#
+"""
+
+
+def publish_repos(cfg):
+    """Copies the addresses in repos.txt to where nginx serves them (/repos.txt), so anyone
+    can see what this mirror follows, or mirror the same repos. Comments (notes by hand,
+    repos taken off the list), names and passwords in an address, and folders on this
+    computer are left out."""
+    dest, src = cfg["public_repos"], cfg["repos"]
+    if not dest.parent.is_dir() or not src.is_file():
+        return False
+    urls = []
+    for line in src.read_text("utf-8", "replace").splitlines():
+        url = "".join(line.split("#", 1)[0].split())   # as the sync reads it
+        if not re.match(r"(?:https?|git|ssh)://|git@", url, re.I):
+            continue
+        url = re.sub(r"^(https?://)[^/]*@", r"\1", url, flags=re.I)
+        url = re.sub(r"^(\w+://[^/:@]*):[^/]*@", r"\1@", url)   # ssh://git:password@host
+        urls.append(url)
+    text = REPOS_HELP + ("".join(u + "\n" for u in dict.fromkeys(urls)) if urls else "# No repos are listed.\n")
     tmp = dest.with_name(f".{dest.name}.tmp")
     try:
         with open(tmp, "w", encoding="utf-8", newline="\n") as f:
@@ -2271,7 +2307,12 @@ def cmd_trim(cfg, args):
     if args == ["--redirects"]:
         return 0 if write_redirects(cfg) else 1
     if args == ["--auto"]:
-        return trim_auto(cfg)
+        # Hourly, with AUTO_TRIM on or off: repos.txt is edited by hand too, so its public
+        # copy is written here, after any trimming
+        try:
+            return trim_auto(cfg)
+        finally:
+            publish_repos(cfg)
     original = "--original" in args or (cfg["trim_original"] and "--no-original" not in args)
     args = [a for a in args if a not in ("--original", "--no-original")]
     if args not in ([], ["--apply"], ["--pick"]):
@@ -2821,9 +2862,10 @@ def cmd_block(cfg, args, given=()):
                   + ("" if dry else f" (the old file is {path.name}.bak)"))
         if not dry and publish_blocklist(cfg):
             print(f"published at /blocklist.txt ({cfg['public_blocklist']})")
-        # The installers and update.sh run this to publish the public lists: moved.txt as well
+        # The installers and update.sh run this to publish the public lists: the others as well
         if not dry:
             publish_moved(cfg)
+            publish_repos(cfg)
         return 0
     if (remove or yes) and not want:
         die("usage: gitreflector-admin block --remove [-n] [--yes] [--wait] ENTRY ... [-c CATEGORY] [-m \"why\"]", 2)
