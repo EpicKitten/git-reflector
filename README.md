@@ -309,7 +309,7 @@ the first tree build, copy another tool's `linestats.json` to
 | `/` | homepage: live stats, sync panel, links, clone commands, feeds |
 | `/tree/`, `/tree/graph/` | tree view: the list, and the full zoomable tree |
 | `/timeline/`, `/contributors/` | timeline and contributors (built with the tree view) |
-| `/archive/` | repo archive: releases and their files, issues, pull requests, forks |
+| `/archive/` | repo archive: releases and their files (one by one, or a release's files as one zip), issues, pull requests, forks |
 | `/stats/` | stats page: counts, sizes, latest commit, recent additions and removals, last sync, busiest and largest repos, git hosts |
 | cgit: `/repos/` (or `git.<domain>/`) | web viewer, grouped by `categories.txt`, 100 repos a page; each description ends with the repo's size |
 | `/git/<owner>/<repo>.git` | read-only `git clone` |
@@ -849,6 +849,14 @@ again once a day. Each repo is checked every `GITHUB_EVERY_HOURS`. When a repo d
 forks are fetched into its mirror under `refs/forks/<owner>/heads/`, and the archive page
 names the fork with the most new work. Release files and snapshots are served as
 downloads only, so an uploaded `.html` or `.svg` can never run as a page of the site.
+
+Each release on the archive page shows how many files it has and their size together, and
+has a button for all of them as one zip. The visitor's browser makes that zip when the
+button is clicked, from the same files nginx serves: the server stores no zips and does no
+work for them (cgit and clones share fcgiwrap, often a single process, which one slow
+download would block). Files that aren't saved yet are left out. From 512 MB on, Chrome and
+Edge ask where to save it and write straight to disk (this needs HTTPS); other browsers hold
+the whole zip until it is done.
 
 Forgejo and Gitea sites are recognized by their API, which needs no token. All hosts share
 the time limit, and one that is down or has had enough requests doesn't hold up the others.
