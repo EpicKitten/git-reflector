@@ -581,7 +581,8 @@ def forge_repos(address):
     if parts in ([], ["explore"], ["explore", "repos"]):
         if not parts and host == "codeberg.org":
             return None   # the whole of a big public host is not a list anyone means
-        api = f"{base}/api/v1/repos/search?q={query.get('q', '')}"
+        # By id: in the default order repos can swap places between pages, so some are never listed
+        api = f"{base}/api/v1/repos/search?sort=id&order=asc&q={query.get('q', '')}"
         if query.get("topic") in ("1", "true") and query.get("q"):
             api += "&topic=true"
     elif len(parts) == 1 and PART.fullmatch(parts[0]) and parts[0] not in NOT_OWNERS | {"user", "api", "assets", "-"}:
