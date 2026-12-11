@@ -526,6 +526,11 @@ asks the host first and skips unknown repos; `-n` only shows what would happen.
   A GitHub search address (`https://github.com/search?q=WORDS&type=repositories`) takes
   the 100 repos it finds that were updated last; `{since}` in the words is the date 30
   days ago (`{since:N}`: N days ago), so `q=gta6+port+created:>={since}` keeps to new repos.
+  Repos a source names on a private or local address (`localhost`, `192.168.x.x`, a name
+  that leads there) are skipped, so a page can't point the server at your own network.
+  Ones on the source's own host, or on a host in `GITHUB_WEB` or `GITLAB_HOSTS`, are taken.
+  Add any other by hand: addresses you give yourself are not checked for this. The check
+  looks at the address when a repo is added, not at redirects or at later changes.
 - **`--user NAME`** (or `--org NAME`, or a link to their page) takes every public repo of
   a GitHub user or organization, every page of the list, from GitHub's API with the token
   in `GITHUB_TOKEN_FILE` if there is one (without it: 60 requests an hour, 100 repos
