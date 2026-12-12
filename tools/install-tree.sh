@@ -54,6 +54,15 @@ if ! command -v python3 >/dev/null; then
     . tools/distro.sh
     pkg_install python3
 fi
+# cgit's filters colour file pages (Pygments) and format READMEs (Python-Markdown).
+# Without them both are plain text, so a failed install doesn't stop the update.
+if ! python3 -c 'import pygments, markdown' 2>/dev/null; then
+    echo "    installing Pygments and Python-Markdown (cgit's file pages and READMEs)"
+    # shellcheck source=tools/distro.sh
+    . tools/distro.sh
+    pkg_install pygments markdown ||
+        echo "!!  could not install them (above); cgit shows files and READMEs as plain text until they are: $(pkg_hint pygments markdown)"
+fi
 # Every setting the repository's config.env has and this one lacks (new since it was
 # written), with its comment and default value; values already there, even empty or
 # commented out, are never changed. Settings new to config.env reach every server this way.
@@ -80,6 +89,9 @@ for mode in "" --tools; do
     fi
 done
 install -m 755 bin/gitreflector-sync bin/gitreflector-github bin/gitreflector-torrent bin/gitreflector-tree bin/gitreflector-stats bin/gitreflector-publish bin/gitreflector-doctor bin/gitreflector-add bin/gitreflector-admin /usr/local/bin/
+# cgit's filters: file pages in colour, READMEs on the about page (/etc/cgitrc names them)
+install -d /usr/local/lib/gitreflector
+install -m 755 cgit/gitreflector-highlight cgit/gitreflector-about /usr/local/lib/gitreflector/
 install -d /usr/local/share/gitreflector/tree
 install -m 644 tree/* /usr/local/share/gitreflector/tree/
 # The repository's settings, with their comments: gitreflector-admin config reads them
@@ -258,6 +270,23 @@ if [ -f "$CGITRC" ]; then
         wikis=$((wikis + 1))
     done
     if [ "$wikis" -gt 0 ]; then changed=1; echo "    wikis: $wikis listed in cgit again"; fi
+    # File pages in colour and READMEs on the about page. Settings the operator made stay;
+    # each missing one goes before scan-path, which only sees what comes before it.
+    add=()
+    grep -q '^source-filter=' "$CGITRC" || add+=("source-filter=/usr/local/lib/gitreflector/gitreflector-highlight")
+    grep -q '^about-filter=' "$CGITRC" || add+=("about-filter=/usr/local/lib/gitreflector/gitreflector-about")
+    grep -q '^readme=' "$CGITRC" ||
+        add+=(readme=:README.md readme=:readme.md readme=:Readme.md readme=:README.markdown readme=:README readme=:README.txt readme=:README.rst)
+    if [ ${#add[@]} -gt 0 ]; then
+        printf '%s\n' "${add[@]}" > "$CGITRC.add-$stamp"
+        awk -v f="$CGITRC.add-$stamp" '
+            !done && /^scan-path=/ { while ((getline l < f) > 0) print l; done = 1 }
+            { print }
+            END { if (!done) while ((getline l < f) > 0) print l }' "$CGITRC" > "$CGITRC.new-$stamp" &&
+            cat "$CGITRC.new-$stamp" > "$CGITRC"
+        rm -f "$CGITRC.add-$stamp" "$CGITRC.new-$stamp"
+        changed=1; echo "    file pages in colour, READMEs on each repo's about page"
+    fi
     count_inc="include=${TORRENT_ROOT:-/srv/www/torrents}/.cgit-count.conf"
     if ! grep -qxF "$count_inc" "$CGITRC"; then
         if grep -q '^root-desc=' "$CGITRC"; then sed -i "/^root-desc=/a $count_inc" "$CGITRC"
