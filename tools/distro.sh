@@ -9,6 +9,7 @@
 # (Arch) and zypper (openSUSE). PKG is the one found here, or empty for none of them.
 # Packages are named once here, and mapped to each system's own names:
 #   git nginx fcgiwrap cgit mktorrent python3 curl ca-certificates
+#   pygments, markdown  (Python's Pygments and Python-Markdown, for cgit's filters)
 #   transmission  (the daemon and transmission-remote)
 #   certbot       (with its nginx plugin)
 #   semanage      (SELinux tools: semanage, audit2allow)
@@ -25,6 +26,12 @@ pkg_names() {
     case "$PKG:$1" in
         dnf:git|yum:git|zypper:git) echo git-core ;;
         pacman:python3) echo python ;;
+        pacman:pygments) echo python-pygments ;;
+        pacman:markdown) echo python-markdown ;;
+        zypper:pygments) echo python3-Pygments ;;
+        zypper:markdown) echo python3-Markdown ;;
+        *:pygments) echo python3-pygments ;;
+        *:markdown) echo python3-markdown ;;
         apt-get:transmission|dnf:transmission|yum:transmission) echo transmission-daemon transmission-cli ;;
         pacman:transmission) echo transmission-cli ;;
         zypper:transmission) echo transmission-daemon transmission ;;

@@ -34,6 +34,18 @@ max-repodesc-length=200
 #snapshots=tar.gz
 
 # These must come BEFORE scan-path
+# File pages in colour (Pygments)
+source-filter=/usr/local/lib/gitreflector/gitreflector-highlight
+# Each repo's README on its "about" page, the first of these it has (Markdown formatted
+# with Python-Markdown; anything else as plain text)
+about-filter=/usr/local/lib/gitreflector/gitreflector-about
+readme=:README.md
+readme=:readme.md
+readme=:Readme.md
+readme=:README.markdown
+readme=:README
+readme=:README.txt
+readme=:README.rst
 remove-suffix=1
 # Each repo is listed under its owner, unless a cgitrc file in its folder says
 # otherwise: with a categories.txt, the hourly tree build writes one in every repo,

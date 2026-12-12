@@ -1,0 +1,60 @@
+#!/usr/bin/env python3
+"""cgit source-filter: syntax highlighting on cgit's file pages.
+
+cgit runs it with the file's name as the only argument and the file on stdin, and puts
+what it prints inside its own <pre><code>, beside its line numbers. So every line of
+the file must come out as exactly one line.
+
+Highlighting uses Pygments (python3-pygments, installed by setup and updates). A file
+Pygments has no lexer for by name, one too big to colour quickly, or any file if Pygments
+is missing, is shown as plain text, as cgit shows it with no filter.
+"""
+import html
+import os
+import sys
+
+MAX_BYTES = 512 * 1024  # bigger files are shown plain: colouring them takes too long
+
+
+def main():
+    name = os.path.basename(sys.argv[1]) if len(sys.argv) > 1 else ""
+    data = sys.stdin.buffer.read()
+    text = data.decode("utf-8", "replace")
+    out = sys.stdout
+    if len(data) <= MAX_BYTES and name:
+        try:
+            from pygments import highlight
+            from pygments.formatters import HtmlFormatter
+            from pygments.lexers import get_lexer_for_filename
+            from pygments.util import ClassNotFound
+        except ImportError:
+            highlight = None
+        if highlight is not None:
+            try:
+                # By name only: guessing from the content is slow and often wrong
+                lexer = get_lexer_for_filename(name, stripnl=False, stripall=False, ensurenl=False)
+            except ClassNotFound:
+                lexer = None
+            except Exception:
+                lexer = None
+            if lexer is not None:
+                try:
+                    formatter = HtmlFormatter(nowrap=True, style="default", nobackground=True)
+                    body = highlight(text, lexer, formatter)
+                    if body.count("\n") == text.count("\n"):
+                        # Only the colours: newer Pygments adds rules for every <pre> too
+                        css = [l for l in formatter.get_style_defs("td.lines").splitlines()
+                               if l.startswith("td.lines .")]
+                        out.write("<style>" + "\n".join(css) + "</style>")
+                        out.write(body)
+                        return
+                except Exception:
+                    pass
+    out.write(html.escape(text, quote=False))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except BrokenPipeError:
+        pass

@@ -75,7 +75,7 @@ package manager (apt, dnf or yum, pacman, zypper), finds where they put cgit,
 git-http-backend and fcgiwrap's socket, writes the nginx site where that system reads
 sites from, labels folders for SELinux when it is on, and opens ports 80 and 443 in
 firewalld or ufw when one is running. With no supported package manager, install git,
-nginx, fcgiwrap, cgit, mktorrent, Python 3 and curl yourself and run
+nginx, fcgiwrap, cgit, mktorrent, Python 3 (with Pygments and Python-Markdown) and curl yourself and run
 `sudo GITREFLECTOR_SKIP_PACKAGES=1 ./setup.sh`.
 
 Run the scripts from the checkout. The server's own lists live in `/etc/gitreflector/`
@@ -311,7 +311,7 @@ the first tree build, copy another tool's `linestats.json` to
 | `/timeline/`, `/contributors/` | timeline and contributors (built with the tree view) |
 | `/archive/` | repo archive: releases and their files (one by one, or a release's files as one zip), issues, pull requests, forks |
 | `/stats/` | stats page: counts, sizes, latest commit, recent additions and removals, last sync, busiest and largest repos, git hosts |
-| cgit: `/repos/` (or `git.<domain>/`) | web viewer, grouped by `categories.txt`, 100 repos a page; each description ends with the repo's size |
+| cgit: `/repos/` (or `git.<domain>/`) | web viewer, grouped by `categories.txt`, 100 repos a page; each description ends with the repo's size; files in colour, and each repo's README on its about page |
 | `/git/<owner>/<repo>.git` | read-only `git clone`; `--filter=blob:none` gets the history first and each file only when needed (other filters are refused) |
 | `/snapshots/latest/<owner>/<repo>.git` | clone the latest snapshot over plain HTTP |
 | `/torrents/latest.torrent`, `latest.magnet` | newest snapshot torrent |
@@ -805,6 +805,13 @@ merged geometrically so the big pack is never rewritten.
   repo as `<repo>.wiki.git`.
 - **cgit descriptions** name the address and size (`Mirror of https://<host>/<owner>/<repo> · 312 MB`,
   or `Archived copy of ... (upstream gone)`).
+- **cgit pages:** file pages are in colour (Pygments), and a repo's README
+  (`README.md`, `README`, `README.txt` and similar, from its default branch) is on its
+  about page, formatted if it is Markdown (Python-Markdown). Setup and updates install
+  both packages. READMEs come from any host, so only plain formatting is kept: no
+  scripts, styles, frames or forms, links only to web pages, mail addresses and files in
+  the repo, and images from other sites become links rather than being loaded. Settings already in `/etc/cgitrc` (`source-filter`,
+  `about-filter`, `readme`) stay as they are.
 
 ### Git hosts
 
@@ -961,7 +968,8 @@ bin/gitreflector-admin    categories, list check, banner, trim, blocklist, setti
 bin/gitreflector-doctor   health check with a fix for each problem
 web/                      homepages: index.html (one site), index-multi.html (several domains)
 tree/, stats/, archive/   the tree view, stats and repo archive pages
-cgit/                     cgitrc template and header
+cgit/                     cgitrc template, header, and filters: gitreflector-highlight
+                          (files in colour), gitreflector-about (READMEs), installed to /usr/local/lib/gitreflector/
 nginx/                    site config, multi-domain include, tree view, security and homepage headers
 systemd/                  gitreflector.service + .timer (sync), gitreflector-publish.service,
                           gitreflector-torrent.service, gitreflector-update.service, sandbox drop-ins, Cloudflare firewall units

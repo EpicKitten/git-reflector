@@ -20,7 +20,7 @@ RUN set -eux; \
         --home-dir /var/lib/gitreflector --no-create-home --shell /usr/sbin/nologin gitreflector; \
     apt-get update -q; \
     DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
-        ca-certificates curl git nginx fcgiwrap cgit mktorrent python3 tini \
+        ca-certificates curl git nginx fcgiwrap cgit mktorrent python3 python3-pygments python3-markdown tini \
         transmission-daemon transmission-cli; \
     rm -rf /var/lib/apt/lists/*; \
     rm -f /etc/nginx/sites-enabled/default
@@ -37,6 +37,7 @@ RUN set -eux; \
     install -m 644 tree/* /usr/local/share/gitreflector/tree/; \
     install -m 755 docker/entrypoint.sh /usr/local/lib/gitreflector/entrypoint; \
     install -m 755 docker/healthcheck.sh /usr/local/lib/gitreflector/healthcheck; \
+    install -m 755 cgit/gitreflector-highlight cgit/gitreflector-about /usr/local/lib/gitreflector/; \
     install -m 755 docker/gitreflector-run /usr/local/bin/gitreflector-run; \
     install -m 755 docker/systemctl /usr/local/bin/systemctl; \
     install -m 644 docker/nginx.conf /etc/nginx/nginx.conf; \

@@ -61,7 +61,9 @@ they are applied in place, and don't overwrite what the operator already has.
   `tree/`, `archive/` or `stats/`. A file added under `tree/` also goes in `ASSETS` or `PAGES`
   in `bin/gitreflector-tree`, so it is installed and its version hash changes.
 - **No new dependencies.** Bash, coreutils, git, curl and Python's standard library
-  are what's there. Debian/Ubuntu and Fedora/RHEL must keep working, and nothing new may assume one
+  are what's there, plus Pygments and Python-Markdown, which only cgit's filters
+  (`cgit/gitreflector-highlight`, `cgit/gitreflector-about`) use; the hourly jobs stay
+  standard library only. Debian/Ubuntu and Fedora/RHEL must keep working, and nothing new may assume one
   package manager or path: detect it in `setup.sh` or `tools/distro.sh`.
 - **Mirrors are never deleted or rewritten.** Work that upstream rewrites or deletes is
   kept (`refs/archive/`, `refs/forks/`), and repos that disappear are frozen, not
@@ -94,7 +96,7 @@ There is no test suite. Before committing:
 
 ```sh
 for f in bin/gitreflector-sync bin/gitreflector-torrent bin/gitreflector-publish bin/gitreflector-doctor update.sh setup*.sh onboard.sh tools/*.sh; do bash -n "$f"; done
-python3 -B -m py_compile bin/gitreflector-tree bin/gitreflector-github bin/gitreflector-stats bin/gitreflector-add bin/gitreflector-admin tools/nginx-well-known.py
+python3 -B -m py_compile bin/gitreflector-tree bin/gitreflector-github bin/gitreflector-stats bin/gitreflector-add bin/gitreflector-admin tools/nginx-well-known.py cgit/gitreflector-highlight cgit/gitreflector-about
 node --check tree/*.js archive/archive.js stats/stats.js
 ```
 

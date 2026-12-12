@@ -798,6 +798,30 @@ if [ -r /etc/cgitrc ]; then
     cache=$(sed -n 's/^cache-root=//p' /etc/cgitrc | tail -1); cache=${cache%/\$HTTP_HOST}
     [ -n "$cache" ] && [ ! -d "$cache" ] && warn "cgit's cache folder $cache is missing, so every page is rendered again" "install -d -o <web user> $cache"
     grep -q '\.cgit-count\.conf' /etc/cgitrc || warn "cgit's subtitle doesn't show the number of repos" "run update.sh"
+    # cgit's filters: file pages in colour, READMEs on the about page. Without Pygments
+    # and Python-Markdown both are shown as plain text.
+    if grep -q '^\(source\|about\)-filter=/usr/local/lib/gitreflector/' /etc/cgitrc; then
+        missing=""
+        for f in gitreflector-highlight gitreflector-about; do
+            [ -x "/usr/local/lib/gitreflector/$f" ] || missing="$missing $f"
+        done
+        if [ -n "$missing" ]; then
+            bad "cgit's filters are missing (/usr/local/lib/gitreflector:$missing), so its file and about pages come out empty" \
+                "$([ "$in_docker" = 1 ] && echo "rebuild the image" || echo "run update.sh")"
+        else
+            mods=""
+            python3 -c 'import pygments' 2>/dev/null || mods="$mods python3-pygments"
+            python3 -c 'import markdown' 2>/dev/null || mods="$mods python3-markdown"
+            if [ -n "$mods" ]; then
+                warn "$mods not installed, so cgit shows files and READMEs as plain text" \
+                     "$([ "$in_docker" = 1 ] && echo "rebuild the image" || echo "run update.sh, which installs them")"
+            else
+                ok "cgit shows files in colour and READMEs formatted"
+            fi
+        fi
+    else
+        info "cgit doesn't use git-reflector's filters (file pages in colour, READMEs on the about page); update.sh adds them"
+    fi
     # Several domains: each git.<domain> has its own title, Home link and logo link from
     # cgit-sites/<host>.conf; with the one-site /etc/cgitrc they lead back to cgit itself
     if [ -f /etc/nginx/gitreflector-common.inc ] && [ -f /etc/nginx/conf.d/gitreflector.conf ]; then
