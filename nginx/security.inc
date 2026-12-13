@@ -5,6 +5,11 @@
 #   X-Frame-Options  other sites can't show these pages in a frame (clickjacking)
 #   Referrer-Policy  links to other sites carry only this site's name, not the page
 #   HSTS             only when HSTS_MAX_AGE is set (off by default), with SCHEME=https
+#   CSP              scripts, styles, images and forms only from this site, so nothing in a
+#                    mirrored repo can run as a script on cgit's pages. cgit, its filters
+#                    and the header file use inline styles, so those stay allowed; cgit's
+#                    inline scripts (menus that apply themselves) are done by tree/cgit.js. A
+#                    logo= or header in /etc/cgitrc that loads from another site won't show.
 # A location with add_header lines of its own gets none of these (that's how nginx
 # works), so those locations (gitreflector-tree.inc, gitreflector-download.inc) set
 # their own and include gitreflector-hsts.inc themselves.
@@ -12,4 +17,5 @@ server_tokens off;
 add_header X-Content-Type-Options nosniff always;
 add_header X-Frame-Options SAMEORIGIN always;
 add_header Referrer-Policy strict-origin-when-cross-origin always;
+add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'" always;
 include /etc/nginx/gitreflector-hsts.inc;

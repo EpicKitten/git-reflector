@@ -30,6 +30,9 @@
 #   (tools/install-default-server.sh)
 # - security headers and HSTS on every page, Cloudflare's addresses (BEHIND_CLOUDFLARE),
 #   and systemd sandboxing for the hourly job and fcgiwrap (tools/install-security.sh)
+# - git-reflector's look for cgit (phone layout, dark mode, times, line links, copy
+#   buttons), links in commit messages, the commit graph, names without email addresses,
+#   and real types for images on /plain/ pages: the settings /etc/cgitrc lacks
 # Backups are made first; if nginx rejects the new config, it is restored.
 set -euo pipefail
 cd "$(dirname "$0")/.."   # repo root
@@ -89,9 +92,10 @@ for mode in "" --tools; do
     fi
 done
 install -m 755 bin/gitreflector-sync bin/gitreflector-github bin/gitreflector-torrent bin/gitreflector-tree bin/gitreflector-stats bin/gitreflector-publish bin/gitreflector-doctor bin/gitreflector-add bin/gitreflector-admin /usr/local/bin/
-# cgit's filters: file pages in colour, READMEs on the about page (/etc/cgitrc names them)
+# cgit's filters: file pages in colour, READMEs on the about page, links in commit
+# messages (/etc/cgitrc names them)
 install -d /usr/local/lib/gitreflector
-install -m 755 cgit/gitreflector-highlight cgit/gitreflector-about /usr/local/lib/gitreflector/
+install -m 755 cgit/gitreflector-highlight cgit/gitreflector-about cgit/gitreflector-commit /usr/local/lib/gitreflector/
 install -d /usr/local/share/gitreflector/tree
 install -m 644 tree/* /usr/local/share/gitreflector/tree/
 # The repository's settings, with their comments: gitreflector-admin config reads them
@@ -277,6 +281,24 @@ if [ -f "$CGITRC" ]; then
     grep -q '^about-filter=' "$CGITRC" || add+=("about-filter=/usr/local/lib/gitreflector/gitreflector-about")
     grep -q '^readme=' "$CGITRC" ||
         add+=(readme=:README.md readme=:readme.md readme=:Readme.md readme=:README.markdown readme=:README readme=:README.txt readme=:README.rst)
+    [ ${#add[@]} -eq 0 ] || echo "    file pages in colour, READMEs on each repo's about page"
+    # Links in commit messages, the commit graph in the log, names without email addresses,
+    # real types for images and PDFs on /plain/ pages, and git-reflector's look (a file
+    # gitreflector-tree writes into the tree view's folder). Each only when /etc/cgitrc
+    # has no such line: one the operator set, or commented out, stays as it is.
+    more=()
+    grep -q '^#\{0,1\}commit-filter=' "$CGITRC" || more+=("commit-filter=/usr/local/lib/gitreflector/gitreflector-commit")
+    grep -q '^#\{0,1\}enable-commit-graph=' "$CGITRC" || more+=("enable-commit-graph=1")
+    grep -q '^#\{0,1\}noplainemail=' "$CGITRC" || more+=("noplainemail=1")
+    grep -q '^#\{0,1\}mimetype-file=' "$CGITRC" || more+=("mimetype-file=/etc/mime.types")
+    grep -q '^#\{0,1\}head-include=' "$CGITRC" || more+=("head-include=${TREE_ROOT:-/srv/www/tree}/.cgit-head.html")
+    if [ ${#more[@]} -gt 0 ]; then
+        add+=("${more[@]}")
+        echo "    cgit: $(printf '%s ' "${more[@]%%=*}")added (git-reflector's look shows after the tree view's pages are written)"
+    fi
+    if grep -q '^head-include=' "$CGITRC" && ! grep -qxF "head-include=${TREE_ROOT:-/srv/www/tree}/.cgit-head.html" "$CGITRC"; then
+        echo "    cgit: keeping your own head-include; git-reflector's look for cgit is in ${TREE_ROOT:-/srv/www/tree}/.cgit-head.html"
+    fi
     if [ ${#add[@]} -gt 0 ]; then
         printf '%s\n' "${add[@]}" > "$CGITRC.add-$stamp"
         awk -v f="$CGITRC.add-$stamp" '
@@ -285,7 +307,7 @@ if [ -f "$CGITRC" ]; then
             END { if (!done) while ((getline l < f) > 0) print l }' "$CGITRC" > "$CGITRC.new-$stamp" &&
             cat "$CGITRC.new-$stamp" > "$CGITRC"
         rm -f "$CGITRC.add-$stamp" "$CGITRC.new-$stamp"
-        changed=1; echo "    file pages in colour, READMEs on each repo's about page"
+        changed=1
     fi
     count_inc="include=${TORRENT_ROOT:-/srv/www/torrents}/.cgit-count.conf"
     if ! grep -qxF "$count_inc" "$CGITRC"; then

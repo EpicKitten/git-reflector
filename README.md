@@ -100,7 +100,10 @@ Setup and every update run `tools/install-security.sh`, which adds this without 
 anything you set yourself (and takes back whatever nginx rejects):
 
 - **Security headers** on every page (`/etc/nginx/gitreflector-security.inc`): nginx's
-  version hidden, `nosniff`, `X-Frame-Options` and a `Referrer-Policy`. The tree view,
+  version hidden, `nosniff`, `X-Frame-Options` and a `Referrer-Policy`, and a
+  Content-Security-Policy that lets cgit's pages load scripts, styles and images only
+  from this site, so nothing in a mirrored repo can run there (a `logo=` or header in
+  `/etc/cgitrc` that loads from another site won't show). The tree view,
   stats, archive and downloads have their own, stricter Content-Security-Policy, and
   the homepage's allows only its own script and style (by their SHA-256).
 - **The homepage is never cached** (`/etc/nginx/gitreflector-home.inc`,
@@ -311,7 +314,7 @@ the first tree build, copy another tool's `linestats.json` to
 | `/timeline/`, `/contributors/` | timeline and contributors (built with the tree view) |
 | `/archive/` | repo archive: releases and their files (one by one, or a release's files as one zip), issues, pull requests, forks |
 | `/stats/` | stats page: counts, sizes, latest commit, recent additions and removals, last sync, busiest and largest repos, git hosts |
-| cgit: `/repos/` (or `git.<domain>/`) | web viewer, grouped by `categories.txt`, 100 repos a page; each description ends with the repo's size; files in colour, and each repo's README on its about page |
+| cgit: `/repos/` (or `git.<domain>/`) | web viewer, grouped by `categories.txt`, 100 repos a page; each description ends with the repo's size; files in colour, each repo's README on its about page, a link to where it is mirrored from, and the site's look: phone layout, dark mode and its time setting |
 | `/git/<owner>/<repo>.git` | read-only `git clone`; `--filter=blob:none` gets the history first and each file only when needed (other filters are refused) |
 | `/snapshots/latest/<owner>/<repo>.git` | clone the latest snapshot over plain HTTP |
 | `/torrents/latest.torrent`, `latest.magnet` | newest snapshot torrent |
@@ -810,8 +813,29 @@ merged geometrically so the big pack is never rewritten.
   about page, formatted if it is Markdown (Python-Markdown). Setup and updates install
   both packages. READMEs come from any host, so only plain formatting is kept: no
   scripts, styles, frames or forms, links only to web pages, mail addresses and files in
-  the repo, and images from other sites become links rather than being loaded. Settings already in `/etc/cgitrc` (`source-filter`,
-  `about-filter`, `readme`) stay as they are.
+  the repo, and images from other sites become links rather than being loaded.
+- **cgit's look:** the site's colours, with dark mode, and a layout for phones in which
+  wide tables scroll sideways. Times follow the homepage's choice of UTC or local time and
+  name their zone. Click a line number on a file page to link to that line; shift-click
+  another to link to the lines between (`#n10-n20`). Clone addresses and commit hashes
+  get a copy button. These are `tree/cgit.css` and `tree/cgit.js`, which
+  `gitreflector-tree` puts in the tree view's folder along with
+  `.cgit-head.html`, the file `/etc/cgitrc` includes in every page (`head-include`).
+  So they show once the tree view's pages are written: at the first build, or by update.sh.
+- **Commit messages** (`commit-filter`, `cgit/gitreflector-commit`): `#123` links to the issue
+  or pull request on the git host (GitHub, GitLab, Gitea, Forgejo and Codeberg; other hosts
+  number them differently), commit hashes link to the commit here, and web addresses
+  are links. Trailers such as `Signed-off-by:` are set apart, without email addresses.
+  Commit pages show authors' names only (`noplainemail=1`).
+- **More from cgit:** a graph of branches and merges in the log (`enable-commit-graph`),
+  and images and PDFs from `/plain/` pages open in the browser (`mimetype-file`). Each
+  repo's summary has a "homepage" link to where it is mirrored from (a `cgitrc` file
+  in the mirror, written with its group by `gitreflector-tree`). Blame pages are off,
+  as they cost CPU on big files: add `enable-blame=1` before `scan-path=` to turn them on.
+- Settings already in `/etc/cgitrc` (`source-filter`, `about-filter`, `readme`,
+  `commit-filter`, `enable-commit-graph`, `noplainemail`, `mimetype-file`,
+  `head-include`) stay as they are; updates also leave the last five alone when they are
+  commented out.
 
 ### Git hosts
 
@@ -969,7 +993,9 @@ bin/gitreflector-doctor   health check with a fix for each problem
 web/                      homepages: index.html (one site), index-multi.html (several domains)
 tree/, stats/, archive/   the tree view, stats and repo archive pages
 cgit/                     cgitrc template, header, and filters: gitreflector-highlight
-                          (files in colour), gitreflector-about (READMEs), installed to /usr/local/lib/gitreflector/
+                          (files in colour), gitreflector-about (READMEs), gitreflector-commit
+                          (links in commit messages), installed to /usr/local/lib/gitreflector/
+tree/cgit.css, cgit.js    git-reflector's look for cgit's pages (installed with the tree view)
 nginx/                    site config, multi-domain include, tree view, security and homepage headers
 systemd/                  gitreflector.service + .timer (sync), gitreflector-publish.service,
                           gitreflector-torrent.service, gitreflector-update.service, sandbox drop-ins, Cloudflare firewall units

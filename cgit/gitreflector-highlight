@@ -16,6 +16,19 @@ import sys
 MAX_BYTES = 512 * 1024  # bigger files are shown plain: colouring them takes too long
 
 
+def dark_rules():
+    """The same rules in a dark style, for dark mode (git-reflector's cgit.css darkens the
+    page then): github-dark, or monokai on older Pygments. Empty if neither is there."""
+    from pygments.formatters import HtmlFormatter
+    for style in ("github-dark", "monokai"):
+        try:
+            f = HtmlFormatter(nowrap=True, style=style, nobackground=True)
+            return "\n".join(l for l in f.get_style_defs("td.lines").splitlines() if l.startswith("td.lines ."))
+        except Exception:
+            continue
+    return ""
+
+
 def main():
     name = os.path.basename(sys.argv[1]) if len(sys.argv) > 1 else ""
     data = sys.stdin.buffer.read()
@@ -45,6 +58,9 @@ def main():
                         # Only the colours: newer Pygments adds rules for every <pre> too
                         css = [l for l in formatter.get_style_defs("td.lines").splitlines()
                                if l.startswith("td.lines .")]
+                        dark = dark_rules()
+                        if dark:
+                            css.append("@media (prefers-color-scheme: dark){" + dark + "}")
                         out.write("<style>" + "\n".join(css) + "</style>")
                         out.write(body)
                         return

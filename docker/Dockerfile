@@ -37,7 +37,7 @@ RUN set -eux; \
     install -m 644 tree/* /usr/local/share/gitreflector/tree/; \
     install -m 755 docker/entrypoint.sh /usr/local/lib/gitreflector/entrypoint; \
     install -m 755 docker/healthcheck.sh /usr/local/lib/gitreflector/healthcheck; \
-    install -m 755 cgit/gitreflector-highlight cgit/gitreflector-about /usr/local/lib/gitreflector/; \
+    install -m 755 cgit/gitreflector-highlight cgit/gitreflector-about cgit/gitreflector-commit /usr/local/lib/gitreflector/; \
     install -m 755 docker/gitreflector-run /usr/local/bin/gitreflector-run; \
     install -m 755 docker/systemctl /usr/local/bin/systemctl; \
     install -m 644 docker/nginx.conf /etc/nginx/nginx.conf; \
