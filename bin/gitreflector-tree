@@ -70,7 +70,11 @@ PAGES = {"index.html": "", "tree.html": "graph", "contributors.html": "contribut
 BASE = "/tree/"
 LINKS = {"/tree": "/tree/graph/", "/contributors": "/contributors/", "/timeline": "/timeline/"}
 SITES = ("/tree/", "/timeline/", "/contributors/")
-ASSETS = ("app.js", "common.js", "static.js", "tree.js", "contributors.js", "timeline.js", "style.css")
+ASSETS = ("app.js", "common.js", "static.js", "tree.js", "contributors.js", "timeline.js", "style.css",
+          "cgit.js", "cgit.css")
+# git-reflector's look for cgit (cgit.css, cgit.js): cgit puts this file in each page's
+# <head> (head-include in /etc/cgitrc). Hidden from listings by its dot.
+CGIT_HEAD = ".cgit-head.html"
 # owner/repo. Owners may have _ and . too: GitHub names cannot, but other git hosts allow them.
 REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}/[A-Za-z0-9._-]{1,100}")
 OTHER = {"key": "other", "label": "Other", "icon": "\U0001f4e6"}
@@ -542,14 +546,31 @@ def auto_sections(sections, listed, dups, parents):
 
 
 CGITRC_MARK = "# Written by gitreflector-tree from categories.txt; changes here are overwritten.\n"
+# A git host's web address for a repo, safe to put on a line of a cgitrc file
+HOMEPAGE = re.compile(r"https://[A-Za-z0-9.-]+(?::[0-9]{1,5})?/[A-Za-z0-9._~%+/-]+")
+
+
+def origin_homepage(path):
+    """The web address of the repo a mirror fetches from (remote.origin.url in its git
+    config, read here rather than with git: this runs for every repo every hour), or None
+    when it is not an https:// address. Shown as cgit's "homepage" link."""
+    try:
+        text = (path / "config").read_text("utf-8", "replace")
+    except OSError:
+        return None
+    m = re.search(r'^\s*\[remote\s+"origin"\]\s*$(.*?)(?=^\s*\[|\Z)', text, re.M | re.S)
+    url = re.search(r"^\s*url\s*=\s*(\S+)\s*$", m.group(1), re.M) if m else None
+    url = url.group(1).removesuffix(".git").rstrip("/") if url else ""
+    return url if HOMEPAGE.fullmatch(url) else None
 
 
 def cgit_sections(mirrors, sections, section_of):
     """Groups repos in cgit like the tree view: a cgitrc file in each mirror of a category
     sets its section to the category's label, and its name to owner/repo (cgit reads that
     file after section-from-path, so it wins). Repos in no category go under Other, as in
-    the tree view. Without categories.txt there are no files, and each repo stays under its
-    owner. A cgitrc that does not start with CGITRC_MARK was written by hand
+    the tree view. Without categories.txt each repo stays under its owner. The same file
+    gives each repo (not wikis) a "homepage" link to where it is mirrored from.
+    A cgitrc that does not start with CGITRC_MARK was written by hand
     and is left alone."""
     # The heading is the category's icon (when it has one) and label, as in the tree view
     # cgit sorts headings by their bytes, not in the order of categories.txt. Each heading
@@ -568,7 +589,9 @@ def cgit_sections(mirrors, sections, section_of):
     for name, path in targets.items():
         key = (section_of.get(name) or section_of.get(name.lower())) if name.endswith(".wiki") else None
         want = label.get(key or section_of.get(name.removesuffix(".wiki"), "other"))
-        text = f"{CGITRC_MARK}section={want}\nname={name}\n" if want else None
+        home = None if name.endswith(".wiki") else origin_homepage(path)
+        lines = (f"section={want}\nname={name}\n" if want else "") + (f"homepage={home}\n" if home else "")
+        text = CGITRC_MARK + lines if lines else None
         f = path / "cgitrc"
         try:
             have = f.read_text("utf-8") if f.is_file() else None
@@ -593,7 +616,7 @@ def cgit_sections(mirrors, sections, section_of):
                 subprocess.run([*cfg, "--unset", "cgit.section"], env=ENV, capture_output=True)
             subprocess.run([*cfg, "--remove-section", "gitreflector"], env=ENV, capture_output=True)
     if changed:
-        log(f"cgit sections: {changed} {'repo' if changed == 1 else 'repos'} regrouped")
+        log(f"cgit sections and homepage links: {changed} {'repo' if changed == 1 else 'repos'} updated")
     return changed
 
 
@@ -1187,6 +1210,9 @@ def write_pages(cfg, dest):
     for page, folder in PAGES.items():
         html = static_page((cfg["assets"] / page).read_text("utf-8"), BASE, ver, cfg["cgit"])
         files[f"{folder}/index.html" if folder else "index.html"] = html.encode("utf-8")
+    files[CGIT_HEAD] = (f'<meta name="viewport" content="width=device-width, initial-scale=1">\n'
+                        f'<link rel="stylesheet" href="{BASE}cgit.css?v={ver["cgit.css"]}">\n'
+                        f'<script src="{BASE}cgit.js?v={ver["cgit.js"]}" defer></script>\n').encode("utf-8")
     for name, body in files.items():
         f = dest / name
         f.parent.mkdir(parents=True, exist_ok=True)

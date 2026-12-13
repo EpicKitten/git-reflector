@@ -11,6 +11,16 @@ root-desc=Read-only mirrors of public repositories from git hosts
 # (hidden from the /torrents/ listing; a missing file is skipped, leaving the line above)
 include=@TORRENT_ROOT@/.cgit-count.conf
 header=/etc/gitreflector/cgit-header.html
+# git-reflector's look for cgit: a layout for phones, dark mode, times as the rest of the
+# site shows them, line links and a copy button. A <link> and a <script>, from the tree
+# view's files, written there by gitreflector-tree (cgit skips it while it is missing).
+head-include=@TREE_ROOT@/.cgit-head.html
+# Names only on commit pages, no email addresses: they are still in every clone, but
+# not on a page for anyone collecting addresses
+noplainemail=1
+# Files on /plain/ pages get their real type, so images and PDFs open in the browser.
+# cgit itself still sends HTML, scripts and other text as plain text, which can't run.
+mimetype-file=/etc/mime.types
 
 # Cache rendered pages: the biggest CPU saver on a small box
 cache-root=/var/cache/cgit
@@ -46,6 +56,14 @@ readme=:README.markdown
 readme=:README
 readme=:README.txt
 readme=:README.rst
+# Commit messages: links to issues and pull requests on the git host (#123), to commits
+# named by their hash, and to web addresses; trailers such as Signed-off-by set apart,
+# without their email addresses
+commit-filter=/usr/local/lib/gitreflector/gitreflector-commit
+# A graph of branches and merges beside the log
+enable-commit-graph=1
+# Blame pages (who last changed each line) cost CPU on big files; enable if you want them:
+#enable-blame=1
 remove-suffix=1
 # Each repo is listed under its owner, unless a cgitrc file in its folder says
 # otherwise: with a categories.txt, the hourly tree build writes one in every repo,

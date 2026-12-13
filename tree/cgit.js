@@ -1,0 +1,177 @@
+// git-reflector's additions to cgit's pages, loaded on every one (head-include in
+// /etc/cgitrc, written by gitreflector-tree). cgit's pages work without it; this adds:
+//   - times in UTC or local time, the site-wide choice made on the homepage
+//     (localStorage gitreflector.time), each labelled with its zone
+//   - menus that apply themselves again (the branch menu, the diff options): cgit does that
+//     with inline scripts, which the site's Content-Security-Policy blocks
+//   - lines picked from a file's line numbers: click one, shift-click another for a range;
+//     the address (#n10-n20) can be shared
+//   - copy buttons beside clone addresses and a commit's hash
+"use strict";
+(() => {
+  const root = document.getElementById("cgit");
+  if (!root) return;
+
+  // --- Times ----------------------------------------------------------------------
+  // cgit writes times as "2026-12-12 10:00:00 +0100" (in the author's zone on commit pages,
+  // in UTC elsewhere), in a span's title beside a relative age ("3 hours"), or as text.
+  const ISO = /(\d{4})-(\d\d)-(\d\d) (\d\d):(\d\d):(\d\d) ([+-])(\d\d)(\d\d)/;
+  const ISO_ALL = new RegExp(ISO.source, "g");
+  const DAY = /^\d{4}-\d\d-\d\d$/;
+  const timePref = () => { try { return localStorage.getItem("gitreflector.time") === "local" ? "local" : "utc"; } catch { return "utc"; } };
+  function parse(m) {
+    const off = (m[7] === "-" ? -1 : 1) * (+m[8] * 60 + +m[9]);
+    return new Date(Date.UTC(+m[1], m[2] - 1, +m[3], +m[4], +m[5], +m[6]) - off * 60000);
+  }
+  function parts(date, local) {
+    const f = new Intl.DateTimeFormat("en-CA", { timeZone: local ? undefined : "UTC", year: "numeric", month: "2-digit",
+      day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
+    const p = Object.fromEntries(f.formatToParts(date).map((x) => [x.type, x.value]));
+    let zone = "UTC";
+    if (local) {
+      const z = new Intl.DateTimeFormat(undefined, { timeZoneName: "short" }).formatToParts(date).find((x) => x.type === "timeZoneName");
+      zone = z ? z.value : "local time";
+    }
+    return { day: `${p.year}-${p.month}-${p.day}`, time: `${p.hour}:${p.minute}:${p.second}`, zone };
+  }
+  const full = (date, local) => { const p = parts(date, local); return `${p.day} ${p.time} ${p.zone}`; };
+
+  // Each place keeps what cgit wrote (data-gr-*), so the times can be shown again when the
+  // choice changes on another page
+  function showTimes() {
+    const local = timePref() === "local";
+    for (const el of root.querySelectorAll("span[title]")) {
+      const orig = el.dataset.grTitle ?? el.title;
+      const m = ISO.exec(orig);
+      if (!m || m[0] !== orig.trim()) continue;
+      el.dataset.grTitle = orig;
+      const date = parse(m);
+      el.title = full(date, local);
+      // Older ones show the date itself, in the zone cgit used: the day can differ
+      const text = el.dataset.grText ?? el.textContent;
+      if (DAY.test(text.trim())) {
+        el.dataset.grText = text;
+        el.textContent = parts(date, local).day;
+      }
+    }
+    // Commit, tag and footer times written as text
+    for (const box of root.querySelectorAll("table.commit-info td, div.footer")) {
+      const walker = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
+      const nodes = [];
+      while (walker.nextNode()) nodes.push(walker.currentNode);
+      for (const node of nodes) {
+        const host = node.parentElement;
+        if (host.classList.contains("gr-time")) {
+          node.textContent = full(new Date(+host.dataset.grUt), local);
+          continue;
+        }
+        if (!ISO.test(node.textContent)) continue;
+        const frag = document.createDocumentFragment();
+        let at = 0;
+        for (const m of node.textContent.matchAll(ISO_ALL)) {
+          frag.append(node.textContent.slice(at, m.index));
+          const span = document.createElement("span");
+          span.className = "gr-time";
+          span.dataset.grUt = String(parse(m).getTime());
+          span.title = `As written: ${m[0]}`;
+          span.textContent = full(parse(m), local);
+          frag.append(span);
+          at = m.index + m[0].length;
+        }
+        frag.append(node.textContent.slice(at));
+        node.replaceWith(frag);
+      }
+    }
+  }
+  showTimes();
+  addEventListener("storage", (e) => { if (e.key === "gitreflector.time") showTimes(); });
+
+  // --- Menus that submit their form --------------------------------------------------
+  for (const el of root.querySelectorAll("[onchange]")) {
+    if (el.getAttribute("onchange").replace(/\s/g, "") !== "this.form.submit();" || !el.form) continue;
+    el.removeAttribute("onchange");
+    el.addEventListener("change", () => el.form.submit());
+  }
+
+  // --- Lines picked in a file -------------------------------------------------------
+  const blob = root.querySelector("table.blob");
+  const numbers = blob && blob.querySelector("td.linenumbers");
+  const lines = blob && blob.querySelector("td.lines");
+  if (numbers && lines) {
+    numbers.title = "Click a line number to link to it; shift-click another to pick the lines between";
+    const band = document.createElement("div");
+    band.className = "gr-pick";
+    band.hidden = true;
+    lines.prepend(band);
+    const anchor = (n) => document.getElementById(`n${n}`);
+    const picked = () => {
+      const m = /^#n(\d+)(?:-n?(\d+))?$/.exec(location.hash);
+      if (!m) return null;
+      const a = +m[1], b = m[2] ? +m[2] : a;
+      return [Math.min(a, b), Math.max(a, b)];
+    };
+    let last = null;
+    function draw(scroll) {
+      const range = picked();
+      const first = range && anchor(range[0]), end = range && anchor(range[1]);
+      if (!first || !end) { band.hidden = true; return; }
+      last = range[0] === range[1] ? range[0] : last ?? range[0];
+      const box = lines.getBoundingClientRect();
+      const top = first.getBoundingClientRect().top - box.top;
+      band.style.top = `${top}px`;
+      band.style.height = `${end.getBoundingClientRect().bottom - box.top - top}px`;
+      band.hidden = false;
+      // The browser scrolls to #n10 itself, but not to a range: there is no element n10-n20
+      if (scroll && range[0] !== range[1]) first.scrollIntoView({ block: "center" });
+    }
+    numbers.addEventListener("click", (e) => {
+      const a = e.target.closest("a[id^='n']");
+      if (!a) return;
+      const n = +a.id.slice(1);
+      if (e.shiftKey && last != null && last !== n) {
+        e.preventDefault();
+        history.replaceState(null, "", `#n${Math.min(last, n)}-n${Math.max(last, n)}`);
+        draw(false);
+      } else {
+        last = n;
+      }
+    });
+    addEventListener("hashchange", () => draw(true));
+    addEventListener("resize", () => draw(false));
+    draw(true);
+  }
+
+  // --- Copy buttons -----------------------------------------------------------------
+  async function copy(text, button) {
+    let ok = false;
+    try {
+      await navigator.clipboard.writeText(text);
+      ok = true;
+    } catch {
+      // No clipboard access (plain http, an old browser): copy from a hidden text box
+      const box = document.createElement("textarea");
+      box.value = text;
+      box.setAttribute("readonly", "");
+      box.style.position = "fixed";
+      box.style.opacity = "0";
+      document.body.append(box);
+      box.select();
+      try { ok = document.execCommand("copy"); } catch { ok = false; }
+      box.remove();
+    }
+    button.textContent = ok ? "copied" : "could not copy";
+    setTimeout(() => { button.textContent = "copy"; }, 1500);
+  }
+  function addCopy(after, text, label) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "gr-copy";
+    button.textContent = "copy";
+    button.setAttribute("aria-label", label);
+    button.addEventListener("click", () => copy(text, button));
+    after.after(button);
+  }
+  for (const a of root.querySelectorAll("a[rel='vcs-git']")) addCopy(a, a.textContent.trim(), "Copy the clone address");
+  const sha = root.querySelector("table.commit-info td.sha1 a, table.commit-info td.oid a");  // oid: cgit 1.3
+  if (sha && /^[0-9a-f]{40,64}$/.test(sha.textContent.trim())) addCopy(sha, sha.textContent.trim(), "Copy the commit hash");
+})();

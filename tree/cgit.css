@@ -1,0 +1,195 @@
+/* git-reflector's look for cgit, loaded after cgit's own cgit.css (head-include in
+   /etc/cgitrc, written by gitreflector-tree): the site's colours in light and dark mode,
+   a layout that fits phones, and what cgit.js and the commit filter add. Every rule starts
+   with div#cgit, as cgit's do, so these win over them. */
+:root {
+  color-scheme: light dark;
+  /* Same palette as the homepage and the tree view (tree/style.css) */
+  --bg: #f7f7f5; --panel: #ffffff; --line: #e2e2dc; --text: #1d1d1b; --dim: #6b6b66;
+  --hover: #f0f0eb; --sel: #e1eee6; --accent: #2f6f4f; --accent-fg: #ffffff;
+  --add: #e3f6e8; --add-t: #14632c; --del: #fde8e8; --del-t: #99202a; --hunk: #efefea; --hunk-t: #3d4f8a;
+  --mark: #fff3bf; --code: #f0f0eb;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #141413; --panel: #1d1d1b; --line: #2e2e2b; --text: #ebebe6; --dim: #9a9a93;
+    --hover: #262624; --sel: #1f3a2b; --accent: #5fb88a; --accent-fg: #0d1f15;
+    --add: #15301f; --add-t: #86d9a0; --del: #3a1b1f; --del-t: #f3a3aa; --hunk: #262624; --hunk-t: #a9b8f0;
+    --mark: #3b3418; --code: #262624;
+  }
+}
+
+body { margin: 0; background: var(--bg); color: var(--text); }
+/* The header file (/etc/gitreflector/cgit-header*.html) comes before div#cgit */
+body > div:first-child { padding: 0 12px; color: var(--dim); }
+body > div:first-child a { color: var(--accent); text-decoration: none; }
+
+div#cgit { background: var(--bg); color: var(--text); padding: 4px 12px 12px;
+  font: 13px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+div#cgit a { color: var(--accent); }
+div#cgit pre, div#cgit code, div#cgit .sha1, div#cgit .oid, div#cgit table.blob, div#cgit table.diff,
+div#cgit table.ssdiff, div#cgit div.commit-msg, div#cgit div.notes, div#cgit td.ls-mode,
+div#cgit td.ls-size, div#cgit td.commitgraph { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
+div#cgit input, div#cgit select { font: inherit; font-size: 12px; color: var(--text); background: var(--panel);
+  border: 1px solid var(--line); border-radius: 6px; padding: 3px 7px; }
+div#cgit input[type="submit"] { cursor: pointer; border-color: var(--accent); color: var(--accent); background: transparent; }
+div#cgit input[type="submit"]:hover { background: var(--hover); }
+div#cgit :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+/* Header and tabs */
+div#cgit table#header td.main { font-size: 200%; }
+div#cgit table#header td.main a { color: var(--text); }
+div#cgit table#header td.sub { color: var(--dim); border-top-color: var(--line); }
+div#cgit table.tabs { border-bottom: 2px solid var(--line); margin-top: 1.2em; }
+div#cgit table.tabs td a { color: var(--dim); display: inline-block; padding: 4px 10px; border-radius: 6px 6px 0 0; }
+div#cgit table.tabs td a:hover { color: var(--text); background: var(--hover); text-decoration: none; }
+div#cgit table.tabs td a.active { color: var(--accent-fg); background: var(--accent); }
+@media (prefers-color-scheme: dark) {
+  div#cgit table.tabs a[href^="http://"]:after, div#cgit table.tabs a[href^="https://"]:after { filter: invert(1); }
+}
+div#cgit div.path { color: var(--text); background: var(--hover); border-radius: 6px; margin-top: 6px; padding: 5px 12px; }
+div#cgit div.content { border-bottom: 2px solid var(--line); padding: 1.2em 0; }
+
+/* Lists: repos, log, refs, tree */
+div#cgit table.list tr, div#cgit table.list tr:nth-child(odd),
+div#cgit table.list tr.nohover, div#cgit table.list tr.nohover:hover,
+div#cgit table.list tr.nohover-highlight:hover:nth-child(odd) { background: var(--bg); }
+div#cgit table.list tr:nth-child(even),
+div#cgit table.list tr.nohover-highlight:hover:nth-child(even) { background: var(--panel); }
+div#cgit table.list tr:hover, div#cgit table.list tr.logheader { background: var(--hover); }
+div#cgit table.list th { color: var(--dim); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+div#cgit table.list td { padding: 2px 6px; }
+div#cgit table.list td a { color: var(--text); }
+div#cgit table.list td a.ls-dir, div#cgit table.list td a:hover { color: var(--accent); }
+div#cgit table.list td.reposection { color: var(--dim); padding-top: 1em; }
+div#cgit table.list td.commitgraph .column1 { color: #c0392b; }
+div#cgit table.list td.commitgraph .column2 { color: #1f8a3b; }
+div#cgit table.list td.commitgraph .column3 { color: #a77d00; }
+div#cgit table.list td.commitgraph .column4 { color: #2a78d6; }
+div#cgit table.list td.commitgraph .column5 { color: #a24bd6; }
+div#cgit table.list td.commitgraph .column6 { color: #0b7a75; }
+@media (prefers-color-scheme: dark) {
+  div#cgit table.list td.commitgraph .column1 { color: #ff6b6b; }
+  div#cgit table.list td.commitgraph .column2 { color: #5fd37a; }
+  div#cgit table.list td.commitgraph .column3 { color: #ffb648; }
+  div#cgit table.list td.commitgraph .column4 { color: #64a8ff; }
+  div#cgit table.list td.commitgraph .column5 { color: #d39bff; }
+  div#cgit table.list td.commitgraph .column6 { color: #4fd1c5; }
+}
+div#cgit ul.pager a { color: var(--dim); }
+div#cgit ul.pager .current { color: var(--text); }
+
+/* Ages: newer is stronger */
+div#cgit span.age-mins, div#cgit span.age-hours { color: var(--accent); }
+div#cgit span.age-days { color: var(--text); }
+div#cgit span.age-weeks { color: var(--text); }
+div#cgit span.age-months { color: var(--dim); }
+div#cgit span.age-years { color: var(--dim); opacity: .75; }
+div#cgit span.insertions { color: var(--add-t); }
+div#cgit span.deletions { color: var(--del-t); }
+
+/* Panels, commit info, notes, stats */
+div#cgit div.cgit-panel table, div#cgit table.diffstat, div#cgit table#downloads {
+  background: var(--panel); border: 1px solid var(--line); border-radius: 6px; }
+div#cgit table#downloads th, div#cgit table.stats th, div#cgit table.vgraph th, div#cgit table.hgraph th { background: var(--hover); }
+div#cgit table.stats, div#cgit table.stats th, div#cgit table.stats td,
+div#cgit table.vgraph, div#cgit table.hgraph, div#cgit table.hgraph th { border-color: var(--line); }
+div#cgit table.vgraph div.bar, div#cgit table.hgraph div.bar { background: var(--accent); }
+div#cgit table.stats td.sum { color: var(--del-t); }
+div#cgit table.commit-info th { color: var(--dim); }
+div#cgit div.commit-subject { font-size: 115%; }
+div#cgit div.notes { background: var(--mark); border-color: var(--line); color: var(--text); }
+div#cgit div.error { color: var(--del-t); }
+div#cgit div.footer, div#cgit div.footer a { color: var(--dim); }
+div#cgit div#blob, div#cgit table.bin-blob, div#cgit table.bin-blob th, div#cgit table.bin-blob td { border-color: var(--line); }
+
+/* Branch and tag labels */
+div#cgit a.deco, div#cgit a.branch-deco, div#cgit a.tag-deco, div#cgit a.tag-annotated-deco, div#cgit a.remote-deco {
+  border-radius: 4px; padding: 0 4px; color: var(--text); }
+div#cgit a.branch-deco { background: var(--add); border-color: var(--add-t); }
+div#cgit a.tag-deco, div#cgit a.tag-annotated-deco { background: var(--mark); border-color: #a77d00; }
+div#cgit a.remote-deco { background: var(--hover); border-color: var(--hunk-t); }
+div#cgit a.deco { background: var(--del); border-color: var(--del-t); }
+
+/* Files */
+div#cgit table.blob { border-top: 1px solid var(--line); }
+div#cgit table.blob td.lines { color: var(--text); }
+div#cgit table.blob td.linenumbers { border-right: 1px solid var(--line); }
+div#cgit table.blob td.linenumbers a { color: var(--dim); }
+div#cgit table.blob td.linenumbers a:target { color: var(--accent); font-weight: bold; }
+div#cgit table.blame td.lines div.alt:nth-child(odd) { background: var(--bg); }
+div#cgit table.blame td.lines div.alt:nth-child(even) { background: var(--panel); }
+/* Lines picked from the line numbers (cgit.js): one band behind them */
+div#cgit table.blob td.lines { position: relative; }
+div#cgit .gr-pick { position: absolute; left: 0; right: 0; background: var(--sel); pointer-events: none; z-index: 0; }
+div#cgit table.blob td.lines pre { position: relative; z-index: 1; }
+div#cgit .gr-lines-hint { color: var(--dim); font-size: 11px; margin: 4px 0; }
+
+/* Diffs */
+div#cgit table.diff td div.head { color: var(--text); }
+div#cgit table.diff td div.hunk { color: var(--hunk-t); background: var(--hunk); }
+div#cgit table.diff td div.add { color: var(--add-t); background: var(--add); }
+div#cgit table.diff td div.del { color: var(--del-t); background: var(--del); }
+div#cgit table.diffstat td.add a, div#cgit table.diffstat td.graph td.add { color: var(--add-t); }
+div#cgit table.diffstat td.del a, div#cgit table.diffstat td span.modechange { color: var(--del-t); }
+div#cgit table.diffstat td.upd a { color: var(--accent); }
+div#cgit table.diffstat td.graph td.add { background-color: #3fa95f; }
+div#cgit table.diffstat td.graph td.rem { background-color: #d0505a; }
+div#cgit div.diffstat-summary { color: var(--dim); }
+div#cgit table.ssdiff td { border-color: var(--line); }
+div#cgit table.ssdiff td.add, div#cgit table.ssdiff span.add { color: var(--text); background: var(--add); }
+div#cgit table.ssdiff td.add_dark { color: var(--text); background: var(--add); filter: brightness(.94); }
+div#cgit table.ssdiff td.del, div#cgit table.ssdiff span.del { color: var(--text); background: var(--del); }
+div#cgit table.ssdiff td.del_dark { color: var(--text); background: var(--del); filter: brightness(.94); }
+div#cgit table.ssdiff td.changed, div#cgit table.ssdiff td.changed_dark { color: var(--text); background: var(--mark); }
+div#cgit table.ssdiff td.lineno { color: var(--dim); background: var(--hover); }
+div#cgit table.ssdiff td.lineno a { color: var(--dim); }
+div#cgit table.ssdiff td.lineno a:hover { color: var(--text); }
+div#cgit table.ssdiff td.hunk { color: var(--hunk-t); background: var(--hunk); border-color: var(--line); }
+div#cgit table.ssdiff td.head, div#cgit table.ssdiff td.foot { border-color: var(--line); }
+div#cgit table.ssdiff td.head div.head { color: var(--text); }
+
+/* READMEs on the about page (cgit/gitreflector-about) */
+div#cgit .gr-readme pre, div#cgit .gr-readme code { background: var(--code); border-radius: 4px; }
+div#cgit .gr-readme code { padding: 0 3px; }
+div#cgit .gr-readme pre code { padding: 0; }
+div#cgit .gr-readme td, div#cgit .gr-readme th { border-color: var(--line); }
+div#cgit .gr-readme blockquote { border-left-color: var(--line); color: var(--dim); }
+
+/* Commit messages (cgit/gitreflector-commit): trailers set apart */
+div#cgit .gr-trailer { color: var(--dim); }
+div#cgit .gr-trailer-key { font-weight: 600; }
+
+/* Copy buttons beside clone addresses and commit hashes (cgit.js) */
+div#cgit button.gr-copy { font: inherit; font-size: 11px; color: var(--accent); background: transparent; cursor: pointer;
+  border: 1px solid var(--accent); border-radius: 5px; padding: 0 6px; margin-left: 6px; vertical-align: 1px; }
+div#cgit button.gr-copy:hover { background: var(--hover); }
+
+/* Phones and narrow windows: tables scroll sideways instead of making the page wider,
+   and the header and tabs wrap */
+@media (max-width: 700px) {
+  body > div:first-child { padding: 0 8px; line-height: 1.8; }
+  body > div:first-child span[style*="float"] { float: none !important; display: block; }
+  div#cgit { padding: 4px 8px 8px; }
+  div#cgit table#header td.logo { display: none; }
+  div#cgit table#header td.main { font-size: 150%; padding-left: 0; white-space: normal; word-break: break-word; }
+  div#cgit table#header td.sub { padding-left: 0; }
+  div#cgit table#header, div#cgit table#header tbody, div#cgit table#header tr,
+  div#cgit table#header td.form { display: block; text-align: left; padding: 0; }
+  div#cgit table.tabs, div#cgit table.tabs tbody, div#cgit table.tabs tr, div#cgit table.tabs td { display: block; padding: 0; }
+  div#cgit table.tabs td a { padding: 6px 8px; }
+  div#cgit table.tabs td.form { text-align: left; padding: 6px 0; }
+  div#cgit table.tabs td.form form { white-space: normal; }
+  div#cgit table.tabs td.form input.txt, div#cgit table.tabs td.form input[type="search"] { width: 9em; }
+  div#cgit div.cgit-panel { float: none; margin: 0 0 8px; }
+  div#cgit div.path { padding: 5px 8px; word-break: break-all; }
+  div#cgit table.list, div#cgit table.blob, div#cgit table.diff, div#cgit table.ssdiff, div#cgit table.diffstat,
+  div#cgit table.commit-info, div#cgit table.stats, div#cgit table.blame, div#cgit table.vgraph, div#cgit table.hgraph {
+    display: block; max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  div#cgit div.commit-msg, div#cgit div.notes { overflow-x: auto; }
+  div#cgit table.commit-info td.right { white-space: nowrap; }
+  div#cgit .gr-readme { overflow-wrap: anywhere; }
+  div#cgit .gr-readme pre, div#cgit .gr-readme table { overflow-x: auto; display: block; }
+  div#cgit ul.pager { padding: 0; }
+  div#cgit ul.pager li { display: inline-block; margin: 2px; }
+}

@@ -57,7 +57,9 @@ they are applied in place, and don't overwrite what the operator already has.
   A change to one almost always belongs in both.
 - **Keep pages CSP-clean.** The tree view, timeline, contributors, stats and archive are
   served with a strict Content-Security-Policy (`nginx/tree.inc`): no inline scripts,
-  no inline styles, no outside requests. Scripts and styles go in their own files under
+  no inline styles, no outside requests. cgit's pages get one too (`nginx/security.inc`):
+  no inline scripts or outside requests there either, so anything added to cgit goes in
+  `tree/cgit.js` or `tree/cgit.css`. Scripts and styles go in their own files under
   `tree/`, `archive/` or `stats/`. A file added under `tree/` also goes in `ASSETS` or `PAGES`
   in `bin/gitreflector-tree`, so it is installed and its version hash changes.
 - **No new dependencies.** Bash, coreutils, git, curl and Python's standard library
@@ -96,7 +98,7 @@ There is no test suite. Before committing:
 
 ```sh
 for f in bin/gitreflector-sync bin/gitreflector-torrent bin/gitreflector-publish bin/gitreflector-doctor update.sh setup*.sh onboard.sh tools/*.sh; do bash -n "$f"; done
-python3 -B -m py_compile bin/gitreflector-tree bin/gitreflector-github bin/gitreflector-stats bin/gitreflector-add bin/gitreflector-admin tools/nginx-well-known.py cgit/gitreflector-highlight cgit/gitreflector-about
+python3 -B -m py_compile bin/gitreflector-tree bin/gitreflector-github bin/gitreflector-stats bin/gitreflector-add bin/gitreflector-admin tools/nginx-well-known.py cgit/gitreflector-highlight cgit/gitreflector-about cgit/gitreflector-commit
 node --check tree/*.js archive/archive.js stats/stats.js
 ```
 

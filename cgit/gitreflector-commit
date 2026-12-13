@@ -1,0 +1,170 @@
+#!/usr/bin/env python3
+"""cgit commit-filter: links and tidy trailers in commit messages on cgit's commit pages.
+
+cgit runs it for a commit's subject, its message and its notes, each on stdin, already
+HTML-escaped, and puts what it prints into the page as it is. It adds:
+  - links to issues and pull requests on the git host the repo is mirrored from: #123,
+    owner/repo#123 and GH-123 on GitHub, Gitea, Forgejo and Codeberg; #123 and !123
+    (merge requests) on GitLab. Other hosts number things differently: no links there.
+  - links to commits named by their hash (7 to 64 hex digits), on this mirror
+  - links to web addresses (http and https)
+  - trailers (Signed-off-by:, Co-authored-by:, Fixes: ...) set apart, and email addresses
+    in angle brackets left out, as cgit's noplainemail does for authors
+
+Messages come from any git host, so nothing in them is trusted: the text is unescaped,
+then every piece of it is escaped again on the way out, links included. The repo's git
+host comes from its remote.origin.url (cgit gives the repo's folder in CGIT_REPO_PATH);
+links to this mirror start at cgit's virtual-root, read from cgit's own config file.
+Standard library only. Anything unexpected prints the message as cgit gave it.
+"""
+import html
+import os
+import re
+import sys
+from urllib.parse import quote
+
+MAX_BYTES = 256 * 1024  # longer messages are printed as they came
+
+EMAIL = r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)*\.[A-Za-z]{2,}"
+# One pattern, tried left to right: the first part that matches at a place wins
+TOKEN = re.compile(
+    r"(?P<url>\bhttps?://[^\s<>\"'`]+)"
+    r"|(?P<email>[ \t]*<" + EMAIL + r">)"
+    r"|(?<![\w./#-])(?P<xrepo>[A-Za-z0-9][\w.-]{0,99}/[A-Za-z0-9][\w.-]{0,99})#(?P<xnum>[0-9]{1,7})\b"
+    r"|\bGH-(?P<gh>[0-9]{1,7})\b"
+    r"|(?<![\w&#/])#(?P<num>[0-9]{1,7})\b"
+    r"|(?<![\w!])!(?P<mr>[0-9]{1,7})\b"
+    r"|(?<![\w/.-])(?P<sha>[0-9a-f]{64}|[0-9a-f]{7,40})(?![\w/-])")
+# Trailers: "Key: value" lines that tools and people add at the end of a message
+TRAILER = re.compile(r"^(?P<key>(?:[A-Za-z]+-)+by|Fixes|Closes|Resolves|Refs?|References|Link|"
+                     r"Change-Id|Cc|Bug|See-also|Part-of)(?P<colon>:[ \t]+)(?P<value>.*)$", re.I)
+BRACKETED_EMAIL = re.compile(r"[ \t]*<" + EMAIL + r">")
+BARE_EMAIL = re.compile(r"\s*\(?\b" + EMAIL + r"\b\)?")
+HOST_URL = re.compile(r"https://([A-Za-z0-9.-]+(?::[0-9]{1,5})?)/([A-Za-z0-9._~%+/-]+)")
+REPO_URL = re.compile(r"[A-Za-z0-9._/-]{1,250}")
+
+
+def upstream():
+    """(kind, https://host, /owner/repo) of the repo's git host, or None. kind is "github"
+    for GitHub and the sites that number issues and pulls the same way, or "gitlab"."""
+    path = os.environ.get("CGIT_REPO_PATH", "")
+    try:
+        with open(os.path.join(path, "config"), encoding="utf-8", errors="replace") as f:
+            text = f.read(64 * 1024)
+    except OSError:
+        return None
+    m = re.search(r'^\s*\[remote\s+"origin"\]\s*$(.*?)(?=^\s*\[|\Z)', text, re.M | re.S)
+    url = re.search(r"^\s*url\s*=\s*(\S+)\s*$", m.group(1), re.M) if m else None
+    m = HOST_URL.fullmatch(url.group(1).removesuffix(".git").rstrip("/")) if url else None
+    if not m:
+        return None
+    host, repo = m.group(1).lower(), m.group(2).removesuffix(".wiki")
+    name = host.split(":")[0]
+    if name == "github.com" or any(w in name for w in ("gitea", "forgejo", "codeberg")):
+        kind = "github"
+    elif "gitlab" in name:
+        kind = "gitlab"
+    else:
+        return None
+    return kind, f"https://{host}", "/" + repo
+
+
+def virtual_root():
+    """Where cgit's pages start (virtual-root in its config): /repos/ on one site, / on
+    git.<domain> with several. Links to commits on this mirror are made from it."""
+    root = "/repos/"
+    try:
+        with open(os.environ.get("CGIT_CONFIG") or "/etc/cgitrc", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if line.startswith("virtual-root="):
+                    root = line.split("=", 1)[1].strip() or "/"
+    except OSError:
+        pass
+    return root if root.endswith("/") else root + "/"
+
+
+def link(href, text):
+    return f'<a href="{html.escape(href, quote=True)}">{html.escape(text, quote=False)}</a>'
+
+
+class Linker:
+    def __init__(self):
+        self.host = upstream()
+        repo = os.environ.get("CGIT_REPO_URL", "")
+        self.commit = (virtual_root() + quote(repo, safe="/") + "/commit/?id=") if REPO_URL.fullmatch(repo) else None
+
+    def issue(self, number, repo=None, merge=False):
+        kind, site, own = self.host
+        base = site + ("/" + repo if repo else own)
+        if kind == "gitlab":
+            return base + ("/-/merge_requests/" if merge else "/-/issues/") + number
+        return base + "/issues/" + number  # pull requests too: the host sends you on
+
+    def token(self, m):
+        """HTML for one match: a link, nothing (an email address), or the text itself."""
+        text = m.group(0)
+        if m.group("url"):
+            url = text
+            # Punctuation after an address belongs to the sentence, not the address
+            while url and (url[-1] in ".,;:!?'\"*" or (url[-1] == ")" and url.count("(") < url.count(")"))):
+                url = url[:-1]
+            return link(url, url) + html.escape(text[len(url):], quote=False)
+        if m.group("email"):
+            return ""
+        if m.group("sha"):
+            sha = m.group("sha")
+            # 1234567 is more likely a number, and abcdefa a word, than a commit
+            if self.commit and re.search(r"[0-9]", sha) and re.search(r"[a-f]", sha):
+                return link(self.commit + sha, sha)
+            return html.escape(text, quote=False)
+        if self.host:
+            kind = self.host[0]
+            if m.group("xrepo"):
+                return link(self.issue(m.group("xnum"), m.group("xrepo")), text)
+            if m.group("gh") and kind == "github" and self.host[1] == "https://github.com":
+                return link(self.issue(m.group("gh")), text)
+            if m.group("num"):
+                return link(self.issue(m.group("num")), text)
+            if m.group("mr") and kind == "gitlab":
+                return link(self.issue(m.group("mr"), merge=True), text)
+        return html.escape(text, quote=False)
+
+    def text(self, s):
+        out, at = [], 0
+        for m in TOKEN.finditer(s):
+            out.append(html.escape(s[at:m.start()], quote=False))
+            out.append(self.token(m))
+            at = m.end()
+        out.append(html.escape(s[at:], quote=False))
+        return "".join(out)
+
+    def line(self, s):
+        t = TRAILER.match(s)
+        if not t:
+            return self.text(s)
+        value = BARE_EMAIL.sub("", BRACKETED_EMAIL.sub("", t.group("value"))).rstrip()
+        return (f'<span class="gr-trailer"><span class="gr-trailer-key">{html.escape(t.group("key"), quote=False)}:</span>'
+                f'{html.escape(t.group("colon")[1:], quote=False)}{self.text(value)}</span>')
+
+
+def main():
+    data = sys.stdin.buffer.read()
+    raw = data.decode("utf-8", "replace")
+    out = sys.stdout
+    if len(data) > MAX_BYTES:
+        out.write(raw)
+        return
+    try:
+        linker = Linker()
+        text = html.unescape(raw)
+        result = "".join(linker.line(l) + nl for l, nl in re.findall(r"([^\n]*)(\n?)", text) if l or nl)
+    except Exception:
+        result = raw
+    out.write(result)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except BrokenPipeError:
+        pass
