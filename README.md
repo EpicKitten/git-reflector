@@ -805,6 +805,7 @@ With `-q` too, it shows only what is wrong.
 ```sh
 sudo gitreflector-links > links.tsv         # every mirror's README, with progress
 sudo gitreflector-links -q > links.tsv      # only the summary at the end
+sudo gitreflector-links --all               # also links to this site and to listed repos
 sudo gitreflector-links --links > all.tsv   # also every link (scheme://...) in each README
 sudo gitreflector-links --skip-sources      # leave out the sites repos are taken from
 sudo gitreflector-links --skip example.org  # leave out a site (repeat for more)
@@ -818,7 +819,8 @@ YouTube, Rumble, Twitch, Kick, IRC, QQ groups). `host` is another place for the 
 `note` is a README line about backups, mirrors, takedowns or a move. With `--links`,
 `link` lines list every `scheme://...` link in the README, whatever it points at.
 
-Nothing is left out unless you ask. `--skip-sources` leaves out links to the sites in
+`host` lines leave out links to this site and to repos already in `repos.txt` (`--all`
+keeps them). `--skip-sources` leaves out links to the sites in
 `REPO_SOURCES` and in `/repo_sources.txt` (the pages repos were added from by hand);
 if a source is on `github.com` or `gitlab.com`, that leaves out every link there.
 `--skip SITE` leaves out one more site. A site covers its subdomains, and notes are
