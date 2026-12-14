@@ -130,10 +130,10 @@ install -m 755 bin/gitreflector-sync bin/gitreflector-github bin/gitreflector-to
 install -d /usr/local/lib/gitreflector
 install -m 755 cgit/gitreflector-highlight cgit/gitreflector-about cgit/gitreflector-commit /usr/local/lib/gitreflector/
 # The repo archive's page; gitreflector-github writes the data next to it
-install -m 644 archive/index.html archive/archive.js "$ARCHIVE_ROOT/"
+bash tools/install-page.sh 644 "$ARCHIVE_ROOT" archive/index.html archive/archive.js
 # The stats page (/stats/); gitreflector-stats writes its data next to it after each sync
 install -d -o gitreflector -g gitreflector -m 2775 "$TREE_ROOT/stats"
-install -m 644 stats/index.html stats/stats.js stats/stats.css "$TREE_ROOT/stats/"
+bash tools/install-page.sh 644 "$TREE_ROOT/stats" stats/index.html stats/stats.js stats/stats.css
 # Tree view pages; gitreflector-tree copies them into $TREE_ROOT with the data
 install -d /usr/local/share/gitreflector/tree
 install -m 644 tree/* /usr/local/share/gitreflector/tree/

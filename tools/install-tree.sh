@@ -37,7 +37,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."   # repo root
 [ "$(id -u)" -eq 0 ] || { echo "run as root"; exit 1; }
-for f in systemd/gitreflector-update.service tools/install-security.sh tools/crawlers-inc.sh nginx/security.inc bin/gitreflector-tree bin/gitreflector-github nginx/tree.inc nginx/download.inc tools/nginx-well-known.py tools/install-default-server.sh tools/cgit-sites.sh nginx/home.inc archive/index.html stats/index.html stats/stats.js stats/stats.css bin/gitreflector-stats bin/gitreflector-publish web/index.html tools/render-homepage.sh; do
+for f in systemd/gitreflector-update.service tools/install-security.sh tools/crawlers-inc.sh nginx/security.inc bin/gitreflector-tree bin/gitreflector-github nginx/tree.inc nginx/download.inc tools/nginx-well-known.py tools/install-default-server.sh tools/cgit-sites.sh nginx/home.inc archive/index.html stats/index.html stats/stats.js stats/stats.css tools/install-page.sh bin/gitreflector-stats bin/gitreflector-publish web/index.html tools/render-homepage.sh; do
     [ -f "$f" ] || { echo "ERROR: $f missing (run from the repo)"; exit 1; }
 done
 for f in systemd/gitreflector-publish.service systemd/gitreflector-torrent.service; do
@@ -108,10 +108,10 @@ install -m 755 tools/render-homepage.sh /usr/local/share/gitreflector/tools/
 install -m 644 web/index.html web/index-multi.html /usr/local/share/gitreflector/web/
 for f in categories.txt milestones.txt news.txt; do [ -e "/etc/gitreflector/$f" ] || install -m 644 "$f" /etc/gitreflector/; done
 install -d -o gitreflector -g gitreflector -m 2775 "$TREE_ROOT" "$ARCHIVE_ROOT"
-install -m 644 archive/index.html archive/archive.js "$ARCHIVE_ROOT/"
+bash tools/install-page.sh 644 "$ARCHIVE_ROOT" archive/index.html archive/archive.js
 # The stats page; gitreflector-stats writes its data.json next to it after each sync
 install -d -o gitreflector -g gitreflector -m 2775 "$TREE_ROOT/stats"
-install -m 644 stats/index.html stats/stats.js stats/stats.css "$TREE_ROOT/stats/"
+bash tools/install-page.sh 644 "$TREE_ROOT/stats" stats/index.html stats/stats.js stats/stats.css
 # Until the first build finishes, every page shows "being built" instead of a 403/404
 for d in "" graph timeline contributors; do
     [ -e "$TREE_ROOT/$d/index.html" ] && continue

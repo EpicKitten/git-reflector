@@ -1076,6 +1076,7 @@ tools/render-homepage.sh  writes the homepage with the site's address, title and
 tools/split-domains.sh    homepage on <domain>, cgit on git.<domain>, for several domains
 tools/cgit-sites.sh       each git.<domain>'s cgit title, Home link and logo link (setup, updates run it)
 tools/install-tree.sh     bring an older install up to date (tree view, stats, units)
+tools/install-page.sh     installs the stats and archive pages, their scripts and styles linked by hash
 tools/install-security.sh security headers, HSTS and sandboxing (setup and updates run it)
 tools/crawlers-inc.sh     the crawler lists, and nginx's rules for BLOCK_CRAWLERS, BLOCK_AI_CRAWLERS
                           and ALLOW_ARCHIVE_CRAWLERS
