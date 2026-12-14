@@ -48,6 +48,9 @@ KEEP_HISTORY = 400 * 24
 # The charts show new commits per day for this many days, the syncs of this many days, and
 # the repo count and size for this many days
 CHART_DAYS, RUN_DAYS, GROWTH_DAYS = 30, 7, 365
+# The repo count and size charts keep one point a day, but every run's point from this
+# many days back, so a new install has a line after its second run instead of next day
+GROWTH_HOURLY_DAYS = 2
 # Size and age groups for the charts: (label, upper limit)
 SIZES = [("under 1 MB", 1024 ** 2), ("1–10 MB", 10 * 1024 ** 2), ("10–100 MB", 100 * 1024 ** 2),
          ("100 MB – 1 GB", 1024 ** 3), ("1 GB or more", None)]
@@ -351,7 +354,8 @@ def track_history(cfg, log_rows, now, repos, size, run):
             hours[t - t % 3600] += n
         repos_n, bytes_n = int_or_none(p[1]), int_or_none(p[2])
         if repos_n is not None and t >= now - GROWTH_DAYS * 86400:
-            growth[t // 86400] = [t, repos_n, bytes_n]   # the day's last line
+            recent = t >= now - GROWTH_HOURLY_DAYS * 86400
+            growth[t if recent else t // 86400 * 86400] = [t, repos_n, bytes_n]   # else the day's last line
         started, total, failed = unix(p[3]), int_or_none(p[4]), int_or_none(p[5])
         if started and total is not None and started >= now - RUN_DAYS * 86400:
             runs[started] = [started, total, failed or 0]   # the run's last line
