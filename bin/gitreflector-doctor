@@ -1103,6 +1103,36 @@ if have curl && [ -n "${DOMAIN:-}" ]; then
         fi
     done
     [ "$others" -gt 0 ] && [ -n "$checked" ] && ok "the same headers on$checked"
+    # Crawlers (BLOCK_CRAWLERS, BLOCK_AI_CRAWLERS): one that is blocked gets 403. While AI
+    # crawlers are let in, say when they make most of the traffic: enough of them keep
+    # cgit too busy to answer anyone.
+    crawl_inc=/etc/nginx/gitreflector-crawlers.inc
+    is_on() { case "${1,,}" in 1|on|yes|true|enable|enabled) return 0 ;; *) return 1 ;; esac; }
+    if [ ! -f "$crawl_inc" ]; then
+        warn "there is no $crawl_inc, so BLOCK_CRAWLERS and BLOCK_AI_CRAWLERS do nothing" "run update.sh (or sudo tools/install-security.sh in the checkout)"
+    else
+        want=""
+        is_on "${BLOCK_AI_CRAWLERS:-0}" && want="GPTBot/1.2|AI crawlers (BLOCK_AI_CRAWLERS)"
+        is_on "${BLOCK_CRAWLERS:-0}" && want="AhrefsBot/7.0|crawlers (BLOCK_CRAWLERS)"
+        if [ -n "$want" ]; then
+            step "asking for the homepage as a crawler…"
+            code=$(curl -sk -o /dev/null -w '%{http_code}' --max-time 15 -A "Mozilla/5.0 (compatible; ${want%%|*})" --resolve "$DOMAIN:$port:127.0.0.1" "$web://$DOMAIN/" 2>/dev/null)
+            if [ "$code" = 403 ]; then ok "${want#*|} get 403"
+            else warn "${want#*|} are still let in (one got $code)" "run update.sh (or sudo tools/install-security.sh in the checkout)"; fi
+        else
+            info "crawlers are let in (BLOCK_CRAWLERS=0 and BLOCK_AI_CRAWLERS=0, the defaults)"
+        fi
+        ai_re=$(sed -n 's/^# ai: //p' "$crawl_inc")
+        log=/var/log/nginx/access.log
+        if ! is_on "${BLOCK_AI_CRAWLERS:-0}" && ! is_on "${BLOCK_CRAWLERS:-0}" && [ -n "$ai_re" ] && [ -f "$log" ] && [ -r "$log" ]; then
+            step "counting AI crawlers in the access log…"
+            total=$(tail -n 20000 "$log" | wc -l)
+            bots=$(tail -n 20000 "$log" | grep -Eic -- "$ai_re")
+            if [ "$total" -ge 1000 ] && [ $((bots * 100 / total)) -ge 25 ]; then
+                warn "AI crawlers made $((bots * 100 / total))% of the last $total requests; they can keep cgit too busy to answer" "sudo gitreflector-admin config BLOCK_AI_CRAWLERS on, then sudo tools/install-security.sh in the checkout"
+            fi
+        fi
+    fi
     # Each domain's homepage (index-<domain>.html with several domains) is a page of its own
     pages=0 nocsp=""
     for f in "$HOME_ROOT"/index.html "$HOME_ROOT"/index-*.html; do
