@@ -400,7 +400,10 @@ function show() {
     [d.sync && d.sync.last ? ago(date(d.sync.last)) : "–", "last sync", d.sync && d.sync.last ? stamp(date(d.sync.last)) : null],
     [run ? num(run.failed) : "–", "failed in the last sync", "Repos the last sync could not update. Many git hosts are often down for a while; they are tried again every hour.", run && run.failed ? "bad" : null],
     [num(c.gone), "inaccessible on their git host", num(c.preserved) + " of them were backed up before that and are still here"],
+    c.blocked != null ? [num(c.blocked), "blocked", "Repos this mirror refuses to mirror (the list and the reasons are at /blocklist.txt)" +
+      (c.blocked_wild ? ". " + count(c.blocked_wild, "entry covers", "entries cover") + " many repos at once (a * in the name)" : "")] : null,
     [num(c.owners), "owners"],
+    [num(c.hosts != null ? c.hosts : (d.hosts || []).length), "git hosts watched", "Hosts the listed repos come from"],
     [num(c.branches), "branches"],
     [num(c.tags), "tags"],
     [num(c.pulls), "pull requests"],
@@ -411,6 +414,7 @@ function show() {
   var box = document.getElementById("tiles");
   box.textContent = "";
   tiles.forEach(function (t) {
+    if (!t) return;
     box.append(el("div", { title: t[2] || null, class: t[3] || null }, el("b", { text: t[0] }), el("span", { text: t[1] })));
   });
 

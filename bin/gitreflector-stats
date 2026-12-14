@@ -628,6 +628,9 @@ def build(cfg):
             "owners": len({r.split("/")[0] for r in mirrors}), "branches": totals["branches"], "tags": totals["tags"],
             "pulls": totals["pulls"], "kept": totals["kept"], "gone": len(lost),
             "preserved": sum(1 for d in lost if d["kept"]),
+            # Entries in blocklist.txt; one with a * can cover many repos (a whole owner)
+            "blocked": len(rules), "blocked_wild": sum(1 for _, o, n in rules if "*" in o or "*" in n),
+            "hosts": len(hosts),   # git hosts the listed repos come from
         },
         "size": {"code": code, "attic": num(sync, "attic_bytes"),
                  "releases": rel_bytes, "release_files": files},

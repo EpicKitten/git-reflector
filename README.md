@@ -16,7 +16,7 @@ A minimal, read-only mirror of public repositories from any git host.
   tree, a timeline and a contributors table, with forks and merges between projects
 - **Repo archive** (`/archive/`): release files, issues, pull request discussions and
   forks, kept after the host loses them (from GitHub, Forgejo and Gitea, Codeberg included)
-- **Stats page** (`/stats/`): repo counts, sizes, the latest commit, repos added and
+- **Stats page** (`/stats/`): repo counts, sizes, blocked repos and git hosts, the latest commit, repos added and
   removed most recently, the last sync and the busiest repos, with charts of new commits
   per day, failed repos per sync, repo count and size over the last 14 days, or any range
   the visitor picks up to `STATS_HISTORY_DAYS` (365 unless set), how recent each
