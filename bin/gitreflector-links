@@ -2,10 +2,11 @@
 # Lists the chat links and backup places named in every mirror's README: where a
 # project's people talk, and where its code lives if its git host loses it.
 #
-#   sudo gitreflector-links > links.tsv     # every mirror, progress on the terminal
-#   sudo gitreflector-links -q > links.tsv  # no progress, only the summary at the end
-#   sudo gitreflector-links --all           # also links to repos already in the list
-#   sudo gitreflector-links --links         # also every link (scheme://...) in each README
+#   sudo gitreflector-links > links.tsv        # every mirror, progress on the terminal
+#   sudo gitreflector-links -q > links.tsv     # no progress, only the summary at the end
+#   sudo gitreflector-links --links            # also every link (scheme://...) in each README
+#   sudo gitreflector-links --skip-sources     # leave out the sites repos are taken from
+#   sudo gitreflector-links --skip example.org # leave out a site (again for more)
 #
 # Output: one line per find, tab-separated: repo, kind, what was found.
 #   chat  a chat or community link: Discord, Telegram, Fluxer, Matrix, Revolt, Guilded,
@@ -13,23 +14,29 @@
 #   host  another place for the code: Codeberg, GitLab, a self-hosted git site,
 #         Radicle, an .onion or .i2p address
 #   note  a README line about backups, mirrors, takedowns or a move
-#   link  with --links: every scheme://... link, whatever it points at, none left out
+#   link  with --links: every scheme://... link, whatever it points at
+# --skip-sources leaves out links to the sites in REPO_SOURCES and in /repo_sources.txt
+# (the pages repos were added from); --skip SITE leaves out one more. A site covers its
+# subdomains. Notes are kept either way. Nothing else is left out.
 # It reads the README at the top of each mirror's default branch straight from git, so
-# it puts no load on the website. It only reads. Links to this site, and to repos already
-# in the repo list, are left out (--all keeps them). Email addresses are never printed.
+# it puts no load on the website. It only reads. Email addresses are never printed.
 set -euo pipefail
 
 CONFIG=${GITREFLECTOR_CONFIG:-/etc/gitreflector/config.env}
-quiet=0 all=0 links=0
-for arg in "$@"; do case "$arg" in
+SOURCES_FILE=${GITREFLECTOR_PUBLIC_SOURCES:-/srv/www/home/repo_sources.txt}
+usage="usage: $0 [-q] [--links] [--skip-sources] [--skip SITE]..."
+quiet=0 links=0 skip_sources=0 skips=()
+while [ $# -gt 0 ]; do case "$1" in
     -q|--quiet) quiet=1 ;;
-    --all) all=1 ;;
     --links) links=1 ;;
-    -h|--help) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
-    *) echo "usage: $0 [-q] [--all] [--links]" >&2; exit 2 ;;
-esac; done
+    --skip-sources) skip_sources=1 ;;
+    --skip) [ $# -ge 2 ] || { echo "$usage" >&2; exit 2; }; skips+=("$2"); shift ;;
+    --skip=*) skips+=("${1#--skip=}") ;;
+    -h|--help) sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) echo "$usage" >&2; exit 2 ;;
+esac; shift; done
 
-MIRROR_ROOT=/srv/git/mirrors REPO_LIST=/etc/gitreflector/repos.txt DOMAIN=
+MIRROR_ROOT=/srv/git/mirrors REPO_SOURCES=
 # shellcheck disable=SC1090
 [ -r "$CONFIG" ] && . "$CONFIG"
 [ -d "$MIRROR_ROOT" ] || { echo "No mirror folder at $MIRROR_ROOT (MIRROR_ROOT in $CONFIG)" >&2; exit 1; }
@@ -41,25 +48,35 @@ note_re='backup|mirror|goes down|is (down|unavailable)|dmca|taken down|takedown|
 url_re="[A-Za-z][A-Za-z0-9+.-]*://[^][ )>\"'\`<]+"
 email_re='[[:alnum:]._%+-]+@[[:alnum:].-]+\.[[:alpha:]]{2,}'
 
-# host/owner/repo, lower case, for a link: no scheme, no .git, no trailing path
-key() { local k=${1,,}; k=${k#*://}; k=${k%%[?#]*}; k=$(cut -d/ -f1-3 <<< "$k"); echo "${k%.git}"; }
-declare -A listed=()
-if [ "$all" = 0 ] && [ -r "$REPO_LIST" ]; then
-    while read -r url _; do
-        case "$url" in ''|'#'*) continue ;; esac
-        listed[$(key "$url")]=1
-    done < "$REPO_LIST"
+# The site a link is on, in lower case: no scheme, path, port, user or www.
+site() { local h=${1,,}; h=${h#*://}; h=${h%%[/?#]*}; h=${h##*@}; h=${h%%:*}; echo "${h#www.}"; }
+declare -A skip=()
+add_skip() { local h; h=$(site "$1"); [ -n "$h" ] && skip[$h]=1; return 0; }
+for s in ${skips[@]+"${skips[@]}"}; do add_skip "$s"; done
+if [ "$skip_sources" = 1 ]; then
+    for s in $REPO_SOURCES; do add_skip "$s"; done
+    if [ -r "$SOURCES_FILE" ]; then
+        while read -r s _; do
+            case "$s" in *://*) add_skip "$s" ;; esac
+        done < "$SOURCES_FILE"
+    elif [ -z "$REPO_SOURCES" ]; then
+        echo "--skip-sources: REPO_SOURCES is empty and $SOURCES_FILE can't be read" >&2
+    fi
 fi
-own=${DOMAIN,,}; own=${own#git.}
-keep_host() {  # filters stdin: drop links to this site and to repos already listed
-    local l
-    while IFS= read -r l; do
-        if [ "$all" = 0 ]; then
-            [ -n "$own" ] && [[ ${l,,} == *"$own"* ]] && continue
-            [ -n "${listed[$(key "$l")]:-}" ] && continue
-        fi
-        printf '%s\n' "$l"
+skipped() {  # true when the link is on a site to leave out, or a subdomain of one
+    local h
+    h=$(site "$1")
+    while [ -n "$h" ]; do
+        [ -n "${skip[$h]:-}" ] && return 0
+        [[ $h == *.* ]] || return 1
+        h=${h#*.}
     done
+    return 1
+}
+keep() {  # filters stdin: drops the links on sites to leave out
+    local l
+    if [ ${#skip[@]} = 0 ]; then cat; return; fi
+    while IFS= read -r l; do skipped "$l" || printf '%s\n' "$l"; done
 }
 
 mapfile -d '' dirs < <(find "$MIRROR_ROOT" -mindepth 2 -maxdepth 2 -type d -name '*.git' \
@@ -102,11 +119,11 @@ for dir in "${dirs[@]}"; do
     while IFS= read -r f; do
         text=$(git -c safe.directory='*' -C "$dir" show "HEAD:$f" 2>/dev/null | tr -d '\r') || continue
         text=$(sed -E "s/$email_re/<email>/g" <<< "$text")   # emails stay private
-        out+=$(grep -oiE "$chat_re" <<< "$text" | sort -u | sed "s|^|$repo\tchat\t|" || true)$'\n'
-        out+=$(grep -oiE "$host_re" <<< "$text" | sort -u | keep_host | sed "s|^|$repo\thost\t|" || true)$'\n'
+        out+=$(grep -oiE "$chat_re" <<< "$text" | sort -u | keep | sed "s|^|$repo\tchat\t|" || true)$'\n'
+        out+=$(grep -oiE "$host_re" <<< "$text" | sort -u | keep | sed "s|^|$repo\thost\t|" || true)$'\n'
         out+=$(grep -iE "$note_re" <<< "$text" | cut -c1-200 | sed "s|^|$repo\tnote\t|" || true)$'\n'
         if [ "$links" = 1 ]; then   # trailing punctuation is the sentence's, not the link's
-            out+=$(grep -oE "$url_re" <<< "$text" | sed -E 's/[.,;:!?*_~]+$//' | sort -u \
+            out+=$(grep -oE "$url_re" <<< "$text" | sed -E 's/[.,;:!?*_~]+$//' | sort -u | keep \
                 | sed "s|^|$repo\tlink\t|" || true)$'\n'
         fi
     done <<< "$files"

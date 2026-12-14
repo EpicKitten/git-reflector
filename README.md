@@ -803,10 +803,11 @@ With `-q` too, it shows only what is wrong.
 ### gitreflector-links
 
 ```sh
-sudo gitreflector-links > links.tsv       # every mirror's README, with progress
-sudo gitreflector-links -q > links.tsv    # only the summary at the end
-sudo gitreflector-links --all             # also links to this site and to listed repos
-sudo gitreflector-links --links > all.tsv # also every link (scheme://...) in each README
+sudo gitreflector-links > links.tsv         # every mirror's README, with progress
+sudo gitreflector-links -q > links.tsv      # only the summary at the end
+sudo gitreflector-links --links > all.tsv   # also every link (scheme://...) in each README
+sudo gitreflector-links --skip-sources      # leave out the sites repos are taken from
+sudo gitreflector-links --skip example.org  # leave out a site (repeat for more)
 ```
 
 Lists the chat links and backup places named in each mirror's README, one per line,
@@ -815,12 +816,16 @@ link (Discord, Telegram, Fluxer, Matrix, Revolt, Guilded, Signal, WhatsApp, Redd
 YouTube, Rumble, Twitch, Kick, IRC, QQ groups). `host` is another place for the code
 (Codeberg, GitLab, a self-hosted git site, Radicle, `.onion` and `.i2p` addresses).
 `note` is a README line about backups, mirrors, takedowns or a move. With `--links`,
-`link` lines list every `scheme://...` link in the README, whatever it points at, with
-nothing left out. It reads the README
-on each mirror's default branch straight from git, so the website gets no load, and it
-only reads. Links to this site and to repos already in `repos.txt` are left out, and
-email addresses are never printed. In a terminal a spinner shows how far it has got and
-what it has found; in a log, a line every 50 repos.
+`link` lines list every `scheme://...` link in the README, whatever it points at.
+
+Nothing is left out unless you ask. `--skip-sources` leaves out links to the sites in
+`REPO_SOURCES` and in `/repo_sources.txt` (the pages repos were added from by hand);
+if a source is on `github.com` or `gitlab.com`, that leaves out every link there.
+`--skip SITE` leaves out one more site. A site covers its subdomains, and notes are
+kept either way. It reads the README on each mirror's default branch straight from
+git, so the website gets no load, and it only reads. Email addresses are never printed.
+In a terminal a spinner shows how far it has got and what it has found; in a log, a
+line every 50 repos.
 
 ## How it works
 
