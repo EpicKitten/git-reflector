@@ -281,7 +281,7 @@ if [ -n "$cgit_bin" ] && [ -d "${MIRROR_ROOT:-}" ]; then
     fi
 fi
 missing=0
-for b in gitreflector-sync gitreflector-github gitreflector-tree gitreflector-torrent gitreflector-add gitreflector-admin gitreflector-doctor; do
+for b in gitreflector-sync gitreflector-github gitreflector-tree gitreflector-torrent gitreflector-add gitreflector-admin gitreflector-doctor gitreflector-links; do
     [ -x "/usr/local/bin/$b" ] || { bad "/usr/local/bin/$b is missing" "run update.sh from the git-reflector checkout"; missing=1; }
 done
 [ "$missing" = 0 ] && ok "git-reflector's commands are installed"

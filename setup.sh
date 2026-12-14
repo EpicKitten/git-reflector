@@ -125,7 +125,7 @@ install -m 644 config.env /etc/gitreflector/config.env
 # Lets the web user (cgit/git-http-backend) read repos owned by the gitreflector user,
 # and allows partial clones (--filter=blob:none only)
 bash tools/www-gitconfig.sh /etc/gitreflector/www-gitconfig
-install -m 755 bin/gitreflector-sync bin/gitreflector-github bin/gitreflector-torrent bin/gitreflector-tree bin/gitreflector-stats bin/gitreflector-publish bin/gitreflector-doctor bin/gitreflector-add bin/gitreflector-admin /usr/local/bin/
+install -m 755 bin/gitreflector-sync bin/gitreflector-github bin/gitreflector-torrent bin/gitreflector-tree bin/gitreflector-stats bin/gitreflector-publish bin/gitreflector-doctor bin/gitreflector-add bin/gitreflector-admin bin/gitreflector-links /usr/local/bin/
 # cgit's filters: file pages in colour, READMEs on the about page (/etc/cgitrc names them)
 install -d /usr/local/lib/gitreflector
 install -m 755 cgit/gitreflector-highlight cgit/gitreflector-about cgit/gitreflector-commit /usr/local/lib/gitreflector/
