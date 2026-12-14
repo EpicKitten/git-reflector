@@ -58,9 +58,10 @@ Options:
   --no-screen take what the sources name without screening it, this once
   --screened  list the repos the screen turned away, and why (changes nothing)
   --trim      trim as you go, to save space: ask each new repo's host for its branches
-              first, and if its default branch is already in a mirror here (and still
-              fetched), keep its branches in that mirror under refs/forks/<owner>/<repo>/
-              instead of cloning it, as gitreflector-admin trim would later
+              first, and if its default branch is already in a mirror here (still
+              fetched, and from the same git host unless TRIM_EACH_HOST=0), keep its
+              branches in that mirror under refs/forks/<owner>/<repo>/ instead of
+              cloning it, as gitreflector-admin trim would later
   -c KEY      also put the new repos in category KEY of categories.txt
   --check     ask each host first (git ls-remote) and skip repos it cannot find
   --now       fetch the repos given now (new ones and ones already listed), instead
@@ -216,10 +217,12 @@ def remote_refs(url):
     return main, refs
 
 
-def copy_of(hub, mirrors, main, active, gone_into):
+def copy_of(hub, mirrors, main, active, gone_into, host=None):
     """The mirror here that already has commit main on a branch, and is still fetched: the
     best copy to keep, or None. From the tree build's hub, which sees every mirror's objects
-    and keeps their branches as refs/remotes/<owner>/<repo>/<branch>."""
+    and keeps their branches as refs/remotes/<owner>/<repo>/<branch>. active is
+    {owner/repo lowered: its git host}; with host, only mirrors fetched from that host count
+    (TRIM_EACH_HOST), so a repo is still cloned when it is the first copy from its host."""
     if not main or not (hub / "HEAD").exists():
         return None
     git = ["git", "--git-dir", str(hub)]
@@ -234,7 +237,8 @@ def copy_of(hub, mirrors, main, active, gone_into):
         if len(parts) < 5 or parts[2] == "_archived":
             continue
         name = f"{parts[2]}/{parts[3]}"
-        if name.lower() in active and name.lower() not in gone_into and (mirrors / f"{name}.git").is_dir():
+        if name.lower() in active and name.lower() not in gone_into and (host is None or active[name.lower()] == host) \
+                and (mirrors / f"{name}.git").is_dir():
             h = holders.setdefault(name, [False, 0])
             h[0] = h[0] or oid == main   # a branch of it is exactly this commit: the same work
             h[1] += 1                    # how many of its branches hold it
@@ -407,13 +411,26 @@ def blocked(rules, url):
     return None
 
 
-def source_settings():
-    """REPO_SOURCES (space-separated addresses), SOURCE_MAX_NEW, AUTO_TRIM and SOURCE_IGNORED from config.env."""
+def config_values(*names):
+    """{name: value} for these settings in config.env, as bash reads it."""
     path = os.environ.get("GITREFLECTOR_CONFIG", "/etc/gitreflector/config.env")
     script = 'set -a; . "$1" >/dev/null; shift; for n; do printf "%s=%s\\0" "$n" "${!n}"; done'
-    out = subprocess.run([shutil.which("bash") or "bash", "-c", script, "config", path, "REPO_SOURCES", "SOURCE_MAX_NEW", "AUTO_TRIM", "SOURCE_IGNORED"],
+    out = subprocess.run([shutil.which("bash") or "bash", "-c", script, "config", path, *names],
                          capture_output=True, check=True).stdout
-    c = dict(kv.split("=", 1) for kv in out.decode("utf-8", "replace").split("\0") if "=" in kv)
+    return dict(kv.split("=", 1) for kv in out.decode("utf-8", "replace").split("\0") if "=" in kv)
+
+
+def trim_each_host():
+    """TRIM_EACH_HOST (on unless 0): a repo is only a copy if a mirror from its own git host has its work."""
+    try:
+        return (config_values("TRIM_EACH_HOST").get("TRIM_EACH_HOST") or "1").strip() != "0"
+    except (OSError, subprocess.CalledProcessError):
+        return True
+
+
+def source_settings():
+    """REPO_SOURCES (space-separated addresses), SOURCE_MAX_NEW, AUTO_TRIM and SOURCE_IGNORED from config.env."""
+    c = config_values("REPO_SOURCES", "SOURCE_MAX_NEW", "AUTO_TRIM", "SOURCE_IGNORED")
     limit = c.get("SOURCE_MAX_NEW", "").strip()
     return ((c.get("REPO_SOURCES") or "").split(), int(limit) if limit.isdigit() else 50, (c.get("AUTO_TRIM") or "").strip() == "1",
             (c.get("SOURCE_IGNORED") or "").strip() == "1")
@@ -1723,13 +1740,15 @@ def main(argv):
         new = [u for u in new if answers[u]]
         keys = [k for k in keys if k not in gone]
         if trim:
-            active = {k for k, (_, _, on) in have.items() if on and k not in {normalize(u)[1].lower() for u in new}}
+            fresh = {normalize(u)[1].lower() for u in new}
+            active = {k: urlsplit(url).netloc.lower() for k, (_, url, on) in have.items() if on and k not in fresh}
+            each_host = trim_each_host()
             hub = pending.parent / "tree" / "hub.git"
             if not (hub / "HEAD").exists():
                 print(f"note: no {hub} yet (the tree view hasn't been built), so copies can't be found before cloning")
             for u in list(new):
                 main, refs = answers[u]
-                keep = copy_of(hub, mirrors, main, active, gone_into)
+                keep = copy_of(hub, mirrors, main, active, gone_into, urlsplit(u).netloc.lower() if each_host else None)
                 if not keep:
                     continue
                 key = normalize(u)[1]

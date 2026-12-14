@@ -33,6 +33,9 @@
                                                         the others were forked from on its git
                                                         host, kept by default even with fewer
                                                         commits): the most commits wins
+  sudo gitreflector-admin trim ... --any-host           retire copies on other git hosts too
+                                                        (by default the best copy still fetched
+                                                        from each git host is kept)
   sudo gitreflector-admin trim --redirects              write the redirects again from moved.txt
   gitreflector-admin trim --auto                        with AUTO_TRIM=1, run by the hourly service
                                                         after each sync: retire new repos that are
@@ -108,7 +111,9 @@ trim keeps every commit: each retired copy's branches and tags are fetched into 
 mirror under refs/forks/<owner>/<repo>/, and its folder is moved to <MIRROR_ROOT>/.attic/
 (attic --clean deletes it, to free the space). /etc/gitreflector/moved.txt records
 what was retired into what; cgit pages, clone addresses and tree view links of a retired
-copy go to the kept one.
+copy go to the kept one. A copy is only retired when another copy on the same git host,
+still fetched, has its work (TRIM_EACH_HOST=1, the default), so the work is still fetched
+from every host it is on, in case one of them fails or deletes it.
 
 attic compares every branch, tag and pull request of each retired copy with the mirror it
 went into, and changes nothing. With --clean it then deletes, for good, the copies whose work
@@ -204,7 +209,7 @@ URL = re.compile(r"(?:https?://|git@)\S+")
 
 def config():
     path = os.environ.get("GITREFLECTOR_CONFIG", "/etc/gitreflector/config.env")
-    names = ["REPO_LIST", "CATEGORIES", "TORRENT_ROOT", "MIRROR_ROOT", "STATE_DIR", "TREE_ROOT", "ARCHIVE_ROOT", "AUTO_TRIM", "AUTO_REMOVE_BLOCKED", "TRIM_ORIGINAL", "SYNC_JOBS", "REPO_SOURCES"]
+    names = ["REPO_LIST", "CATEGORIES", "TORRENT_ROOT", "MIRROR_ROOT", "STATE_DIR", "TREE_ROOT", "ARCHIVE_ROOT", "AUTO_TRIM", "AUTO_REMOVE_BLOCKED", "TRIM_ORIGINAL", "TRIM_EACH_HOST", "SYNC_JOBS", "REPO_SOURCES"]
     script = 'set -a; . "$1" >/dev/null; shift; for n; do printf "%s=%s\\0" "$n" "${!n}"; done'
     out = subprocess.run([shutil.which("bash") or "bash", "-c", script, "config", path, *names],
                          capture_output=True, check=True).stdout
@@ -222,6 +227,8 @@ def config():
         "auto_remove_blocked": (c.get("AUTO_REMOVE_BLOCKED") or "0").strip() == "1",
         # Keep the original over its forks, in every trim and --auto (0 = trim --no-original)
         "trim_original": (c.get("TRIM_ORIGINAL") or "1").strip() != "0",
+        # Keep the best copy fetched from each git host, in every trim and --auto (0 = trim --any-host)
+        "trim_each_host": (c.get("TRIM_EACH_HOST") or "1").strip() != "0",
         # How many mirrors trim reads or folds at once (the sync's setting)
         "jobs": max(1, int(c["SYNC_JOBS"])) if (c.get("SYNC_JOBS") or "").strip().isdigit() else 8,
         "meta": Path(c.get("TREE_ROOT") or "/srv/www/tree") / "data" / "meta.json",
@@ -930,12 +937,17 @@ def publish_repos(cfg):
     return write_public(dest, REPOS_HELP + ("".join(l + "\n" for l in lines) if lines else "# No repos are listed.\n"))
 
 
+def url_host(url):
+    """The git host of an address in repos.txt, lowercase (git@host:owner/repo too)."""
+    return urlsplit(re.sub(r"^git@([^:/]+):", r"https://\1/", url)).netloc.lower()
+
+
 def covers(rule, url):
     """True when the blocklist rule takes in the repo at url."""
     r = owner_repo(url)
     if not rule or not r:
         return False
-    host = urlsplit(re.sub(r"^git@([^:/]+):", r"https://\1/", url)).netloc.lower()
+    host = url_host(url)
     owner, repo = r.lower().split("/")
     h, o, n = rule
     return (h is None or fnmatch.fnmatchcase(host, h)) and fnmatch.fnmatchcase(owner, o) and fnmatch.fnmatchcase(repo, n)
@@ -1877,13 +1889,16 @@ def tips_key(lines):
     return hashlib.sha256("\n".join(tips).encode()).hexdigest()[:32]
 
 
-def trim_plan(cfg, only=None, original=False):
+def trim_plan(cfg, only=None, original=False, each_host=False):
     """[(keep, [(retire, kind)])] from the last tree build's findings: a repo whose main
     line is the same as another's, or wholly in another, goes to the copy with the most
     history among all those that hold it. With only (a set of lowercase names), the copy
     to keep is worked out just for those repos (trim --auto: the new ones). With original,
     the original (the repo the others were forked from) comes first among the copies still
-    fetched, even with fewer commits."""
+    fetched, even with fewer commits. With each_host, a copy still fetched stays when no
+    copy that ranks above it, on the same git host and still fetched, holds its work: then
+    each host's copy goes on being fetched, should another host fail or delete the repo.
+    Those copies are in the third value's "kept_host": {name: (host, best copy)}."""
     if not cfg["meta"].is_file():
         die(f"no {cfg['meta']}: the tree view hasn't been built yet")
     meta = json.loads(cfg["meta"].read_text("utf-8"))
@@ -1894,8 +1909,15 @@ def trim_plan(cfg, only=None, original=False):
         if d.get("kind") in ("same", "copy"):
             holds[name] = [o for o in d.get("of", []) if o in repos]
     if not holds:
-        return [], {}, {"reach": {}, "score": None, "origin": None, "repos": repos}
-    listed = {r.lower() for _, _, r, active in read_repos(cfg["repos"]) if active and r}
+        return [], {}, {"reach": {}, "score": None, "origin": None, "own_host": lambda n: None,
+                        "kept_host": {}, "repos": repos}
+    entries = read_repos(cfg["repos"])
+    listed = {r.lower() for _, _, r, active in entries if active and r}
+    # The git host each listed repo is fetched from (the first line wins, as in the sync)
+    hosts = {}
+    for _, url, r, active in entries:
+        if active and r:
+            hosts.setdefault(r.lower(), url_host(url))
     gone = {m.name.replace("@", "/", 1).lower() for m in cfg["gone"].iterdir()} if cfg["gone"].is_dir() else set()
     facts = {}
     label = {x.get("key"): x.get("label") for x in meta.get("sections") or [] if isinstance(x, dict)}
@@ -1978,7 +2000,17 @@ def trim_plan(cfg, only=None, original=False):
         k = score(name)
         return (k[0], origin(name)) + k[1:] if original else k
 
-    keep_of, reach = {}, {}
+    def own_host(name):
+        """The git host this copy stays for (each_host), or None: it is still fetched from
+        there, and every other copy fetched from there that holds its work ranks below it."""
+        h = hosts.get(name.lower())
+        if not each_host or not h or name not in facts or not facts[name]["alive"]:
+            return None
+        rivals = [n for n in reach.get(name, ()) if n != name and n in facts and facts[n]["alive"]
+                  and hosts.get(n.lower()) == h]
+        return h if all(rank(name) > rank(n) for n in rivals) else None
+
+    keep_of, reach, kept_host = {}, {}, {}
     for name in holds:
         seen, stack = {name}, [name]
         reach[name] = seen
@@ -2005,7 +2037,11 @@ def trim_plan(cfg, only=None, original=False):
             continue
         best = max((n for n in reach[name] if (cfg["mirrors"] / f"{n}.git").is_dir()), key=rank)
         if best != name and facts[best]["commits"] >= 0:
-            keep_of[name] = best
+            h = own_host(name)
+            if h:
+                kept_host[name] = (h, best)
+            else:
+                keep_of[name] = best
     groups = {}
     for name, keep in keep_of.items():
         groups.setdefault(keep, []).append((name, repos[name]["dup"]["kind"]))
@@ -2019,7 +2055,8 @@ def trim_plan(cfg, only=None, original=False):
             os.replace(tmp, cache_file)
         except OSError:
             pass
-    return plan, facts, {"reach": reach, "score": rank, "origin": origin, "repos": repos}
+    return plan, facts, {"reach": reach, "score": rank, "origin": origin, "own_host": own_host,
+                         "kept_host": kept_host, "repos": repos}
 
 
 def deciding(keep, others, extra):
@@ -2420,7 +2457,7 @@ def trim_auto_run(cfg, path, pending, now):
     {low: (name, since)} still pending)."""
     auto_step("reading the last tree build")
     original = cfg["trim_original"]
-    plan, facts, extra = trim_plan(cfg, only=set(pending), original=original)
+    plan, facts, extra = trim_plan(cfg, only=set(pending), original=original, each_host=cfg["trim_each_host"])
     reach, score, built = extra["reach"], extra["score"], {n.lower(): n for n in extra["repos"]}
     stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     left, done, failed = {}, 0, 0
@@ -2441,6 +2478,10 @@ def trim_auto_run(cfg, path, pending, now):
                               f"{'has' if len(bigger) == 1 else 'have'}, and more; nothing retired. "
                               "Choose with: gitreflector-admin trim --pick"))
             continue   # it has work of its own
+        host = extra["own_host"](real)
+        if host:   # TRIM_EACH_HOST=1: no other copy here is fetched from its git host
+            steps.append(("note", f"kept     {real} (new): a copy of a repo here, but the only one fetched from {host}"))
+            continue
         # Only into a copy that is still fetched: a frozen one would stop its updates
         holders = [o for o in reach[real] if o != real and o.lower() not in pending
                    and (cfg["mirrors"] / f"{o}.git").is_dir() and score(o) and facts[o]["alive"]]
@@ -2500,17 +2541,27 @@ def cmd_trim(cfg, args):
         finally:
             publish_repos(cfg)
     original = "--original" in args or (cfg["trim_original"] and "--no-original" not in args)
-    args = [a for a in args if a not in ("--original", "--no-original")]
+    each_host = cfg["trim_each_host"] and "--any-host" not in args
+    args = [a for a in args if a not in ("--original", "--no-original", "--any-host")]
     if args not in ([], ["--apply"], ["--pick"]):
-        die("usage: gitreflector-admin trim [--apply | --pick | --redirects] [--no-original] [--wait]", 2)
+        die("usage: gitreflector-admin trim [--apply | --pick | --redirects] [--no-original] [--any-host] [--wait]", 2)
     apply = args in (["--apply"], ["--pick"])
     if args == ["--pick"] and not sys.stdin.isatty():
         die("--pick asks questions: run it in a terminal")
     if apply:
         wait_for_hourly(cfg, "trim " + args[0])
-    plan, facts, extra = trim_plan(cfg, original=original)
+    plan, facts, extra = trim_plan(cfg, original=original, each_host=each_host)
+    kept_host = extra["kept_host"]
+    if kept_host:
+        print(f"{plural(len(kept_host), 'copy stays', 'copies stay')}: no other copy fetched from "
+              f"{'its' if len(kept_host) == 1 else 'their'} git host has {'its' if len(kept_host) == 1 else 'their'} work "
+              "(--any-host retires them too)")
+        for name, (host, best) in sorted(kept_host.items(), key=lambda kv: (kv[1][0], kv[0].lower())):
+            print(f"  stays  {name}  (only copy from {host}; best copy overall is {best})")
+        print()
     if not plan:
-        print("nothing to trim: no repo is the same as, or a copy of, another (as of the last tree build)")
+        print("nothing to trim: no repo is the same as, or a copy of, another on the same git host (as of the last tree build)"
+              if kept_host else "nothing to trim: no repo is the same as, or a copy of, another (as of the last tree build)")
         return 0
     words = {"same": "the same main line", "copy": "everything on its main line is in the kept copy"}
     if args == ["--pick"]:
@@ -2530,7 +2581,8 @@ def cmd_trim(cfg, args):
     if not apply:
         print(f"\n{plural(n, 'repo', 'repos')} to retire into {plural(len(plan), 'kept copy', 'kept copies')}. "
               "Run again with --apply to do it, or with --pick to choose which copy to keep in each group"
-              + (" (with --no-original again)" if not original and cfg["trim_original"] else "") + ". "
+              + (" (with --no-original again)" if not original and cfg["trim_original"] else "")
+              + (" (with --any-host again)" if not each_host and cfg["trim_each_host"] else "") + ". "
               "Their branches and tags are kept in the kept copy, under refs/forks/<owner>/<repo>/.")
         return 0
     if args == ["--pick"]:
@@ -2759,7 +2811,7 @@ def removal_plan(cfg, rules):
     hosts = {}
     for _, url, key, _ in read_repos(cfg["repos"]):
         if key:
-            hosts.setdefault(key.lower(), set()).add(urlsplit(re.sub(r"^git@([^:/]+):", r"https://\1/", url)).netloc.lower())
+            hosts.setdefault(key.lower(), set()).add(url_host(url))
 
     def hit(key):
         owner, repo = key.lower().split("/")
