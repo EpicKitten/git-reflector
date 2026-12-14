@@ -18,7 +18,8 @@ A minimal, read-only mirror of public repositories from any git host.
   forks, kept after the host loses them (from GitHub, Forgejo and Gitea, Codeberg included)
 - **Stats page** (`/stats/`): repo counts, sizes, the latest commit, repos added and
   removed most recently, the last sync and the busiest repos, with charts of new commits
-  per day, failed repos per sync, repo count and size over the last year, how recent each
+  per day, failed repos per sync, repo count and size over 1 to 365 days (14 unless the
+  visitor picks another), how recent each
   repo's newest commit is and how big the repos are
 
 There is no database and no build step. Only nginx runs all the time; everything else
@@ -1014,8 +1015,10 @@ The stats page's data comes from `bin/gitreflector-stats` after the tree build. 
 branch tip's commit date in `$STATE_DIR/stats/heads.json`, so only new tips are read again.
 Each run adds a line to `$STATE_DIR/stats/history.tsv` (repos, size, the last sync's
 result, new commits since the run before), kept for about a year, which the page's charts
-are drawn from. The first run fills in the last 30 days of new commits from the sync's
-event log; the other charts fill in hour by hour from then on.
+are drawn from. The first run fills in up to a year of new commits from the sync's event
+log; the other charts fill in hour by hour from then on. The page shows the last 14 days by
+default; visitors can pick anything from 1 to 365 days, and the choice is kept in their
+browser (localStorage `gitreflector.stats-days`).
 
 ## Warrant canary and `/.well-known/`
 

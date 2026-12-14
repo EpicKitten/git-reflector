@@ -275,37 +275,78 @@ function bars(id, items, label, value, empty) {
   if (!top) box.append(el("li", { class: "muted", text: empty }));
 }
 
+// How many days the charts show: 1 to 365, 14 unless the visitor picks another. Kept in
+// this browser (localStorage "gitreflector.stats-days").
+var MIN_DAYS = 1, MAX_DAYS = 365, DEFAULT_DAYS = 14, DAYS = DEFAULT_DAYS;
+// A number of days kept to 1..365; anything that is not a number keeps the current choice
+function clampDays(v) {
+  v = String(v).trim() === "" ? NaN : Math.round(Number(v));
+  return isFinite(v) ? Math.min(MAX_DAYS, Math.max(MIN_DAYS, v)) : DAYS;
+}
+try { var keptDays = localStorage.getItem("gitreflector.stats-days"); if (keptDays) DAYS = clampDays(keptDays); } catch (e) {}
+function lastDays() { return DAYS === 1 ? "the last 24 hours" : "the last " + DAYS + " days"; }
+
 function charts() {
   var h = data.history || {}, now = new Date(date(data.generated).getTime());
+  var from = now.getTime() - DAYS * 86400000;
+  ["repos-hint", "size-hint"].forEach(function (id) {
+    var p = document.getElementById(id);
+    p.textContent = p.textContent.replace(/, over .*$/, ", over " + lastDays() + ".");
+  });
 
-  // New commits a day, counted in whole days of the chosen time zone
-  var keys = [], seen = {}, perDay = {};
-  for (var t = (h.since || 0) * 1000; t <= now.getTime(); t += 3600000) {
-    var k = day(new Date(t));
-    if (!seen[k]) { seen[k] = 1; keys.push(k); }
+  // New commits: by the hour for a day or two, else in whole days of the chosen time zone.
+  // No column goes back before the oldest line of the history.
+  var start = Math.max(h.since || 0, h.first || 0, Math.floor((from - 86400000) / 1000)) * 1000;
+  var hourly = DAYS <= 2, keys = [], seen = {}, per = {}, label = {};
+  var key = function (t) { return hourly ? String(Math.floor(t / 3600000)) : day(new Date(t)); };
+  for (var t = Math.floor(start / 3600000) * 3600000; t <= now.getTime(); t += 3600000) {
+    var k = key(t);
+    if (!seen[k]) { seen[k] = 1; keys.push(k); label[k] = hourly ? day(new Date(t)) + " " + hm(new Date(t)) : k; }
   }
-  keys = keys.slice(-30);
-  (h.commits || []).forEach(function (c) { var k = day(new Date(c[0] * 1000)); perDay[k] = (perDay[k] || 0) + c[1]; });
+  keys = keys.slice(hourly ? -DAYS * 24 : -DAYS);
+  (h.commits || []).forEach(function (c) { var k = key(c[0] * 1000); per[k] = (per[k] || 0) + c[1]; });
   var box = document.getElementById("commits-chart");
-  document.getElementById("commits-hint").textContent = "Each day (in " + zone(now) + "), over the last 30 days.";
+  document.getElementById("commits-hint").textContent =
+    (hourly ? "Each hour" : "Each day") + " (in " + zone(now) + "), over " + lastDays() + ".";
   if (keys.length) {
-    columns(box, "New commits backed up each day", keys.map(function (k) { return [k, perDay[k] || 0, k]; }), {
-      first: keys[0].slice(5), last: keys[keys.length - 1].slice(5), head: ["Day", "New commits"],
+    var ends = function (k) { return hourly ? label[k].slice(5) : k.slice(5); };
+    columns(box, "New commits backed up each " + (hourly ? "hour" : "day"), keys.map(function (k) { return [k, per[k] || 0, label[k]]; }), {
+      first: ends(keys[0]), last: ends(keys[keys.length - 1]), head: [hourly ? "Hour" : "Day", "New commits"],
       value: function (p) { return count(p[1], "commit", "commits"); }
     });
   } else noChart(box, "Nothing yet.");
 
-  // Failed repos in each sync
+  // Failed repos: every sync for up to a week, else the most that failed in one sync each day
   box = document.getElementById("runs-chart");
-  var runs = h.runs || [];
+  var runs = (h.runs || []).filter(function (r) { return r[0] * 1000 >= from; }), each = DAYS <= 7;
+  document.getElementById("runs-hint").textContent = (each ? "Repos a sync could not update" :
+    "The most repos one sync could not update, each day") + ", over " + lastDays() + ". Most often their git host was down for a while.";
   if (runs.length) {
-    columns(box, "Failed repos in each sync", runs.map(function (r) { var d = date(r[0]); return [d, r[2], stamp(d) + ", " + num(r[1]) + " checked"]; }), {
-      bad: true, first: short(date(runs[0][0])), last: short(date(runs[runs.length - 1][0])), head: ["Sync", "Failed"],
+    var points, tick = function (r) { var d = date(r[0]); return DAYS <= 2 ? short(d) + " " + hm(d) : short(d); };
+    var first = tick(runs[0]), last = tick(runs[runs.length - 1]);
+    if (each) {
+      points = runs.map(function (r) { var d = date(r[0]); return [d, r[2], stamp(d) + ", " + num(r[1]) + " checked"]; });
+    } else {
+      var days = {}, order = [];
+      runs.forEach(function (r) {
+        var k = day(date(r[0]));
+        if (!days[k]) { days[k] = [k, 0, 0]; order.push(k); }
+        days[k][1] = Math.max(days[k][1], r[2]);
+        days[k][2]++;
+      });
+      // Whole days, as the commits chart: the first day is cut off part way through
+      points = order.slice(-DAYS).map(function (k) { var x = days[k]; return [k, x[1], k + ", " + count(x[2], "sync", "syncs")]; });
+      first = points[0][0].slice(5);
+      last = points[points.length - 1][0].slice(5);
+    }
+    columns(box, "Failed repos in each " + (each ? "sync" : "day"), points, {
+      bad: true, first: first, last: last, head: [each ? "Sync" : "Day", each ? "Failed" : "Most failed in one sync"],
       value: function (p) { return count(p[1], "failed", "failed"); }
     });
-  } else noChart(box, "No sync recorded yet: one is added after every hourly sync.");
+  } else noChart(box, "No sync recorded in " + lastDays() + ": one is added after every hourly sync.");
 
-  var growth = (h.growth || []).map(function (g) { return [date(g[0]), g[1], g[2]]; });
+  var growth = (h.growth || []).filter(function (g) { return g[0] * 1000 >= from; })
+    .map(function (g) { return [date(g[0]), g[1], g[2]]; });
   trend(document.getElementById("repos-chart"), "Repositories backed up", growth.map(function (g) { return [g[0], g[1]]; }), {
     axis: compact, head: "Repositories", value: function (v) { return count(v, "repository", "repositories"); }
   });
@@ -484,6 +525,30 @@ pick.addEventListener("click", function (e) {
 });
 pressed();
 pick.hidden = false;
+
+// The charts' range: a preset button or any number of days from 1 to 365
+var range = document.getElementById("range"), rangeInput = document.getElementById("range-days");
+function showRange() {
+  rangeInput.value = DAYS;
+  range.querySelectorAll("button").forEach(function (b) { b.setAttribute("aria-pressed", String(Number(b.dataset.days) === DAYS)); });
+}
+function setDays(v) {
+  DAYS = clampDays(v);
+  try {
+    if (DAYS === DEFAULT_DAYS) localStorage.removeItem("gitreflector.stats-days");
+    else localStorage.setItem("gitreflector.stats-days", String(DAYS));
+  } catch (e) {}
+  showRange();
+  hideTip();
+  if (data) charts();
+}
+range.addEventListener("click", function (e) {
+  var b = e.target.closest("button[data-days]");
+  if (b) setDays(b.dataset.days);
+});
+rangeInput.addEventListener("change", function () { setDays(rangeInput.value); });
+range.addEventListener("submit", function (e) { e.preventDefault(); setDays(rangeInput.value); });
+showRange();
 
 siteBanner();
 load();
