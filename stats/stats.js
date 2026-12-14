@@ -275,30 +275,9 @@ function bars(id, items, label, value, empty) {
   if (!top) box.append(el("li", { class: "muted", text: empty }));
 }
 
-// How many days the charts show: 1 to 365, 14 unless the visitor picks another. Kept in
-// this browser (localStorage "gitreflector.stats-days").
-// The most is the site's cap (STATS_HISTORY_DAYS, data.json's history.days): the page
-// offers nothing older than the server keeps.
-var MIN_DAYS = 1, MAX_DAYS = 365, DEFAULT_DAYS = 14, DAYS = DEFAULT_DAYS, keptDays = null;
-// A number of days kept to 1..365; anything that is not a number keeps the current choice
-function clampDays(v) {
-  v = String(v).trim() === "" ? NaN : Math.round(Number(v));
-  return isFinite(v) ? Math.min(MAX_DAYS, Math.max(MIN_DAYS, v)) : DAYS;
-}
-try { keptDays = localStorage.getItem("gitreflector.stats-days"); if (keptDays) DAYS = clampDays(keptDays); } catch (e) {}
-// Once data.json is read: the cap, and the choice kept to it
-function useCap(cap) {
-  cap = Math.round(Number(cap));
-  MAX_DAYS = isFinite(cap) && cap >= MIN_DAYS ? cap : 365;
-  DEFAULT_DAYS = Math.min(14, MAX_DAYS);
-  DAYS = DEFAULT_DAYS;
-  if (keptDays) DAYS = clampDays(keptDays);
-  rangeInput.max = MAX_DAYS;
-  rangeInput.setAttribute("aria-label", "Days, from 1 to " + MAX_DAYS);
-  document.getElementById("range-cap").textContent = "(up to " + (MAX_DAYS === 1 ? "1 day" : MAX_DAYS + " days") + ")";
-  range.querySelectorAll("button[data-days]").forEach(function (b) { b.hidden = Number(b.dataset.days) > MAX_DAYS; });
-  showRange();
-}
+// The charts show the last 7 days, or fewer if the site keeps less history
+// (STATS_HISTORY_DAYS; data.json's history.days is what it sends).
+var DAYS = 7;
 function lastDays() { return DAYS === 1 ? "the last 24 hours" : "the last " + DAYS + " days"; }
 
 function charts() {
@@ -331,31 +310,15 @@ function charts() {
     });
   } else noChart(box, "Nothing yet.");
 
-  // Failed repos: every sync for up to a week, else the most that failed in one sync each day
+  // Failed repos in each sync
   box = document.getElementById("runs-chart");
-  var runs = (h.runs || []).filter(function (r) { return r[0] * 1000 >= from; }), each = DAYS <= 7;
-  document.getElementById("runs-hint").textContent = (each ? "Repos a sync could not update" :
-    "The most repos one sync could not update, each day") + ", over " + lastDays() + ". Most often their git host was down for a while.";
+  var runs = (h.runs || []).filter(function (r) { return r[0] * 1000 >= from; });
+  document.getElementById("runs-hint").textContent = "Repos a sync could not update, over " + lastDays() +
+    ". Most often their git host was down for a while.";
   if (runs.length) {
-    var points, tick = function (r) { var d = date(r[0]); return DAYS <= 2 ? short(d) + " " + hm(d) : short(d); };
-    var first = tick(runs[0]), last = tick(runs[runs.length - 1]);
-    if (each) {
-      points = runs.map(function (r) { var d = date(r[0]); return [d, r[2], stamp(d) + ", " + num(r[1]) + " checked"]; });
-    } else {
-      var days = {}, order = [];
-      runs.forEach(function (r) {
-        var k = day(date(r[0]));
-        if (!days[k]) { days[k] = [k, 0, 0]; order.push(k); }
-        days[k][1] = Math.max(days[k][1], r[2]);
-        days[k][2]++;
-      });
-      // Whole days, as the commits chart: the first day is cut off part way through
-      points = order.slice(-DAYS).map(function (k) { var x = days[k]; return [k, x[1], k + ", " + count(x[2], "sync", "syncs")]; });
-      first = points[0][0].slice(5);
-      last = points[points.length - 1][0].slice(5);
-    }
-    columns(box, "Failed repos in each " + (each ? "sync" : "day"), points, {
-      bad: true, first: first, last: last, head: [each ? "Sync" : "Day", each ? "Failed" : "Most failed in one sync"],
+    var tick = function (r) { var d = date(r[0]); return DAYS <= 2 ? short(d) + " " + hm(d) : short(d); };
+    columns(box, "Failed repos in each sync", runs.map(function (r) { var d = date(r[0]); return [d, r[2], stamp(d) + ", " + num(r[1]) + " checked"]; }), {
+      bad: true, first: tick(runs[0]), last: tick(runs[runs.length - 1]), head: ["Sync", "Failed"],
       value: function (p) { return count(p[1], "failed", "failed"); }
     });
   } else noChart(box, "No sync recorded in " + lastDays() + ": one is added after every hourly sync.");
@@ -489,7 +452,8 @@ function load() {
     document.getElementById("loading").hidden = true;
     if (!d || !d.counts) { document.getElementById("none").hidden = false; return; }
     data = d;
-    useCap((d.history || {}).days);
+    var sent = Math.round(Number((d.history || {}).days));
+    DAYS = sent >= 1 ? Math.min(7, sent) : 7;
     show();
     document.getElementById("page").hidden = false;
     lastWidth = document.body.clientWidth;
@@ -542,30 +506,8 @@ pick.addEventListener("click", function (e) {
 pressed();
 pick.hidden = false;
 
-// The charts' range: a preset button or any number of days from 1 to the site's cap
-var range = document.getElementById("range"), rangeInput = document.getElementById("range-days");
-function showRange() {
-  rangeInput.value = DAYS;
-  range.querySelectorAll("button").forEach(function (b) { b.setAttribute("aria-pressed", String(Number(b.dataset.days) === DAYS)); });
-}
-function setDays(v) {
-  DAYS = clampDays(v);
-  keptDays = DAYS === DEFAULT_DAYS ? null : String(DAYS);
-  try {
-    if (DAYS === DEFAULT_DAYS) localStorage.removeItem("gitreflector.stats-days");
-    else localStorage.setItem("gitreflector.stats-days", String(DAYS));
-  } catch (e) {}
-  showRange();
-  hideTip();
-  if (data) charts();
-}
-range.addEventListener("click", function (e) {
-  var b = e.target.closest("button[data-days]");
-  if (b) setDays(b.dataset.days);
-});
-rangeInput.addEventListener("change", function () { setDays(rangeInput.value); });
-range.addEventListener("submit", function (e) { e.preventDefault(); setDays(rangeInput.value); });
-showRange();
+// The range picker is gone: forget the choice it kept
+try { localStorage.removeItem("gitreflector.stats-days"); } catch (e) {}
 
 siteBanner();
 load();

@@ -43,10 +43,11 @@ KEEP_CHANGES = 1000
 PROGRESS_EVERY = 30
 # A commit dated further ahead than this is a wrong clock, not the latest commit
 FUTURE = 86400
-# How many days of history.tsv are kept, and the most the charts can show (new commits by
-# the hour, every sync, the repo count and size): STATS_HISTORY_DAYS, 365 unless it is set,
-# kept between these limits. The page picks how many of them to show, 14 by default.
+# How many days of history.tsv are kept: STATS_HISTORY_DAYS, 365 unless it is set, kept
+# between these limits
 HISTORY_DAYS, MIN_HISTORY_DAYS, MAX_HISTORY_DAYS = 365, 1, 3650
+# The charts show this many days (fewer if less history is kept): only those go to data.json
+CHART_DAYS = 7
 # The repo count and size charts keep one point a day, but every run's point from this
 # many days back, so a new install has a line after its second run instead of next day
 GROWTH_HOURLY_DAYS = 2
@@ -321,10 +322,12 @@ def track_history(cfg, log_rows, now, repos, size, run):
     checked and how many failed (or - for each), and the new commits backed up since the
     line before. The first run has no line before it: it fills in the last cfg["days"]
     days' commits from the sync's event log, as lines with nothing else known. Lines older
-    than cfg["days"] (and a day more, for whole days in any time zone) are dropped, and
-    nothing older goes to the page."""
+    than cfg["days"] (and a day more, for whole days in any time zone) are dropped. The page
+    gets the last CHART_DAYS days of them."""
     days = cfg["days"]
     oldest = now - (days + 1) * 86400
+    shown = min(CHART_DAYS, days)
+    since = now - (shown + 1) * 86400
     path = cfg["work"] / "history.tsv"
     lines = []
     try:
@@ -360,25 +363,25 @@ def track_history(cfg, log_rows, now, repos, size, run):
     def int_or_none(v):
         return int(v) if v.isdigit() else None
 
-    # New commits by the hour, for the last `days` days (and a day more, so the page can
-    # count whole days in the visitor's own time zone)
+    # New commits by the hour, for the days shown (and a day more, so the page can count
+    # whole days in the visitor's own time zone)
     hours = Counter()
     growth, runs = {}, {}
     for p in lines:
         t = unix(p[0])
         n = int_or_none(p[6])
-        if n and t >= oldest:
+        if n and t >= since:
             hours[t - t % 3600] += n
         repos_n, bytes_n = int_or_none(p[1]), int_or_none(p[2])
-        if repos_n is not None and t >= now - days * 86400:
+        if repos_n is not None and t >= now - shown * 86400:
             recent = t >= now - GROWTH_HOURLY_DAYS * 86400
             growth[t if recent else t // 86400 * 86400] = [t, repos_n, bytes_n]   # else the day's last line
         started, total, failed = unix(p[3]), int_or_none(p[4]), int_or_none(p[5])
-        if started and total is not None and started >= now - days * 86400:
+        if started and total is not None and started >= now - shown * 86400:
             runs[started] = [started, total, failed or 0]   # the run's last line
     return {
-        "days": days,   # the cap: the page offers no more than this
-        "since": oldest,
+        "days": shown,   # how many days the charts show
+        "since": since,
         "first": unix(lines[0][0]) if lines else now,   # the oldest line: no chart goes back before it
         "commits": [[h, n] for h, n in sorted(hours.items())],
         "growth": [growth[d] for d in sorted(growth)],
