@@ -69,6 +69,8 @@ fi
 # Every setting the repository's config.env has and this one lacks (new since it was
 # written), with its comment and default value; values already there, even empty or
 # commented out, are never changed. Settings new to config.env reach every server this way.
+# It also lays the file out in the repository's order, under the current comments (the
+# file as it was is kept as config.env.old).
 if ! GITREFLECTOR_CONFIG="$CONFIG" GITREFLECTOR_CONFIG_EXAMPLE="$PWD/config.env" \
         python3 bin/gitreflector-admin config --fill 2>&1 | sed 's/^/    /'; then
     echo "!!  could not add the new settings to $CONFIG; updating anyway (gitreflector-admin config lists them)"
