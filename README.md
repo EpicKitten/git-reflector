@@ -17,7 +17,9 @@ A minimal, read-only mirror of public repositories from any git host.
 - **Repo archive** (`/archive/`): release files, issues, pull request discussions and
   forks, kept after the host loses them (from GitHub, Forgejo and Gitea, Codeberg included)
 - **Stats page** (`/stats/`): repo counts, sizes, the latest commit, repos added and
-  removed most recently, the last sync and the busiest repos
+  removed most recently, the last sync and the busiest repos, with charts of new commits
+  per day, failed repos per sync, repo count and size over the last year, how recent each
+  repo's newest commit is and how big the repos are
 
 There is no database and no build step. Only nginx runs all the time; everything else
 is systemd oneshots: the hourly sync (`gitreflector.service`), then the repo archive,
@@ -313,7 +315,7 @@ the first tree build, copy another tool's `linestats.json` to
 | `/tree/`, `/tree/graph/` | tree view: the list, and the full zoomable tree |
 | `/timeline/`, `/contributors/` | timeline and contributors (built with the tree view) |
 | `/archive/` | repo archive: releases and their files (one by one, or a release's files as one zip), issues, pull requests, forks |
-| `/stats/` | stats page: counts, sizes, latest commit, recent additions and removals, last sync, busiest and largest repos, git hosts |
+| `/stats/` | stats page: counts, sizes, latest commit, recent additions and removals, last sync, busiest and largest repos, git hosts, and charts of activity and growth |
 | cgit: `/repos/` (or `git.<domain>/`) | web viewer, grouped by `categories.txt`, 100 repos a page; each description ends with the repo's size; files in colour, each repo's README on its about page, a link to where it is mirrored from, and the site's look: phone layout, dark mode and its time setting |
 | `/git/<owner>/<repo>.git` | read-only `git clone`; `--filter=blob:none` gets the history first and each file only when needed (other filters are refused) |
 | `/snapshots/latest/<owner>/<repo>.git` | clone the latest snapshot over plain HTTP |
@@ -988,6 +990,10 @@ Three optional files next to `config.env` are read at every build:
 The stats page's data comes from `bin/gitreflector-stats` after the tree build. It reads
 `SYNC_JOBS` mirrors at once, takes only ref names from each (no objects), and keeps each
 branch tip's commit date in `$STATE_DIR/stats/heads.json`, so only new tips are read again.
+Each run adds a line to `$STATE_DIR/stats/history.tsv` (repos, size, the last sync's
+result, new commits since the run before), kept for about a year, which the page's charts
+are drawn from. The first run fills in the last 30 days of new commits from the sync's
+event log; the other charts fill in hour by hour from then on.
 
 ## Warrant canary and `/.well-known/`
 

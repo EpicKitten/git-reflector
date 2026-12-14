@@ -30,6 +30,14 @@
       <p class="facts" id="latest-facts"></p>
     </section>
 
+    <!-- Charts: drawn by stats.js as SVG from data.json's history, ages and sizes -->
+    <div class="grid charts">
+      <section class="card chart"><h2>New commits backed up</h2><p class="hint" id="commits-hint">Each day, over the last 30 days.</p><div class="plot" id="commits-chart"></div></section>
+      <section class="card chart"><h2>Failed repos in each sync</h2><p class="hint" id="runs-hint">Repos a sync could not update, over the last 7 days. Most often their git host was down for a while.</p><div class="plot" id="runs-chart"></div></section>
+      <section class="card chart"><h2>Repositories</h2><p class="hint">How many are backed up, over the last year.</p><div class="plot" id="repos-chart"></div></section>
+      <section class="card chart"><h2>Size mirrored</h2><p class="hint">Code and release files, over the last year.</p><div class="plot" id="size-chart"></div></section>
+    </div>
+
     <div class="grid">
       <section class="card"><h2>Last sync</h2><dl class="kv" id="sync"></dl></section>
       <section class="card"><h2>Activity</h2><dl class="kv" id="activity"></dl></section>
@@ -40,6 +48,8 @@
       <section class="card"><h2>Largest</h2><ol class="list" id="largest"></ol></section>
       <section class="card"><h2>Lost upstream</h2><p class="hint">Deleted, made private or taken down on their git host, newest first.</p><ol class="list" id="lost"></ol></section>
       <section class="card"><h2>Git hosts</h2><p class="hint">Where the listed repos come from.</p><ul class="bars" id="hosts"></ul></section>
+      <section class="card"><h2>Newest commit</h2><p class="hint">Repos by when their newest commit on any branch was made.</p><ul class="bars" id="ages"></ul></section>
+      <section class="card"><h2>Repo sizes</h2><p class="hint">How big each backed-up repo is.</p><ul class="bars" id="sizes"></ul></section>
     </div>
   </div>
 
@@ -53,6 +63,7 @@
   </div>
 </main>
 <noscript>This page needs JavaScript. The numbers behind it are in <a href="data.json">data.json</a>.</noscript>
+<div class="tip" id="tip" role="status" hidden></div>
 <script src="stats.js"></script>
 </body>
 </html>

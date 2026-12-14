@@ -93,6 +93,223 @@ function kv(id, rows) {
   });
 }
 
+// --- Charts ---------------------------------------------------------------------------
+// Drawn as SVG from data.json, sized to their box and drawn again when it changes size.
+// Every chart can be read without a mouse: it takes focus, the arrow keys step through it,
+// and its numbers are in a table under it.
+var SVG = "http://www.w3.org/2000/svg";
+function svg(tag, attrs) {
+  var e = document.createElementNS(SVG, tag);
+  Object.keys(attrs || {}).forEach(function (k) { if (attrs[k] != null) e.setAttribute(k, attrs[k]); });
+  return e;
+}
+// Round numbers for an axis: 0 (or a round number below lo) up to at least hi, in 3 or 4 steps
+function ticks(lo, hi, bytes) {
+  if (hi <= lo) hi = lo + 1;
+  var span = hi - lo, raw = span / 3, base = bytes ? Math.pow(1024, Math.floor(Math.log(raw) / Math.log(1024))) : 1;
+  var mag = Math.pow(10, Math.floor(Math.log10(raw / base))) * base;
+  if (!bytes) mag = Math.max(1, mag);   // no fractions of a repo or a commit
+  var step = mag;
+  [1, 2, 5, 10].some(function (m) { step = m * mag; return span / step <= 4; });
+  var out = [];
+  for (var v = Math.floor(lo / step) * step; v < hi + step; v += step) { out.push(v); if (v >= hi) break; }
+  return out;
+}
+function compact(n) {
+  if (n >= 1e6) return (n / 1e6).toFixed(n < 1e7 && n % 1e6 ? 1 : 0) + "M";
+  if (n >= 1e4) return Math.round(n / 1e3) + "K";
+  return num(n);
+}
+function short(d) { return day(d).slice(5); }   // 12-14
+
+// The one tooltip, shown beside a chart's mark
+var tip = document.getElementById("tip");
+function showTip(anchor, value, label) {
+  tip.textContent = "";
+  tip.append(el("b", { text: value }), el("span", { text: label }));
+  tip.hidden = false;
+  var r = anchor.getBoundingClientRect(), w = tip.offsetWidth, h = tip.offsetHeight;
+  var x = Math.min(Math.max(8, r.left + r.width / 2 - w / 2), window.innerWidth - w - 8);
+  var y = r.top - h - 8 < 8 ? r.bottom + 8 : r.top - h - 8;
+  tip.style.left = x + "px";   // CSSOM, allowed by the CSP
+  tip.style.top = y + "px";
+}
+function hideTip() { tip.hidden = true; }
+
+// Hover, touch and the arrow keys, for a chart of n points. at(x) is the point nearest a
+// position across the chart; pick(i) highlights point i and returns what to show for it.
+function interact(root, n, at, pick, clear) {
+  var cur = -1;
+  function go(i) {
+    if (i < 0 || i >= n) return;
+    cur = i;
+    var t = pick(i);
+    showTip(t[0], t[1], t[2]);
+  }
+  function off() { cur = -1; clear(); hideTip(); }
+  root.addEventListener("pointermove", function (e) {
+    var r = root.getBoundingClientRect();
+    go(at(e.clientX - r.left));
+  });
+  root.addEventListener("pointerleave", off);
+  root.addEventListener("blur", off);
+  root.addEventListener("keydown", function (e) {
+    var k = { ArrowLeft: -1, ArrowRight: 1, Home: -n, End: n }[e.key];
+    if (k == null) return;
+    e.preventDefault();
+    go(Math.max(0, Math.min(n - 1, cur < 0 ? (k > 0 ? 0 : n - 1) : cur + k)));
+  });
+}
+
+// The numbers under a chart, as a table
+function table(box, head, rows) {
+  var t = el("table", null, el("thead", null, el("tr", null, el("th", { text: head[0] }), el("th", { text: head[1] }))));
+  var body = el("tbody");
+  rows.slice().reverse().forEach(function (r) { body.append(el("tr", null, el("td", { text: r[0] }), el("td", { text: r[1] }))); });
+  t.append(body);
+  box.append(el("details", { class: "numbers" }, el("summary", { text: "Show the numbers" }), el("div", { class: "scroll" }, t)));
+}
+
+var PAD = { top: 8, right: 4, bottom: 22, left: 44 }, HEIGHT = 170;
+function frame(box, name, yTicks, fmt, xLabels) {
+  var w = Math.max(240, box.clientWidth), h = HEIGHT;
+  var root = svg("svg", { viewBox: "0 0 " + w + " " + h, role: "img", tabindex: "0", "aria-label": name + ". Use the arrow keys to read each value." });
+  var lo = yTicks[0], hi = yTicks[yTicks.length - 1], ph = h - PAD.top - PAD.bottom;
+  var y = function (v) { return PAD.top + ph - (hi > lo ? (v - lo) / (hi - lo) : 0) * ph; };
+  yTicks.forEach(function (v) {
+    root.append(svg("line", { class: "grid-line", x1: PAD.left, x2: w - PAD.right, y1: y(v), y2: y(v) }));
+    var t = svg("text", { class: "axis-text", x: PAD.left - 6, y: y(v) + 4, "text-anchor": "end" });
+    t.textContent = fmt(v);
+    root.append(t);
+  });
+  (xLabels || []).forEach(function (l) {
+    var t = svg("text", { class: "axis-text", x: l[0], y: h - 4, "text-anchor": l[2] || "middle" });
+    t.textContent = l[1];
+    root.append(t);
+  });
+  return { root: root, w: w, y: y, left: PAD.left, right: w - PAD.right, base: PAD.top + ph };
+}
+function noChart(box, text) { box.textContent = ""; box.append(el("p", { class: "empty", text: text })); }
+
+// Columns: points are [label, value, tooltip label]; bad marks them in the warning colour
+function columns(box, name, points, opts) {
+  box.textContent = "";
+  var max = points.reduce(function (m, p) { return Math.max(m, p[1]); }, 0);
+  var n = points.length, w0 = Math.max(240, box.clientWidth), band = (w0 - PAD.left - PAD.right) / n;
+  var f = frame(box, name, ticks(0, Math.max(max, opts.min || 1)), compact, [
+    [PAD.left + band / 2, opts.first, "start"], [w0 - PAD.right - band / 2, opts.last, "end"]]);
+  var bw = Math.max(1, Math.min(24, band - 2)), marks = [];
+  points.forEach(function (p, i) {
+    var cx = f.left + band * i + band / 2, x = cx - bw / 2, top = f.y(p[1]), r = Math.min(4, bw / 2, f.base - top);
+    var d = p[1] > 0
+      ? "M" + x + "," + f.base + "V" + (top + r) + "Q" + x + "," + top + " " + (x + r) + "," + top +
+        "H" + (x + bw - r) + "Q" + (x + bw) + "," + top + " " + (x + bw) + "," + (top + r) + "V" + f.base + "Z"
+      : "M" + x + "," + (f.base - 2) + "h" + bw + "v2h" + -bw + "Z";   // a zero still shows where it is
+    var m = svg("path", { class: "mark" + (p[1] > 0 ? (opts.bad ? " bad" : "") : " zero"), d: d });
+    f.root.append(m);
+    marks.push(m);
+  });
+  interact(f.root, n, function (x) { return Math.floor((x / box.clientWidth * f.w - f.left) / band); }, function (i) {
+    marks.forEach(function (m, j) { m.classList.toggle("on", j === i); });
+    return [marks[i], opts.value(points[i]), points[i][2]];
+  }, function () { marks.forEach(function (m) { m.classList.remove("on"); }); });
+  box.append(f.root);
+  table(box, opts.head, points.map(function (p) { return [p[2], opts.value(p)]; }));
+}
+
+// A line over time: points are [Date, value]
+function trend(box, name, points, opts) {
+  box.textContent = "";
+  if (points.length < 2) { noChart(box, "Not enough history yet: a point is added after every hourly sync."); return; }
+  var lo = Infinity, hi = -Infinity;
+  points.forEach(function (p) { lo = Math.min(lo, p[1]); hi = Math.max(hi, p[1]); });
+  var pad = (hi - lo) * 0.1 || Math.max(1, hi * 0.05), w0 = Math.max(240, box.clientWidth);
+  var t0 = points[0][0].getTime(), t1 = points[points.length - 1][0].getTime();
+  var xs = function (t) { return PAD.left + (t - t0) / (t1 - t0) * (w0 - PAD.left - PAD.right); };
+  var f = frame(box, name, ticks(Math.max(0, lo - pad), hi + pad, opts.bytes), opts.axis,
+    [[PAD.left, day(points[0][0]), "start"], [w0 - PAD.right, day(points[points.length - 1][0]), "end"]]);
+  var xy = points.map(function (p) { return [xs(p[0].getTime()), f.y(p[1])]; });
+  var line = xy.map(function (q, i) { return (i ? "L" : "M") + q[0].toFixed(1) + "," + q[1].toFixed(1); }).join("");
+  f.root.append(svg("path", { class: "wash", d: line + "L" + xy[xy.length - 1][0] + "," + f.base + "L" + xy[0][0] + "," + f.base + "Z" }));
+  var cross = svg("line", { class: "cross", y1: PAD.top, y2: f.base, visibility: "hidden" });
+  f.root.append(cross, svg("path", { class: "trend", d: line }));
+  var end = svg("circle", { class: "dot", r: 4, cx: xy[xy.length - 1][0], cy: xy[xy.length - 1][1] });
+  var dot = svg("circle", { class: "dot", r: 4, visibility: "hidden" });
+  f.root.append(end, dot);
+  interact(f.root, points.length, function (x) {
+    var px = x / box.clientWidth * f.w, best = 0;
+    xy.forEach(function (q, i) { if (Math.abs(q[0] - px) < Math.abs(xy[best][0] - px)) best = i; });
+    return best;
+  }, function (i) {
+    cross.setAttribute("x1", xy[i][0]); cross.setAttribute("x2", xy[i][0]); cross.setAttribute("visibility", "visible");
+    dot.setAttribute("cx", xy[i][0]); dot.setAttribute("cy", xy[i][1]); dot.setAttribute("visibility", "visible");
+    return [dot, opts.value(points[i][1]), day(points[i][0]) + " " + zone(points[i][0])];
+  }, function () { cross.setAttribute("visibility", "hidden"); dot.setAttribute("visibility", "hidden"); });
+  box.append(f.root);
+  table(box, ["Day", opts.head], points.map(function (p) { return [day(p[0]), opts.value(p[1])]; }));
+}
+
+// Bars like the git hosts list: a label, a number and a bar for each
+function bars(id, items, label, value, empty) {
+  var box = document.getElementById(id), top = (items || []).reduce(function (m, h) { return Math.max(m, value(h)); }, 0);
+  box.textContent = "";
+  (items || []).forEach(function (h) {
+    var fillBar = el("i");
+    fillBar.style.width = (top ? 100 * value(h) / top : 0) + "%";   // CSSOM, allowed by the CSP
+    box.append(el("li", null, el("div", { class: "row" }, el("span", { text: label(h) }), el("span", { text: num(value(h)) })),
+      el("div", { class: "bar" }, fillBar)));
+  });
+  if (!top) box.append(el("li", { class: "muted", text: empty }));
+}
+
+function charts() {
+  var h = data.history || {}, now = new Date(date(data.generated).getTime());
+
+  // New commits a day, counted in whole days of the chosen time zone
+  var keys = [], seen = {}, perDay = {};
+  for (var t = (h.since || 0) * 1000; t <= now.getTime(); t += 3600000) {
+    var k = day(new Date(t));
+    if (!seen[k]) { seen[k] = 1; keys.push(k); }
+  }
+  keys = keys.slice(-30);
+  (h.commits || []).forEach(function (c) { var k = day(new Date(c[0] * 1000)); perDay[k] = (perDay[k] || 0) + c[1]; });
+  var box = document.getElementById("commits-chart");
+  document.getElementById("commits-hint").textContent = "Each day (in " + zone(now) + "), over the last 30 days.";
+  if (keys.length) {
+    columns(box, "New commits backed up each day", keys.map(function (k) { return [k, perDay[k] || 0, k]; }), {
+      first: keys[0].slice(5), last: keys[keys.length - 1].slice(5), head: ["Day", "New commits"],
+      value: function (p) { return count(p[1], "commit", "commits"); }
+    });
+  } else noChart(box, "Nothing yet.");
+
+  // Failed repos in each sync
+  box = document.getElementById("runs-chart");
+  var runs = h.runs || [];
+  if (runs.length) {
+    columns(box, "Failed repos in each sync", runs.map(function (r) { var d = date(r[0]); return [d, r[2], stamp(d) + ", " + num(r[1]) + " checked"]; }), {
+      bad: true, first: short(date(runs[0][0])), last: short(date(runs[runs.length - 1][0])), head: ["Sync", "Failed"],
+      value: function (p) { return count(p[1], "failed", "failed"); }
+    });
+  } else noChart(box, "No sync recorded yet: one is added after every hourly sync.");
+
+  var growth = (h.growth || []).map(function (g) { return [date(g[0]), g[1], g[2]]; });
+  trend(document.getElementById("repos-chart"), "Repositories backed up", growth.map(function (g) { return [g[0], g[1]]; }), {
+    axis: compact, head: "Repositories", value: function (v) { return count(v, "repository", "repositories"); }
+  });
+  trend(document.getElementById("size-chart"), "Size mirrored", growth.filter(function (g) { return g[2] != null; })
+    .map(function (g) { return [g[0], g[2]]; }), { bytes: true, axis: size, head: "Size", value: size });
+
+  bars("ages", data.ages, function (a) { return a.label; }, function (a) { return a.repos; }, "Nothing yet.");
+  bars("sizes", data.sizes, function (a) { return a.label; }, function (a) { return a.repos; }, "No sizes yet: the sync measures each repo.");
+}
+var resized = null, lastWidth = 0;
+window.addEventListener("resize", function () {
+  clearTimeout(resized);
+  resized = setTimeout(function () {
+    if (data && document.body.clientWidth !== lastWidth) { lastWidth = document.body.clientWidth; charts(); }
+  }, 150);
+});
+
 // --- The page ------------------------------------------------------------------------
 var data = null;
 function show() {
@@ -191,15 +408,7 @@ function show() {
     return item(name, r.cause + (r.kept ? " · backup kept" : " · never backed up"), when(r.t));
   }, "None.");
 
-  var hosts = document.getElementById("hosts"), top = (d.hosts || []).reduce(function (m, h) { return Math.max(m, h.repos); }, 0);
-  hosts.textContent = "";
-  (d.hosts || []).forEach(function (h) {
-    var fillBar = el("i");
-    fillBar.style.width = (top ? 100 * h.repos / top : 0) + "%";   // CSSOM, allowed by the CSP
-    hosts.append(el("li", null, el("div", { class: "row" }, el("span", { text: h.host }), el("span", { text: num(h.repos) })),
-      el("div", { class: "bar" }, fillBar)));
-  });
-  if (!(d.hosts || []).length) hosts.append(el("li", { class: "muted", text: "Nothing listed yet." }));
+  bars("hosts", d.hosts, function (h) { return h.host; }, function (h) { return h.repos; }, "Nothing listed yet.");
 }
 
 function load() {
@@ -213,6 +422,8 @@ function load() {
     data = d;
     show();
     document.getElementById("page").hidden = false;
+    lastWidth = document.body.clientWidth;
+    charts();   // once the page is shown, so the charts can measure their boxes
   }).catch(function (e) {
     var p = document.getElementById("loading");
     p.classList.remove("busy");
@@ -256,7 +467,7 @@ pick.addEventListener("click", function (e) {
     localStorage.removeItem("tree.zone");
   } catch (e) {}
   pressed();
-  if (data) show();
+  if (data) { show(); charts(); }
 });
 pressed();
 pick.hidden = false;

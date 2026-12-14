@@ -13,6 +13,9 @@ Which repos failed to sync is not published: only how many (the journal has the 
 Repos taken off repos.txt are noticed by comparing it with the last run's copy, kept in
 $STATE_DIR/stats/, with each branch tip's commit date (heads.json), so a run only reads
 the commits that are new since the last one. Repos in blocklist.txt never show as added or removed.
+
+Each run also adds a line to $STATE_DIR/stats/history.tsv (repos, size, how the last sync
+went, new commits backed up since the run before), which the page's charts are drawn from.
 """
 import fnmatch
 import json
@@ -40,6 +43,16 @@ KEEP_CHANGES = 1000
 PROGRESS_EVERY = 30
 # A commit dated further ahead than this is a wrong clock, not the latest commit
 FUTURE = 86400
+# history.tsv keeps this many lines: a bit over a year of hourly runs
+KEEP_HISTORY = 400 * 24
+# The charts show new commits per day for this many days, the syncs of this many days, and
+# the repo count and size for this many days
+CHART_DAYS, RUN_DAYS, GROWTH_DAYS = 30, 7, 365
+# Size and age groups for the charts: (label, upper limit)
+SIZES = [("under 1 MB", 1024 ** 2), ("1–10 MB", 10 * 1024 ** 2), ("10–100 MB", 100 * 1024 ** 2),
+         ("100 MB – 1 GB", 1024 ** 3), ("1 GB or more", None)]
+AGES = [("in the last 24 hours", 86400), ("1–7 days ago", 7 * 86400), ("1–4 weeks ago", 30 * 86400),
+        ("1–12 months ago", 365 * 86400), ("over a year ago", None)]
 UNITS = {"B": 1, "KB": 1024, "MB": 1024 ** 2, "GB": 1024 ** 3, "TB": 1024 ** 4}
 BROWSE = {"-", "tree", "blob", "commit", "commits", "issues", "pull", "pulls", "merge_requests", "releases",
           "tags", "branches", "wiki", "wikis", "actions", "src", "archive", "raw", "compare", "network", "graphs"}
@@ -274,6 +287,93 @@ def events(path):
     return rows
 
 
+def new_commits(rows, after, upto):
+    """New commits the sync backed up between two times, from its "updated" events:
+    {hour (unix, start of the hour): commits}."""
+    hours = Counter()
+    for when, kind, _, title, _ in rows:
+        m = re.search(r": ([0-9]+) new commits?$", title) if kind == "updated" else None
+        t = unix(when)
+        if m and after < t <= upto:
+            hours[t - t % 3600] += int(m[1])
+    return hours
+
+
+def track_history(cfg, log_rows, now, repos, size, run):
+    """Adds this run's line to history.tsv and returns what the charts need from it.
+
+    A line: time, repos, bytes mirrored (or -), the last sync's start, how many repos it
+    checked and how many failed (or - for each), and the new commits backed up since the
+    line before. The first run has no line before it: it fills in the last CHART_DAYS
+    days' commits from the sync's event log, as lines with nothing else known."""
+    path = cfg["work"] / "history.tsv"
+    lines = []
+    try:
+        for line in path.read_text("utf-8", "replace").splitlines():
+            p = line.split("\t")
+            if len(p) == 7 and unix(p[0]):
+                lines.append(p)
+    except OSError:
+        pass
+
+    def field(v):
+        return "-" if v is None else str(v)
+
+    if lines:
+        last = unix(lines[-1][0])
+        commits = sum(new_commits(log_rows, last, now).values())
+    else:
+        commits = 0
+        for hour, n in sorted(new_commits(log_rows, now - CHART_DAYS * 86400, now).items()):
+            lines.append([iso(hour), "-", "-", "-", "-", "-", str(n)])
+    r = run or {}
+    lines.append([iso(now), field(repos), field(size), field(r.get("started")),
+                  field(r.get("total")), field(r.get("failed")), str(commits)])
+    lines = lines[-KEEP_HISTORY:]
+    try:
+        tmp = path.with_name(".history.tsv.tmp")
+        tmp.write_text("".join("\t".join(p) + "\n" for p in lines), "utf-8", newline="\n")
+        os.replace(tmp, path)
+    except OSError as e:
+        log(f"WARN could not save {path}: {e}")
+
+    def int_or_none(v):
+        return int(v) if v.isdigit() else None
+
+    # New commits by the hour, for the last CHART_DAYS days (and a day more, so the page
+    # can count whole days in the visitor's own time zone)
+    hours = Counter()
+    growth, runs = {}, {}
+    for p in lines:
+        t = unix(p[0])
+        n = int_or_none(p[6])
+        if n and t >= now - (CHART_DAYS + 1) * 86400:
+            hours[t - t % 3600] += n
+        repos_n, bytes_n = int_or_none(p[1]), int_or_none(p[2])
+        if repos_n is not None and t >= now - GROWTH_DAYS * 86400:
+            growth[t // 86400] = [t, repos_n, bytes_n]   # the day's last line
+        started, total, failed = unix(p[3]), int_or_none(p[4]), int_or_none(p[5])
+        if started and total is not None and started >= now - RUN_DAYS * 86400:
+            runs[started] = [started, total, failed or 0]   # the run's last line
+    return {
+        "since": now - (CHART_DAYS + 1) * 86400,
+        "commits": [[h, n] for h, n in sorted(hours.items())],
+        "growth": [growth[d] for d in sorted(growth)],
+        "runs": [runs[s] for s in sorted(runs)],
+    }
+
+
+def group(values, limits):
+    """How many values fall in each group: [(label, count)], a group below its upper limit."""
+    counts = [0] * len(limits)
+    for v in values:
+        for i, (_, top) in enumerate(limits):
+            if top is None or v < top:
+                counts[i] += 1
+                break
+    return [{"label": label, "repos": n} for (label, _), n in zip(limits, counts)]
+
+
 # --- The mirrors ----------------------------------------------------------------
 
 def git(path, *args):
@@ -470,8 +570,8 @@ def build(cfg):
 
     active = {k: sum(1 for t, _, _ in newest.values() if t >= now - s)
               for k, s in (("day", 86400), ("week", 7 * 86400), ("month", 30 * 86400), ("year", 365 * 86400))}
-    largest = sorted(((size_of(p), r) for r, p in mirrors.items()), key=lambda x: (-x[0], x[1].lower()))
-    largest = [{"repo": r, "bytes": b} for b, r in largest[:LIST] if b]
+    sizes = sorted(((size_of(p), r) for r, p in mirrors.items()), key=lambda x: (-x[0], x[1].lower()))
+    largest = [{"repo": r, "bytes": b} for b, r in sizes[:LIST] if b]
     hosts = Counter(host_of(u) for r, u in (now_list or {}).items())
 
     sync = read_json(cfg["torrents"] / "stats.json")
@@ -493,6 +593,8 @@ def build(cfg):
         run = {"state": status.get("state"), "started": status.get("started"), "finished": status.get("finished"),
                "total": num(status, "total"), "ok": num(status, "ok"), "gone": num(status, "gone"),
                "failed": max(failed - skipped, 0), "skipped": skipped}
+    code = num(sync, "size_bytes")
+    history = track_history(cfg, log_rows, now, len(mirrors), code + rel_bytes if code is not None else None, run)
 
     return {
         "version": 1,
@@ -504,7 +606,7 @@ def build(cfg):
             "pulls": totals["pulls"], "kept": totals["kept"], "gone": len(lost),
             "preserved": sum(1 for d in lost if d["kept"]),
         },
-        "size": {"code": num(sync, "size_bytes"), "attic": num(sync, "attic_bytes"),
+        "size": {"code": code, "attic": num(sync, "attic_bytes"),
                  "releases": rel_bytes, "release_files": files},
         "sync": {"last": sync.get("last_sync"), "next": sync.get("next_sync"), "run": run},
         "torrent": {"last": schedule.get("last_snapshot"), "next": schedule.get("next_after")},
@@ -518,6 +620,10 @@ def build(cfg):
         "busiest": busiest,
         "largest": largest,
         "hosts": [{"host": h, "repos": n} for h, n in sorted(hosts.items(), key=lambda kv: (-kv[1], kv[0]))],
+        "history": history,
+        # Repos by when their newest commit was made, and by size (those the sync measured)
+        "ages": group([now - newest[r][0] for r in mirrors if r in newest], AGES),
+        "sizes": group([b for b, _ in sizes if b], SIZES),
     }
 
 
