@@ -356,14 +356,20 @@ gitreflector-admin config AUTO_TRIM              # what it does, and its value
 sudo gitreflector-admin config AUTO_TRIM on      # on, off or toggle
 sudo gitreflector-admin config KEEP_SNAPSHOTS 3  # any other value
 sudo gitreflector-admin config AUTO_TRIM --default   # back to the default
-sudo gitreflector-admin config --fill            # add every setting config.env lacks
+sudo gitreflector-admin config --fill            # add every setting config.env lacks, and tidy it
 ```
 
 `config` catches typos and adds settings an older `config.env` lacks, with their
 comment. Every update (by hand or `AUTO_UPDATE`) runs `config --fill`, which adds each
 setting new since your `config.env` was written, with its comment and default, and logs
-which it added. It never changes a value that is already there, even an empty or
-commented-out one, and leaves `DOMAIN` and `SCHEME` to setup. Changes apply at the next hourly run, with these exceptions:
+which it added. It also tidies the file: settings go in the order of the repository's
+`config.env`, each under its current comment, and settings of your own (ones git-reflector
+doesn't have) go at the end with their comments. Before writing, it checks that bash reads
+every setting back with the same value; the file as it was is kept as `config.env.old-<UTC time>`, and the 5 newest of those are kept.
+Comments of your own above git-reflector's settings are not kept (they are in
+the `config.env.old-*` copies). A file with lines that are neither settings nor comments (bash code, a
+value over several lines) is left in its own order. It never changes a value that is
+already there, even an empty or commented-out one, and leaves `DOMAIN` and `SCHEME` to setup. Changes apply at the next hourly run, with these exceptions:
 
 - `SITE_TITLE`, `SITE_SUBTITLE`, `DONATIONS` and `DONATE_*`: `config` puts a new homepage
   up at once. After a hand edit, run
