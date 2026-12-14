@@ -49,6 +49,7 @@ RUN set -eux; \
     ln -sf /run/gitreflector/cgitrc /etc/cgitrc; \
     ln -sf /run/gitreflector/nginx/gitreflector-tree.inc /etc/nginx/gitreflector-tree.inc; \
     ln -sf /run/gitreflector/nginx/gitreflector-hsts.inc /etc/nginx/gitreflector-hsts.inc; \
+    ln -sf /run/gitreflector/nginx/gitreflector-crawlers.inc /etc/nginx/gitreflector-crawlers.inc; \
     ln -sf /run/gitreflector/nginx/site.conf /etc/nginx/sites-available/gitreflector; \
     ln -sf /etc/nginx/sites-available/gitreflector /etc/nginx/sites-enabled/gitreflector; \
     # nginx opens its built-in log path before it reads the config
