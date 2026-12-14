@@ -277,13 +277,28 @@ function bars(id, items, label, value, empty) {
 
 // How many days the charts show: 1 to 365, 14 unless the visitor picks another. Kept in
 // this browser (localStorage "gitreflector.stats-days").
-var MIN_DAYS = 1, MAX_DAYS = 365, DEFAULT_DAYS = 14, DAYS = DEFAULT_DAYS;
+// The most is the site's cap (STATS_HISTORY_DAYS, data.json's history.days): the page
+// offers nothing older than the server keeps.
+var MIN_DAYS = 1, MAX_DAYS = 365, DEFAULT_DAYS = 14, DAYS = DEFAULT_DAYS, keptDays = null;
 // A number of days kept to 1..365; anything that is not a number keeps the current choice
 function clampDays(v) {
   v = String(v).trim() === "" ? NaN : Math.round(Number(v));
   return isFinite(v) ? Math.min(MAX_DAYS, Math.max(MIN_DAYS, v)) : DAYS;
 }
-try { var keptDays = localStorage.getItem("gitreflector.stats-days"); if (keptDays) DAYS = clampDays(keptDays); } catch (e) {}
+try { keptDays = localStorage.getItem("gitreflector.stats-days"); if (keptDays) DAYS = clampDays(keptDays); } catch (e) {}
+// Once data.json is read: the cap, and the choice kept to it
+function useCap(cap) {
+  cap = Math.round(Number(cap));
+  MAX_DAYS = isFinite(cap) && cap >= MIN_DAYS ? cap : 365;
+  DEFAULT_DAYS = Math.min(14, MAX_DAYS);
+  DAYS = DEFAULT_DAYS;
+  if (keptDays) DAYS = clampDays(keptDays);
+  rangeInput.max = MAX_DAYS;
+  rangeInput.setAttribute("aria-label", "Days, from 1 to " + MAX_DAYS);
+  document.getElementById("range-cap").textContent = "(up to " + (MAX_DAYS === 1 ? "1 day" : MAX_DAYS + " days") + ")";
+  range.querySelectorAll("button[data-days]").forEach(function (b) { b.hidden = Number(b.dataset.days) > MAX_DAYS; });
+  showRange();
+}
 function lastDays() { return DAYS === 1 ? "the last 24 hours" : "the last " + DAYS + " days"; }
 
 function charts() {
@@ -474,6 +489,7 @@ function load() {
     document.getElementById("loading").hidden = true;
     if (!d || !d.counts) { document.getElementById("none").hidden = false; return; }
     data = d;
+    useCap((d.history || {}).days);
     show();
     document.getElementById("page").hidden = false;
     lastWidth = document.body.clientWidth;
@@ -526,7 +542,7 @@ pick.addEventListener("click", function (e) {
 pressed();
 pick.hidden = false;
 
-// The charts' range: a preset button or any number of days from 1 to 365
+// The charts' range: a preset button or any number of days from 1 to the site's cap
 var range = document.getElementById("range"), rangeInput = document.getElementById("range-days");
 function showRange() {
   rangeInput.value = DAYS;
@@ -534,6 +550,7 @@ function showRange() {
 }
 function setDays(v) {
   DAYS = clampDays(v);
+  keptDays = DAYS === DEFAULT_DAYS ? null : String(DAYS);
   try {
     if (DAYS === DEFAULT_DAYS) localStorage.removeItem("gitreflector.stats-days");
     else localStorage.setItem("gitreflector.stats-days", String(DAYS));

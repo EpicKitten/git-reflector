@@ -18,8 +18,8 @@ A minimal, read-only mirror of public repositories from any git host.
   forks, kept after the host loses them (from GitHub, Forgejo and Gitea, Codeberg included)
 - **Stats page** (`/stats/`): repo counts, sizes, the latest commit, repos added and
   removed most recently, the last sync and the busiest repos, with charts of new commits
-  per day, failed repos per sync, repo count and size over 1 to 365 days (14 unless the
-  visitor picks another), how recent each
+  per day, failed repos per sync, repo count and size over the last 14 days, or any range
+  the visitor picks up to `STATS_HISTORY_DAYS` (365 unless set), how recent each
   repo's newest commit is and how big the repos are
 
 There is no database and no build step. Only nginx runs all the time; everything else
@@ -459,6 +459,7 @@ already there, even an empty or commented-out one, and leaves `DOMAIN` and `SCHE
 | `GITHUB_MAX_MINUTES` | `15` | longest a repo archive run may take |
 | `FORK_RESCUE` | `5` | forks fetched when a repo disappears (`0` = off) |
 | **Updates** | | |
+| `STATS_HISTORY_DAYS` | `365` | days of history the stats page keeps for its charts (1 to 3650); visitors can't pick a longer range, and lowering it deletes the older history |
 | `AUTO_UPDATE` | `1` | update git-reflector from its repository before every sync |
 | `DOCTOR_BEFORE_UPDATE` | `1` | run `gitreflector-doctor --quick` before each update and log what it finds (never stops the update) |
 
@@ -1015,11 +1016,13 @@ The stats page's data comes from `bin/gitreflector-stats` after the tree build. 
 `SYNC_JOBS` mirrors at once, takes only ref names from each (no objects), and keeps each
 branch tip's commit date in `$STATE_DIR/stats/heads.json`, so only new tips are read again.
 Each run adds a line to `$STATE_DIR/stats/history.tsv` (repos, size, the last sync's
-result, new commits since the run before), kept for about a year, which the page's charts
-are drawn from. The first run fills in up to a year of new commits from the sync's event
-log; the other charts fill in hour by hour from then on. The page shows the last 14 days by
-default; visitors can pick anything from 1 to 365 days, and the choice is kept in their
-browser (localStorage `gitreflector.stats-days`).
+result, new commits since the run before), kept for `STATS_HISTORY_DAYS` days (365 unless
+set; older lines are dropped), which the page's charts are drawn from. The first run fills in
+that many days of new commits from the sync's event log, as far back as it goes; the other
+charts fill in hour by hour from then on. The page shows the last 14 days by default;
+visitors can pick anything from 1 day to `STATS_HISTORY_DAYS`, never more (data.json holds
+nothing older), and the choice is kept in their browser (localStorage
+`gitreflector.stats-days`).
 
 ## Warrant canary and `/.well-known/`
 

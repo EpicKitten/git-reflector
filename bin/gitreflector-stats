@@ -43,11 +43,10 @@ KEEP_CHANGES = 1000
 PROGRESS_EVERY = 30
 # A commit dated further ahead than this is a wrong clock, not the latest commit
 FUTURE = 86400
-# history.tsv keeps this many lines: a bit over a year of hourly runs
-KEEP_HISTORY = 400 * 24
-# The charts can show up to this many days (the page picks how many, 14 by default): new
-# commits by the hour, every sync, and the repo count and size
-CHART_DAYS, RUN_DAYS, GROWTH_DAYS = 365, 365, 365
+# How many days of history.tsv are kept, and the most the charts can show (new commits by
+# the hour, every sync, the repo count and size): STATS_HISTORY_DAYS, 365 unless it is set,
+# kept between these limits. The page picks how many of them to show, 14 by default.
+HISTORY_DAYS, MIN_HISTORY_DAYS, MAX_HISTORY_DAYS = 365, 1, 3650
 # The repo count and size charts keep one point a day, but every run's point from this
 # many days back, so a new install has a line after its second run instead of next day
 GROWTH_HOURLY_DAYS = 2
@@ -84,7 +83,8 @@ def clean(text):
 def config():
     """Settings from config.env, read the way the shell scripts read it."""
     path = os.environ.get("GITREFLECTOR_CONFIG", "/etc/gitreflector/config.env")
-    names = ["MIRROR_ROOT", "STATE_DIR", "TREE_ROOT", "TORRENT_ROOT", "ARCHIVE_ROOT", "REPO_LIST", "CGIT_URL", "DOMAIN", "SYNC_JOBS"]
+    names = ["MIRROR_ROOT", "STATE_DIR", "TREE_ROOT", "TORRENT_ROOT", "ARCHIVE_ROOT", "REPO_LIST", "CGIT_URL", "DOMAIN", "SYNC_JOBS",
+             "STATS_HISTORY_DAYS"]
     script = 'set -a; . "$1" >/dev/null; shift; for n; do printf "%s=%s\\0" "$n" "${!n}"; done'
     bash = shutil.which("bash") or "bash"
     out = subprocess.run([bash, "-c", script, "config", path, *names], capture_output=True, check=True).stdout
@@ -106,7 +106,19 @@ def config():
         "blocklist": etc / "blocklist.txt",
         # Mirrors read at once: as many as the sync fetches at once
         "jobs": max(1, int(c["SYNC_JOBS"])) if (c.get("SYNC_JOBS") or "").isdigit() else 8,
+        "days": history_days(c.get("STATS_HISTORY_DAYS", "")),
     }
+
+
+def history_days(value):
+    """STATS_HISTORY_DAYS as a whole number of days within the limits; 365 when it is unset
+    or not a number."""
+    value = (value or "").strip()
+    if not value.isdigit():
+        if value:
+            log(f"WARN STATS_HISTORY_DAYS={value!r} is not a whole number of days: using {HISTORY_DAYS}")
+        return HISTORY_DAYS
+    return min(MAX_HISTORY_DAYS, max(MIN_HISTORY_DAYS, int(value)))
 
 
 def site_cgit(url, domain):
@@ -307,8 +319,12 @@ def track_history(cfg, log_rows, now, repos, size, run):
 
     A line: time, repos, bytes mirrored (or -), the last sync's start, how many repos it
     checked and how many failed (or - for each), and the new commits backed up since the
-    line before. The first run has no line before it: it fills in the last CHART_DAYS
-    days' commits from the sync's event log, as lines with nothing else known."""
+    line before. The first run has no line before it: it fills in the last cfg["days"]
+    days' commits from the sync's event log, as lines with nothing else known. Lines older
+    than cfg["days"] (and a day more, for whole days in any time zone) are dropped, and
+    nothing older goes to the page."""
+    days = cfg["days"]
+    oldest = now - (days + 1) * 86400
     path = cfg["work"] / "history.tsv"
     lines = []
     try:
@@ -327,12 +343,13 @@ def track_history(cfg, log_rows, now, repos, size, run):
         commits = sum(new_commits(log_rows, last, now).values())
     else:
         commits = 0
-        for hour, n in sorted(new_commits(log_rows, now - CHART_DAYS * 86400, now).items()):
+        for hour, n in sorted(new_commits(log_rows, now - days * 86400, now).items()):
             lines.append([iso(hour), "-", "-", "-", "-", "-", str(n)])
     r = run or {}
     lines.append([iso(now), field(repos), field(size), field(r.get("started")),
                   field(r.get("total")), field(r.get("failed")), str(commits)])
-    lines = lines[-KEEP_HISTORY:]
+    # Within the cap, and at most two lines an hour (an hourly sync, and any run by hand)
+    lines = [p for p in lines if unix(p[0]) >= oldest][-(days + 1) * 48:]
     try:
         tmp = path.with_name(".history.tsv.tmp")
         tmp.write_text("".join("\t".join(p) + "\n" for p in lines), "utf-8", newline="\n")
@@ -343,24 +360,25 @@ def track_history(cfg, log_rows, now, repos, size, run):
     def int_or_none(v):
         return int(v) if v.isdigit() else None
 
-    # New commits by the hour, for the last CHART_DAYS days (and a day more, so the page
-    # can count whole days in the visitor's own time zone)
+    # New commits by the hour, for the last `days` days (and a day more, so the page can
+    # count whole days in the visitor's own time zone)
     hours = Counter()
     growth, runs = {}, {}
     for p in lines:
         t = unix(p[0])
         n = int_or_none(p[6])
-        if n and t >= now - (CHART_DAYS + 1) * 86400:
+        if n and t >= oldest:
             hours[t - t % 3600] += n
         repos_n, bytes_n = int_or_none(p[1]), int_or_none(p[2])
-        if repos_n is not None and t >= now - GROWTH_DAYS * 86400:
+        if repos_n is not None and t >= now - days * 86400:
             recent = t >= now - GROWTH_HOURLY_DAYS * 86400
             growth[t if recent else t // 86400 * 86400] = [t, repos_n, bytes_n]   # else the day's last line
         started, total, failed = unix(p[3]), int_or_none(p[4]), int_or_none(p[5])
-        if started and total is not None and started >= now - RUN_DAYS * 86400:
+        if started and total is not None and started >= now - days * 86400:
             runs[started] = [started, total, failed or 0]   # the run's last line
     return {
-        "since": now - (CHART_DAYS + 1) * 86400,
+        "days": days,   # the cap: the page offers no more than this
+        "since": oldest,
         "first": unix(lines[0][0]) if lines else now,   # the oldest line: no chart goes back before it
         "commits": [[h, n] for h, n in sorted(hours.items())],
         "growth": [growth[d] for d in sorted(growth)],

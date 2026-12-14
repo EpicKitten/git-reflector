@@ -31,7 +31,8 @@
     </section>
 
     <!-- Charts: drawn by stats.js as SVG from data.json's history, ages and sizes -->
-    <!-- How far back the charts go: 1 to 365 days, 14 unless the visitor picks another -->
+    <!-- How far back the charts go: 1 day to the site's cap (STATS_HISTORY_DAYS, 365 unless
+         set), 14 unless the visitor picks another. stats.js hides presets over the cap. -->
     <form class="range" id="range" aria-label="Days the charts show">
       <span>Charts show the last</span>
       <span class="presets">
@@ -42,7 +43,7 @@
         <button type="button" data-days="90">90 days</button>
         <button type="button" data-days="365">365 days</button>
       </span>
-      <label>or <input type="number" id="range-days" min="1" max="365" step="1" value="14" inputmode="numeric" aria-label="Days, from 1 to 365"> days</label>
+      <label>or <input type="number" id="range-days" min="1" max="365" step="1" value="14" inputmode="numeric" aria-label="Days, from 1 to 365"> days <span id="range-cap"></span></label>
     </form>
     <div class="grid charts">
       <section class="card chart"><h2>New commits backed up</h2><p class="hint" id="commits-hint">Each day, over the last 14 days.</p><div class="plot" id="commits-chart"></div></section>
