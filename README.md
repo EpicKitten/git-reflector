@@ -399,6 +399,7 @@ commented-out one, and leaves `DOMAIN` and `SCHEME` to setup. Changes apply at t
 | `AUTO_TRIM` | `0` | `1` = `REPO_SOURCES` doesn't clone copies of repos already here, and new repos that turn out to be copies are retired after the next sync (see [trim](#gitreflector-admin)) |
 | `AUTO_REMOVE_BLOCKED` | `0` | `1` = after each sync, blocked repos still on disk are deleted for good, as `block --remove` does (see [block](#gitreflector-admin)); a run that would delete more than 100 deletes none |
 | `TRIM_ORIGINAL` | `1` | `trim` and `trim --auto` keep the original (the repo the others were forked from, per GitHub) over its forks, even with fewer commits; `0` = the most commits wins, as `trim --no-original` |
+| `TRIM_EACH_HOST` | `1` | `trim`, `trim --auto` and `gitreflector-add --trim` keep the best copy fetched from each git host, so the work is still fetched if one host fails; `0` = copies on other hosts are retired too, as `trim --any-host` |
 | **Sync** | | |
 | `SYNC_JOBS` | `8` | repos checked and fetched at once (and read at once by the stats step and by trim) |
 | `CHECK_FIRST` | `1` | ask the host for a repo's refs first (`git ls-remote`) and fetch only when they differ; `0` = fetch every repo every time |
@@ -620,7 +621,7 @@ sudo gitreflector-admin unsorted                          # repos in no category
 sudo gitreflector-admin check [--online]                  # problems in the lists
 sudo gitreflector-admin banner "Maintenance at 22:00 UTC" --warning --link https://example.com/status
 sudo gitreflector-admin banner --clear
-sudo gitreflector-admin trim [--apply|--pick] [--no-original] [--wait|--interrupt]   # copies of other repos
+sudo gitreflector-admin trim [--apply|--pick] [--no-original] [--any-host] [--wait|--interrupt]   # copies of other repos
 sudo gitreflector-admin attic                             # is all the work of retired copies kept?
 sudo gitreflector-admin attic --clean [-n] [--wait]       # ... and delete the copies where it is
 sudo gitreflector-admin block [-c malware]                # what is blocked, when and why
@@ -654,7 +655,13 @@ sudo gitreflector-admin config KEY VALUE                  # see Settings
   against each copy, and what decided the suggestion. Which is the original is only known
   when the repo archive has read from GitHub that another copy here is a fork of it; a known
   fork comes after the rest, and otherwise the most commits wins. `--no-original` (or `TRIM_ORIGINAL=0`, which `trim --auto` follows
-  too) leaves it out, so the most commits wins. For each other copy it fetches all its branches and tags into the
+  too) leaves it out, so the most commits wins. A copy is only retired when another copy
+  fetched from the same git host has its work: the best copy from each host stays, so if
+  the same work is mirrored from github.com and codeberg.org, both go on being fetched
+  should one host fail or delete it. The plan lists those as `stays`. `--any-host` (or
+  `TRIM_EACH_HOST=0`, which `trim --auto` and `gitreflector-add --trim` follow too)
+  retires them as well. Mirrors are named by owner and repo only, so the same owner/repo
+  on two hosts is still one mirror (see Git hosts). For each other copy it fetches all its branches and tags into the
   kept mirror under `refs/forks/<owner>/<repo>/` (and checks they arrived), comments it
   out of `repos.txt`, takes it out of `categories.txt`, moves its folder to
   `<MIRROR_ROOT>/.attic/` (`attic --clean` frees the space), and records it in

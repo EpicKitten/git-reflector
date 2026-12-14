@@ -41,6 +41,11 @@ install's config.env lacks, with their comment and default (`gitreflector-admin 
 needs new folders or nginx changes, add them to `update.sh` or `tools/install-tree.sh` so
 they are applied in place, and don't overwrite what the operator already has.
 
+**Every change goes on a new branch and through a pull request.** Start each piece of
+work on a fresh branch cut from the latest `main` (`git fetch` first), not on the branch
+of earlier work, even one already merged. Open a PR for it and let it be merged there.
+Never commit or push to `main` directly.
+
 ## Rules
 
 - **The name is git-reflector** in prose and on the pages. Commands, files, the
