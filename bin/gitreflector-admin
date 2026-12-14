@@ -36,7 +36,9 @@
   sudo gitreflector-admin trim --redirects              write the redirects again from moved.txt
   gitreflector-admin trim --auto                        with AUTO_TRIM=1, run by the hourly service
                                                         after each sync: retire new repos that are
-                                                        copies of repos already here
+                                                        copies of repos already here; with
+                                                        AUTO_REMOVE_BLOCKED=1, first delete what
+                                                        is blocked, as block --remove does
   sudo gitreflector-admin attic [owner/repo ...]        check the folders of copies trim retired:
                                                         is all their work in the kept mirrors?
   sudo gitreflector-admin attic --clean [-n] [--yes] [--wait] [owner/repo ...]
@@ -202,7 +204,7 @@ URL = re.compile(r"(?:https?://|git@)\S+")
 
 def config():
     path = os.environ.get("GITREFLECTOR_CONFIG", "/etc/gitreflector/config.env")
-    names = ["REPO_LIST", "CATEGORIES", "TORRENT_ROOT", "MIRROR_ROOT", "STATE_DIR", "TREE_ROOT", "ARCHIVE_ROOT", "AUTO_TRIM", "TRIM_ORIGINAL", "SYNC_JOBS", "REPO_SOURCES"]
+    names = ["REPO_LIST", "CATEGORIES", "TORRENT_ROOT", "MIRROR_ROOT", "STATE_DIR", "TREE_ROOT", "ARCHIVE_ROOT", "AUTO_TRIM", "AUTO_REMOVE_BLOCKED", "TRIM_ORIGINAL", "SYNC_JOBS", "REPO_SOURCES"]
     script = 'set -a; . "$1" >/dev/null; shift; for n; do printf "%s=%s\\0" "$n" "${!n}"; done'
     out = subprocess.run([shutil.which("bash") or "bash", "-c", script, "config", path, *names],
                          capture_output=True, check=True).stdout
@@ -216,6 +218,8 @@ def config():
         "gone": Path(c.get("STATE_DIR") or "/var/lib/gitreflector") / "gone",
         "pending": Path(c.get("STATE_DIR") or "/var/lib/gitreflector") / "trim-pending",
         "auto_trim": (c.get("AUTO_TRIM") or "0").strip() == "1",
+        # Delete blocked repos from disk after each sync, as block --remove does (off by default)
+        "auto_remove_blocked": (c.get("AUTO_REMOVE_BLOCKED") or "0").strip() == "1",
         # Keep the original over its forks, in every trim and --auto (0 = trim --no-original)
         "trim_original": (c.get("TRIM_ORIGINAL") or "1").strip() != "0",
         # How many mirrors trim reads or folds at once (the sync's setting)
@@ -2356,6 +2360,61 @@ def trim_auto(cfg):
     return 1 if failed else 0
 
 
+# AUTO_REMOVE_BLOCKED deletes nothing in a run that would take more repos than this at once:
+# a slip in blocklist.txt (owner/* for the wrong owner) shouldn't empty the mirror on its own
+AUTO_REMOVE_MAX = 100
+
+
+def remove_blocked_auto(cfg):
+    """AUTO_REMOVE_BLOCKED=1: run by the hourly service after the sync, before trim --auto.
+    Deletes, for good, every repo blocklist.txt covers that is still on disk, as block
+    --remove does, and comments out their repos.txt lines as block does. It waits for the
+    next hour while the tree view, the torrent or a gitreflector-admin task may be reading the
+    mirrors, and deletes nothing when a run would take more than AUTO_REMOVE_MAX repos."""
+    if not cfg["auto_remove_blocked"]:
+        return 0
+    blocks = read_blocks(cfg["blocklist"])
+    rules = [b.rule for b in blocks if b.rule and b.rule != (None, "*", "*")]
+    if not rules:
+        return 0
+    found, holders = removal_plan(cfg, rules)
+    if not found and not holders:
+        return 0
+    what = plural(len(found), "blocked repo", "blocked repos")
+    if shutil.which("systemctl") and unit_running("gitreflector-publish.service") is not None:
+        print(f"remove blocked: {what} on disk; the tree view and stats are still being made, so deleting next hour", flush=True)
+        return 0
+    if torrent_snapshotting(cfg):
+        print(f"remove blocked: {what} on disk; the torrent is still making its snapshot, so deleting next hour", flush=True)
+        return 0
+    if not admin_lock_free(cfg):
+        print(f"remove blocked: {what} on disk; a gitreflector-admin task is running, so deleting next hour", flush=True)
+        return 0
+    if len(found) > AUTO_REMOVE_MAX:
+        print(f"remove blocked: {what} on disk, more than the {AUTO_REMOVE_MAX} AUTO_REMOVE_BLOCKED deletes at once; "
+              "nothing deleted. Check blocklist.txt, then delete them with: "
+              "sudo gitreflector-admin block --remove ENTRY (block lists the entries)", flush=True)
+        return 1
+    stamp = time.strftime("%Y-%m-%dT%H:%MZ", time.gmtime())
+    print(f"remove blocked: deleting {what} for good (AUTO_REMOVE_BLOCKED=1)", flush=True)
+    # Their repos.txt lines are commented out, as block does, so check doesn't flag them
+    lines = cfg["repos"].read_text("utf-8").splitlines() if cfg["repos"].is_file() else []
+    froze = 0
+    for n, url, _, active in read_repos(cfg["repos"]):
+        if active and any(covers(rule, url) for rule in rules):
+            lines[n - 1] = f"# {lines[n - 1].strip()}   # blocked {stamp[:10]}"
+            froze += 1
+            print(f"freeze   repos.txt line {n}: {url}", flush=True)
+    if froze:
+        with open(cfg["repos"], "w", encoding="utf-8", newline="\n") as f:
+            f.write("\n".join(lines) + "\n")
+    failed = remove_repos(cfg, found, holders, stamp[:10])
+    print(f"remove blocked: {plural(len(found), 'repo', 'repos')} deleted"
+          + (f", {plural(failed, 'step', 'steps')} failed (above)" if failed else "")
+          + ". The torrent snapshot keeps them until the next one.", flush=True)
+    return 1 if failed else 0
+
+
 def trim_auto_run(cfg, path, pending, now):
     """The work of trim_auto, once it knows there are new repos: returns (retired, failed,
     {low: (name, since)} still pending)."""
@@ -2429,9 +2488,15 @@ def cmd_trim(cfg, args):
         return 0 if write_redirects(cfg) else 1
     if args == ["--auto"]:
         # Hourly, with AUTO_TRIM on or off: repos.txt is edited by hand too, so its public
-        # copy is written here, after any trimming
+        # copy is written here, after any trimming. Blocked repos go first (AUTO_REMOVE_BLOCKED),
+        # so trim never folds one into a mirror that stays.
         try:
-            return trim_auto(cfg)
+            try:
+                removed = remove_blocked_auto(cfg)
+            except Exception as e:   # trim still runs
+                print(f"PROBLEM  remove blocked: {e}", flush=True)
+                removed = 1
+            return trim_auto(cfg) or removed
         finally:
             publish_repos(cfg)
     original = "--original" in args or (cfg["trim_original"] and "--no-original" not in args)

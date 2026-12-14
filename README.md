@@ -397,6 +397,7 @@ commented-out one, and leaves `DOMAIN` and `SCHEME` to setup. Changes apply at t
 | `SCREEN_PASS_STARS` | `100` | a new repo with this many stars skips the README and substance rules; `0` = none skip |
 | `SCREEN_LURES` | `1` | turn away names and descriptions that promise a download; `0` = off |
 | `AUTO_TRIM` | `0` | `1` = `REPO_SOURCES` doesn't clone copies of repos already here, and new repos that turn out to be copies are retired after the next sync (see [trim](#gitreflector-admin)) |
+| `AUTO_REMOVE_BLOCKED` | `0` | `1` = after each sync, blocked repos still on disk are deleted for good, as `block --remove` does (see [block](#gitreflector-admin)); a run that would delete more than 100 deletes none |
 | `TRIM_ORIGINAL` | `1` | `trim` and `trim --auto` keep the original (the repo the others were forked from, per GitHub) over its forks, even with fewer commits; `0` = the most commits wins, as `trim --no-original` |
 | **Sync** | | |
 | `SYNC_JOBS` | `8` | repos checked and fetched at once (and read at once by the stats step and by trim) |
@@ -450,7 +451,8 @@ sudo gitreflector-doctor --quick                           # only: are the basic
 
 A run is: the self-update (only with new commits upstream), `REPO_SOURCES`, the sync
 (`SYNC_JOBS` repos at once, skipping those whose refs haven't changed),
-`trim --auto` (with `AUTO_TRIM=1`), and cgit's groups and Idle dates
+`trim --auto` (deleting blocked repos first with `AUTO_REMOVE_BLOCKED=1`, then
+retiring copies with `AUTO_TRIM=1`), and cgit's groups and Idle dates
 (`gitreflector-tree --cgit`, a few seconds). cgit reads the mirrors directly, so it is up
 to date when the run ends. It then starts `gitreflector-publish.service`: the
 repo archive (repos that are due), the tree view and the stats page; and, in a new
@@ -707,6 +709,11 @@ sudo gitreflector-admin config KEY VALUE                  # see Settings
   question, `-n` only lists), and waits for a running sync (see below). The tree view drops it at the
   next build; the torrent snapshot keeps it until the next one, and torrents already
   published can't be changed.
+  - With `AUTO_REMOVE_BLOCKED=1` the hourly run does this on its own, after the sync, for
+    every blocked repo still on disk, so `block` alone is enough. It skips the hour while
+    the tree view, the torrent snapshot or an admin task is running, and deletes nothing
+    when it would take more than 100 repos at once (a slip in `blocklist.txt`); run
+    `block --remove` by hand for those. It is off by default.
 - **Screen** (`screen`) runs [Repo Screening](#repo-screening)'s rules over the repos
   already mirrored (repos added by hand included) and asks about each repo it would have
   turned away: its name, a short description, stars and forks, its first and last

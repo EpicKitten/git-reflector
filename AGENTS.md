@@ -75,7 +75,9 @@ they are applied in place, and don't overwrite what the operator already has.
   such a folder only after checking that all its refs are in the kept mirror, and asking
   them to type yes; `gitreflector-admin block --remove` deletes
   repos the operator names, for good, after showing what goes and asking them to type yes.
-  Nothing that runs on its own (the hourly jobs, `trim --auto`, `--sources`) may delete.
+  Nothing that runs on its own (the hourly jobs, `trim --auto`, `--sources`) may delete,
+  with one exception the operator turns on: `AUTO_REMOVE_BLOCKED=1` (off by default) has
+  `trim --auto` delete blocked repos as `block --remove` would, capped per run.
 - **Not only GitHub.** The mirror works with any host that serves
   `https://<host>/<owner>/<repo>`. Text that users see says "git host", not "GitHub".
   The exception is something that really is about GitHub: its token, its API limits and
