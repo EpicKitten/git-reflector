@@ -17,7 +17,8 @@ the next sync, so anything in them must cope with mirrors changing underneath; t
 a per-repo lock (`$STATE_DIR/locks/<owner>@<repo>.lock`, flock) around fetching and linking.
 
 - `bin/`: the hourly jobs, and the admin commands (`gitreflector-add`, `gitreflector-admin`,
-  `gitreflector-doctor`). Bash (`gitreflector-sync`, `gitreflector-torrent`, `gitreflector-publish`) and
+  `gitreflector-doctor`, `gitreflector-links`). Bash (`gitreflector-sync`, `gitreflector-torrent`,
+  `gitreflector-publish`, `gitreflector-doctor`, `gitreflector-links`) and
   Python 3 with the standard library only (`gitreflector-tree`, `gitreflector-github`,
   `gitreflector-stats`).
 - `web/`: the homepage. `tree/`: tree view, timeline and contributors pages.
@@ -104,7 +105,7 @@ Never commit or push to `main` directly.
 There is no test suite. Before committing:
 
 ```sh
-for f in bin/gitreflector-sync bin/gitreflector-torrent bin/gitreflector-publish bin/gitreflector-doctor update.sh setup*.sh onboard.sh tools/*.sh; do bash -n "$f"; done
+for f in bin/gitreflector-sync bin/gitreflector-torrent bin/gitreflector-publish bin/gitreflector-doctor bin/gitreflector-links update.sh setup*.sh onboard.sh tools/*.sh; do bash -n "$f"; done
 python3 -B -m py_compile bin/gitreflector-tree bin/gitreflector-github bin/gitreflector-stats bin/gitreflector-add bin/gitreflector-admin tools/nginx-well-known.py cgit/gitreflector-highlight cgit/gitreflector-about cgit/gitreflector-commit
 node --check tree/*.js archive/archive.js stats/stats.js
 ```

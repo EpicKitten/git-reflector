@@ -91,7 +91,7 @@ for mode in "" --tools; do
         break
     fi
 done
-install -m 755 bin/gitreflector-sync bin/gitreflector-github bin/gitreflector-torrent bin/gitreflector-tree bin/gitreflector-stats bin/gitreflector-publish bin/gitreflector-doctor bin/gitreflector-add bin/gitreflector-admin /usr/local/bin/
+install -m 755 bin/gitreflector-sync bin/gitreflector-github bin/gitreflector-torrent bin/gitreflector-tree bin/gitreflector-stats bin/gitreflector-publish bin/gitreflector-doctor bin/gitreflector-add bin/gitreflector-admin bin/gitreflector-links /usr/local/bin/
 # cgit's filters: file pages in colour, READMEs on the about page, links in commit
 # messages (/etc/cgitrc names them)
 install -d /usr/local/lib/gitreflector
