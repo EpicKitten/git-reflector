@@ -45,9 +45,9 @@ PROGRESS_EVERY = 30
 FUTURE = 86400
 # history.tsv keeps this many lines: a bit over a year of hourly runs
 KEEP_HISTORY = 400 * 24
-# The charts show new commits per day for this many days, the syncs of this many days, and
-# the repo count and size for this many days
-CHART_DAYS, RUN_DAYS, GROWTH_DAYS = 30, 7, 365
+# The charts can show up to this many days (the page picks how many, 14 by default): new
+# commits by the hour, every sync, and the repo count and size
+CHART_DAYS, RUN_DAYS, GROWTH_DAYS = 365, 365, 365
 # The repo count and size charts keep one point a day, but every run's point from this
 # many days back, so a new install has a line after its second run instead of next day
 GROWTH_HOURLY_DAYS = 2
@@ -361,6 +361,7 @@ def track_history(cfg, log_rows, now, repos, size, run):
             runs[started] = [started, total, failed or 0]   # the run's last line
     return {
         "since": now - (CHART_DAYS + 1) * 86400,
+        "first": unix(lines[0][0]) if lines else now,   # the oldest line: no chart goes back before it
         "commits": [[h, n] for h, n in sorted(hours.items())],
         "growth": [growth[d] for d in sorted(growth)],
         "runs": [runs[s] for s in sorted(runs)],

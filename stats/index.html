@@ -31,11 +31,24 @@
     </section>
 
     <!-- Charts: drawn by stats.js as SVG from data.json's history, ages and sizes -->
+    <!-- How far back the charts go: 1 to 365 days, 14 unless the visitor picks another -->
+    <form class="range" id="range" aria-label="Days the charts show">
+      <span>Charts show the last</span>
+      <span class="presets">
+        <button type="button" data-days="1">1 day</button>
+        <button type="button" data-days="7">7 days</button>
+        <button type="button" data-days="14">14 days</button>
+        <button type="button" data-days="30">30 days</button>
+        <button type="button" data-days="90">90 days</button>
+        <button type="button" data-days="365">365 days</button>
+      </span>
+      <label>or <input type="number" id="range-days" min="1" max="365" step="1" value="14" inputmode="numeric" aria-label="Days, from 1 to 365"> days</label>
+    </form>
     <div class="grid charts">
-      <section class="card chart"><h2>New commits backed up</h2><p class="hint" id="commits-hint">Each day, over the last 30 days.</p><div class="plot" id="commits-chart"></div></section>
-      <section class="card chart"><h2>Failed repos in each sync</h2><p class="hint" id="runs-hint">Repos a sync could not update, over the last 7 days. Most often their git host was down for a while.</p><div class="plot" id="runs-chart"></div></section>
-      <section class="card chart"><h2>Repositories</h2><p class="hint">How many are backed up, over the last year.</p><div class="plot" id="repos-chart"></div></section>
-      <section class="card chart"><h2>Size mirrored</h2><p class="hint">Code and release files, over the last year.</p><div class="plot" id="size-chart"></div></section>
+      <section class="card chart"><h2>New commits backed up</h2><p class="hint" id="commits-hint">Each day, over the last 14 days.</p><div class="plot" id="commits-chart"></div></section>
+      <section class="card chart"><h2>Failed repos in each sync</h2><p class="hint" id="runs-hint">Repos a sync could not update, over the last 14 days. Most often their git host was down for a while.</p><div class="plot" id="runs-chart"></div></section>
+      <section class="card chart"><h2>Repositories</h2><p class="hint" id="repos-hint">How many are backed up, over the last 14 days.</p><div class="plot" id="repos-chart"></div></section>
+      <section class="card chart"><h2>Size mirrored</h2><p class="hint" id="size-hint">Code and release files, over the last 14 days.</p><div class="plot" id="size-chart"></div></section>
     </div>
 
     <div class="grid">
