@@ -179,7 +179,7 @@ config only knows the settings in the repository's config.env (installed as
 config.env lacks is added with its comment. config --fill adds every setting it lacks at
 once, with its default, and lays the file out as the repository's is: its settings in that
 order under their current comments, settings of your own at the end, the old file kept as
-config.env.old. Values already there are never changed (it checks bash reads each back the
+config.env.old-<UTC time> (the 5 newest are kept). Values already there are never changed (it checks bash reads each back the
 same before writing). Settings that setup also writes into nginx,
 cgit and the service (DOMAIN, SCHEME, the folders, REPO_LIST, SEED_WITH_TRANSMISSION)
 are changed by running setup again, not here.
@@ -1743,6 +1743,8 @@ def config_fill(path, text, lines, have, known):
     return 0
 
 
+# How many copies of config.env as it was before a tidy are kept (config.env.old-<UTC time>)
+KEEP_OLD_CONFIGS = 5
 OWN_SETTINGS = "# Settings git-reflector's config.env doesn't have, kept as they were"
 
 
@@ -1860,7 +1862,7 @@ def write_tidy(path, text, tidy, have, known, missing):
         print(f"left {path} in its own order: laid out tidily, bash would read "
               f"{', '.join(changed[:5]) or 'it'} differently")
         return None
-    old = path.with_name(path.name + ".old")
+    old = path.with_name(f"{path.name}.old-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}")
     old.write_text(text, "utf-8", newline="\n")
     st = path.stat()
     os.chmod(old, st.st_mode & 0o7777)
@@ -1873,6 +1875,9 @@ def write_tidy(path, text, tidy, have, known, missing):
     if effective(path, "DOMAIN") is None:   # bash can't read it any more: put it back
         path.write_text(text, "utf-8", newline="\n")
         die(f"{path} didn't read back cleanly when tidied; it's as it was")
+    # Only the newest few copies are kept (the names sort by time)
+    for stale in sorted(path.parent.glob(f"{path.name}.old-*"))[:-KEEP_OLD_CONFIGS]:
+        stale.unlink(missing_ok=True)
     for key in missing:
         k = known[key]
         print(f"added {key}={unquote(k['value'])}" if k["on"] else f"added {key} (commented out, as in the example)")

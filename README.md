@@ -365,9 +365,9 @@ setting new since your `config.env` was written, with its comment and default, a
 which it added. It also tidies the file: settings go in the order of the repository's
 `config.env`, each under its current comment, and settings of your own (ones git-reflector
 doesn't have) go at the end with their comments. Before writing, it checks that bash reads
-every setting back with the same value; the file as it was is kept as `config.env.old`.
+every setting back with the same value; the file as it was is kept as `config.env.old-<UTC time>`, and the 5 newest of those are kept.
 Comments of your own above git-reflector's settings are not kept (they are in
-`config.env.old`). A file with lines that are neither settings nor comments (bash code, a
+the `config.env.old-*` copies). A file with lines that are neither settings nor comments (bash code, a
 value over several lines) is left in its own order. It never changes a value that is
 already there, even an empty or commented-out one, and leaves `DOMAIN` and `SCHEME` to setup. Changes apply at the next hourly run, with these exceptions:
 
