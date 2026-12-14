@@ -65,6 +65,14 @@ function size(b) {
   while (b >= 1024 && i < u.length - 1) { b /= 1024; i++; }
   return (i ? b.toFixed(b < 10 ? 1 : 0) : b) + " " + u[i];
 }
+// Sizes on a chart's axis, all in one unit and with the decimals that tell the lines apart
+function sizeAxis(yTicks) {
+  var u = ["B", "KB", "MB", "GB", "TB"], i = 0, top = yTicks[yTicks.length - 1];
+  while (top >= 1024 && i < u.length - 1) { top /= 1024; i++; }
+  var unit = Math.pow(1024, i), step = (yTicks[1] - yTicks[0]) / unit;
+  var dec = step >= 1 || !i ? 0 : Math.min(3, Math.ceil(-Math.log10(step) - 1e-9));
+  return function (v) { return (v / unit).toFixed(dec) + " " + u[i]; };
+}
 // A time as "3 h ago", with the exact time on hover
 function when(v) {
   var d = date(v);
@@ -226,8 +234,13 @@ function trend(box, name, points, opts) {
   var pad = (hi - lo) * 0.1 || Math.max(1, hi * 0.05), w0 = Math.max(240, box.clientWidth);
   var t0 = points[0][0].getTime(), t1 = points[points.length - 1][0].getTime();
   var xs = function (t) { return PAD.left + (t - t0) / (t1 - t0) * (w0 - PAD.left - PAD.right); };
-  var f = frame(box, name, ticks(Math.max(0, lo - pad), hi + pad, opts.bytes), opts.axis,
-    [[PAD.left, day(points[0][0]), "start"], [w0 - PAD.right, day(points[points.length - 1][0]), "end"]]);
+  // A point shares its day with another (the recent hourly ones): show its time as well
+  var seen = {};
+  points.forEach(function (p) { var k = day(p[0]); seen[k] = (seen[k] || 0) + 1; });
+  var at = function (d) { return seen[day(d)] > 1 ? day(d) + " " + hm(d) : day(d); };
+  var yt = ticks(Math.max(0, lo - pad), hi + pad, opts.bytes);
+  var f = frame(box, name, yt, opts.bytes ? sizeAxis(yt) : opts.axis,
+    [[PAD.left, at(points[0][0]), "start"], [w0 - PAD.right, at(points[points.length - 1][0]), "end"]]);
   var xy = points.map(function (p) { return [xs(p[0].getTime()), f.y(p[1])]; });
   var line = xy.map(function (q, i) { return (i ? "L" : "M") + q[0].toFixed(1) + "," + q[1].toFixed(1); }).join("");
   f.root.append(svg("path", { class: "wash", d: line + "L" + xy[xy.length - 1][0] + "," + f.base + "L" + xy[0][0] + "," + f.base + "Z" }));
@@ -243,10 +256,10 @@ function trend(box, name, points, opts) {
   }, function (i) {
     cross.setAttribute("x1", xy[i][0]); cross.setAttribute("x2", xy[i][0]); cross.setAttribute("visibility", "visible");
     dot.setAttribute("cx", xy[i][0]); dot.setAttribute("cy", xy[i][1]); dot.setAttribute("visibility", "visible");
-    return [dot, opts.value(points[i][1]), day(points[i][0]) + " " + zone(points[i][0])];
+    return [dot, opts.value(points[i][1]), at(points[i][0]) + " " + zone(points[i][0])];
   }, function () { cross.setAttribute("visibility", "hidden"); dot.setAttribute("visibility", "hidden"); });
   box.append(f.root);
-  table(box, ["Day", opts.head], points.map(function (p) { return [day(p[0]), opts.value(p[1])]; }));
+  table(box, ["Day", opts.head], points.map(function (p) { return [at(p[0]), opts.value(p[1])]; }));
 }
 
 // Bars like the git hosts list: a label, a number and a bar for each
