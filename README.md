@@ -639,7 +639,7 @@ sudo gitreflector-admin categories                        # each category and it
 sudo gitreflector-admin categories add tools "Asset & file tools" 🧰
 sudo gitreflector-admin categories up tools 2             # also: down, top, bottom
 sudo gitreflector-admin categories auto [--apply|--pick]  # categories for repos in none
-sudo gitreflector-admin categories import [-n] FILE       # replace categories.txt
+sudo gitreflector-admin categories import [-n] [--no-regroup] FILE   # replace categories.txt
 sudo gitreflector-admin move tools owner/repo owner/other # put repos in a category
 sudo gitreflector-admin unsorted                          # repos in no category
 sudo gitreflector-admin check [--online]                  # problems in the lists
@@ -665,7 +665,8 @@ sudo gitreflector-admin config KEY VALUE                  # see Settings
   cgit follow at the next build. `auto` suggests a category for each repo in none, from
   its forks and copies or a name match (name matches are only suggested); `--apply`
   writes them all, `--pick` asks for each. `import` checks a new file first, shows what
-  changes, keeps a `.bak` and regroups cgit at once.
+  changes, keeps a `.bak` and regroups cgit at once (`--no-regroup` leaves that to the
+  next hourly build).
 - **Check** finds what would break the sync or build: unreadable addresses, repos listed
   twice or from two hosts, ignored category lines, repos in two categories or in a
   category but not the list, blocked repos still listed. It exits 1 on a problem, for
