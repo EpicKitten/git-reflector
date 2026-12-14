@@ -5,6 +5,7 @@
 #   sudo gitreflector-links > links.tsv     # every mirror, progress on the terminal
 #   sudo gitreflector-links -q > links.tsv  # no progress, only the summary at the end
 #   sudo gitreflector-links --all           # also links to repos already in the list
+#   sudo gitreflector-links --links         # also every link (scheme://...) in each README
 #
 # Output: one line per find, tab-separated: repo, kind, what was found.
 #   chat  a chat or community link: Discord, Telegram, Fluxer, Matrix, Revolt, Guilded,
@@ -12,18 +13,20 @@
 #   host  another place for the code: Codeberg, GitLab, a self-hosted git site,
 #         Radicle, an .onion or .i2p address
 #   note  a README line about backups, mirrors, takedowns or a move
+#   link  with --links: every scheme://... link, whatever it points at, none left out
 # It reads the README at the top of each mirror's default branch straight from git, so
 # it puts no load on the website. It only reads. Links to this site, and to repos already
 # in the repo list, are left out (--all keeps them). Email addresses are never printed.
 set -euo pipefail
 
 CONFIG=${GITREFLECTOR_CONFIG:-/etc/gitreflector/config.env}
-quiet=0 all=0
+quiet=0 all=0 links=0
 for arg in "$@"; do case "$arg" in
     -q|--quiet) quiet=1 ;;
     --all) all=1 ;;
-    -h|--help) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
-    *) echo "usage: $0 [-q] [--all]" >&2; exit 2 ;;
+    --links) links=1 ;;
+    -h|--help) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) echo "usage: $0 [-q] [--all] [--links]" >&2; exit 2 ;;
 esac; done
 
 MIRROR_ROOT=/srv/git/mirrors REPO_LIST=/etc/gitreflector/repos.txt DOMAIN=
@@ -35,6 +38,7 @@ q="[^][ )>\"'\`]+"   # the rest of a link, up to a space, bracket or quote
 chat_re="discord(app)?\.(gg|com/invite)/[A-Za-z0-9_-]+|(t|telegram)\.me/[A-Za-z0-9_+/-]+|fluxer\.(gg|com)/[A-Za-z0-9_/-]+|matrix\.to/#/$q|(rvlt\.gg|revolt\.chat)/[A-Za-z0-9_/-]+|guilded\.gg/[A-Za-z0-9_/-]+|signal\.(group|me)/$q|chat\.whatsapp\.com/[A-Za-z0-9]+|reddit\.com/r/[A-Za-z0-9_]+|(twitter|x)\.com/[A-Za-z0-9_]+|youtube\.com/$q|youtu\.be/[A-Za-z0-9_-]+|rumble\.com/[A-Za-z0-9_./-]+|twitch\.tv/[A-Za-z0-9_]+|ircs?://$q|kick\.com/[A-Za-z0-9_]+|QQ ?(group|群)[^0-9]{0,12}[0-9]{5,12}"
 host_re='codeberg\.org/[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)?|gitlab\.com/[A-Za-z0-9_./-]+|rad:z[1-9A-HJ-NP-Za-km-z]{20,}|[a-z2-7]{56}\.onion|[A-Za-z0-9.-]+\.i2p|https?://(git|gitea|forgejo|code)\.[A-Za-z0-9.-]+(/[A-Za-z0-9_./-]+)?'
 note_re='backup|mirror|goes down|is (down|unavailable)|dmca|taken down|takedown|moved to|new home|invite-only'
+url_re="[A-Za-z][A-Za-z0-9+.-]*://[^][ )>\"'\`<]+"
 email_re='[[:alnum:]._%+-]+@[[:alnum:].-]+\.[[:alpha:]]{2,}'
 
 # host/owner/repo, lower case, for a link: no scheme, no .git, no trailing path
@@ -69,22 +73,23 @@ case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in
     *[Uu][Tt][Ff]-8*|*[Uu][Tt][Ff]8*) spin=(⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏) ;;
     *) spin=('|' '/' '-' '\') ;;
 esac
+linkcount() { [ "$links" = 1 ] && printf ', %d link' "$n_link"; return 0; }
 log() { if [ "$tty" = 1 ]; then printf '\r\033[K%s\n' "$*" >&2; else printf '%s\n' "$*" >&2; fi; }
 progress() {  # $1 = repos so far, $2 = the repo being read
     [ "$quiet" = 1 ] && return
     if [ "$tty" = 1 ]; then
-        printf '\r\033[K%s %d/%d (%d%%)  found: %d chat, %d host, %d note  %s' \
+        printf '\r\033[K%s %d/%d (%d%%)  found: %d chat, %d host, %d note%s  %s' \
             "${spin[$(( $1 % ${#spin[@]} ))]}" "$1" "$total" $(( $1 * 100 / (total ? total : 1) )) \
-            "$n_chat" "$n_host" "$n_note" "${2:0:50}" >&2
+            "$n_chat" "$n_host" "$n_note" "$(linkcount)" "${2:0:50}" >&2
     elif (( $1 % 50 == 0 )); then
-        log "$1/$total repos read; found $n_chat chat, $n_host host, $n_note note"
+        log "$1/$total repos read; found $n_chat chat, $n_host host, $n_note note$(linkcount)"
     fi
 }
 trap '[ "$tty" = 1 ] && printf "\r\033[K" >&2; echo "Stopped." >&2; exit 130' INT
 
 [ "$quiet" = 1 ] || log "Reading the READMEs of $total mirrors in $MIRROR_ROOT ..."
 start=$SECONDS
-read_=0 none=0 n_chat=0 n_host=0 n_note=0 i=0
+read_=0 none=0 n_chat=0 n_host=0 n_note=0 n_link=0 i=0
 for dir in "${dirs[@]}"; do
     i=$((i+1))
     repo=${dir#"$MIRROR_ROOT"/}; repo=${repo%.git}
@@ -100,6 +105,10 @@ for dir in "${dirs[@]}"; do
         out+=$(grep -oiE "$chat_re" <<< "$text" | sort -u | sed "s|^|$repo\tchat\t|" || true)$'\n'
         out+=$(grep -oiE "$host_re" <<< "$text" | sort -u | keep_host | sed "s|^|$repo\thost\t|" || true)$'\n'
         out+=$(grep -iE "$note_re" <<< "$text" | cut -c1-200 | sed "s|^|$repo\tnote\t|" || true)$'\n'
+        if [ "$links" = 1 ]; then   # trailing punctuation is the sentence's, not the link's
+            out+=$(grep -oE "$url_re" <<< "$text" | sed -E 's/[.,;:!?*_~]+$//' | sort -u \
+                | sed "s|^|$repo\tlink\t|" || true)$'\n'
+        fi
     done <<< "$files"
     out=$(sed '/^$/d' <<< "$out")
     [ -n "$out" ] || continue
@@ -107,10 +116,11 @@ for dir in "${dirs[@]}"; do
     c=$(grep -c $'\tchat\t' <<< "$out" || true)
     h=$(grep -c $'\thost\t' <<< "$out" || true)
     n=$(grep -c $'\tnote\t' <<< "$out" || true)
-    n_chat=$((n_chat+c)) n_host=$((n_host+h)) n_note=$((n_note+n))
-    [ "$quiet" = 1 ] || log "found in $repo: $c chat, $h host, $n note"
+    l=$(grep -c $'\tlink\t' <<< "$out" || true)
+    n_chat=$((n_chat+c)) n_host=$((n_host+h)) n_note=$((n_note+n)) n_link=$((n_link+l))
+    [ "$quiet" = 1 ] || log "found in $repo: $c chat, $h host, $n note$( [ "$links" = 1 ] && echo ", $l link" )"
 done
 
 [ "$tty" = 1 ] && [ "$quiet" = 0 ] && printf '\r\033[K' >&2
 log "Done in $((SECONDS-start))s: read $read_ READMEs ($none mirrors have none)."
-log "Found $n_chat chat links, $n_host other places for code, $n_note notes."
+log "Found $n_chat chat links, $n_host other places for code, $n_note notes$( [ "$links" = 1 ] && echo ", $n_link links in all" )."

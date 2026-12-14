@@ -806,6 +806,7 @@ With `-q` too, it shows only what is wrong.
 sudo gitreflector-links > links.tsv       # every mirror's README, with progress
 sudo gitreflector-links -q > links.tsv    # only the summary at the end
 sudo gitreflector-links --all             # also links to this site and to listed repos
+sudo gitreflector-links --links > all.tsv # also every link (scheme://...) in each README
 ```
 
 Lists the chat links and backup places named in each mirror's README, one per line,
@@ -813,7 +814,9 @@ tab-separated: the repo, the kind, and what was found. `chat` is a chat or commu
 link (Discord, Telegram, Fluxer, Matrix, Revolt, Guilded, Signal, WhatsApp, Reddit, X,
 YouTube, Rumble, Twitch, Kick, IRC, QQ groups). `host` is another place for the code
 (Codeberg, GitLab, a self-hosted git site, Radicle, `.onion` and `.i2p` addresses).
-`note` is a README line about backups, mirrors, takedowns or a move. It reads the README
+`note` is a README line about backups, mirrors, takedowns or a move. With `--links`,
+`link` lines list every `scheme://...` link in the README, whatever it points at, with
+nothing left out. It reads the README
 on each mirror's default branch straight from git, so the website gets no load, and it
 only reads. Links to this site and to repos already in `repos.txt` are left out, and
 email addresses are never printed. In a terminal a spinner shows how far it has got and
