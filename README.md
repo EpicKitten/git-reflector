@@ -120,7 +120,9 @@ anything you set yourself (and takes back whatever nginx rejects):
   (Meta's, OpenAI's, Anthropic's, ByteDance's, Amazon's, Common Crawl and others) with
   403; search engines still get in. `BLOCK_CRAWLERS=1` turns away every crawler on the
   list, search engines, SEO tools and web archives included, so the site drops out of
-  search results. Both are off by default. Crawlers are known by the name in their
+  search results; add `ALLOW_ARCHIVE_CRAWLERS=1` to still let in web archives' crawlers
+  (the Internet Archive's Wayback Machine, ArchiveTeam, Arquivo.pt, the BnF), so the
+  site can still be saved there. All three are off by default. Crawlers are known by the name in their
   User-Agent (the lists are in `tools/crawlers-inc.sh`); `/robots.txt` stays open to
   them, and fetches a person asks for, such as link previews, aren't blocked.
   `gitreflector-doctor` warns when AI crawlers make a quarter or more of the traffic.
@@ -366,8 +368,9 @@ commented-out one, and leaves `DOMAIN` and `SCHEME` to setup. Changes apply at t
 - `SITE_TITLE`, `SITE_SUBTITLE`, `DONATIONS` and `DONATE_*`: `config` puts a new homepage
   up at once. After a hand edit, run
   `sudo /usr/local/share/gitreflector/tools/render-homepage.sh`.
-- `HSTS_MAX_AGE`, `BEHIND_CLOUDFLARE`, `BLOCK_CRAWLERS`, `BLOCK_AI_CRAWLERS`: applied by
-  `sudo tools/install-security.sh` (every update runs it).
+- `HSTS_MAX_AGE`, `BEHIND_CLOUDFLARE`, `BLOCK_CRAWLERS`, `BLOCK_AI_CRAWLERS`,
+  `ALLOW_ARCHIVE_CRAWLERS`: applied by `sudo tools/install-security.sh` (every update
+  runs it).
 - `DOMAIN`, `SCHEME`, the folders, `REPO_LIST`, `SEED_WITH_TRANSMISSION`: written into
   nginx, cgit and the service at setup; change them in the checkout's `config.env` and
   run setup again.
@@ -389,6 +392,7 @@ commented-out one, and leaves `DOMAIN` and `SCHEME` to setup. Changes apply at t
 | `BEHIND_CLOUDFLARE` | `0` | `1` = take visitors' own addresses from Cloudflare; see [Security](#security) for the firewall |
 | `BLOCK_CRAWLERS` | `0` | `1` = every known crawler gets 403: search engines, SEO tools, web archives and AI crawlers |
 | `BLOCK_AI_CRAWLERS` | `0` | `1` = crawlers that gather pages for AI companies get 403; search engines still get in |
+| `ALLOW_ARCHIVE_CRAWLERS` | `0` | `1` = with `BLOCK_CRAWLERS=1`, web archives' crawlers (archive.org and others) still get in |
 | **Homepage** | | |
 | `SITE_TITLE` | the domain | the homepage's title and heading |
 | `SITE_SUBTITLE` | a line saying what the site is | the line under the heading |
@@ -1067,7 +1071,8 @@ tools/split-domains.sh    homepage on <domain>, cgit on git.<domain>, for severa
 tools/cgit-sites.sh       each git.<domain>'s cgit title, Home link and logo link (setup, updates run it)
 tools/install-tree.sh     bring an older install up to date (tree view, stats, units)
 tools/install-security.sh security headers, HSTS and sandboxing (setup and updates run it)
-tools/crawlers-inc.sh     the crawler lists, and nginx's rules for BLOCK_CRAWLERS and BLOCK_AI_CRAWLERS
+tools/crawlers-inc.sh     the crawler lists, and nginx's rules for BLOCK_CRAWLERS, BLOCK_AI_CRAWLERS
+                          and ALLOW_ARCHIVE_CRAWLERS
 tools/www-gitconfig.sh    git settings for cgit and clones: partial clones (setup and updates run it)
 tools/install-default-server.sh  refuse requests for names this server doesn't serve
 tools/nginx-security.py, tools/nginx-well-known.py   per-server-block nginx helpers

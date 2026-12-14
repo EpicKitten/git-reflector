@@ -133,8 +133,9 @@ if [ "$SCHEME" = https ] && [[ "$hsts" =~ ^[0-9]+$ ]] && [ "$hsts" -gt 0 ]; then
 else
     echo "# no HSTS (SCHEME=$SCHEME, HSTS_MAX_AGE=$hsts)" > "$RUN/nginx/gitreflector-hsts.inc"
 fi
-# Crawlers turned away (BLOCK_CRAWLERS, BLOCK_AI_CRAWLERS; both off by default)
-"$SHARE/tools/crawlers-inc.sh" "${BLOCK_CRAWLERS:-0}" "${BLOCK_AI_CRAWLERS:-0}" > "$RUN/nginx/gitreflector-crawlers.inc"
+# Crawlers turned away (BLOCK_CRAWLERS, BLOCK_AI_CRAWLERS; both off by default), and web
+# archives' let in anyway (ALLOW_ARCHIVE_CRAWLERS)
+"$SHARE/tools/crawlers-inc.sh" "${BLOCK_CRAWLERS:-0}" "${BLOCK_AI_CRAWLERS:-0}" "${ALLOW_ARCHIVE_CRAWLERS:-0}" > "$RUN/nginx/gitreflector-crawlers.inc"
 # The image is Debian: its paths for cgit and git-http-backend. Port 80 without root
 # (Docker allows it in the container's own network); no IPv6 listener, which fails where
 # the container has no IPv6; fcgiwrap's socket in /run/gitreflector

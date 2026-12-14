@@ -1119,6 +1119,13 @@ if have curl && [ -n "${DOMAIN:-}" ]; then
             code=$(curl -sk -o /dev/null -w '%{http_code}' --max-time 15 -A "Mozilla/5.0 (compatible; ${want%%|*})" --resolve "$DOMAIN:$port:127.0.0.1" "$web://$DOMAIN/" 2>/dev/null)
             if [ "$code" = 403 ]; then ok "${want#*|} get 403"
             else warn "${want#*|} are still let in (one got $code)" "run update.sh (or sudo tools/install-security.sh in the checkout)"; fi
+            if is_on "${BLOCK_CRAWLERS:-0}" && is_on "${ALLOW_ARCHIVE_CRAWLERS:-0}"; then
+                code=$(curl -sk -o /dev/null -w '%{http_code}' --max-time 15 -A "Mozilla/5.0 (compatible; archive.org_bot +http://archive.org/details/archive.org_bot)" --resolve "$DOMAIN:$port:127.0.0.1" "$web://$DOMAIN/" 2>/dev/null)
+                case "$code" in
+                    200|301|302|304) ok "web archives' crawlers get in (ALLOW_ARCHIVE_CRAWLERS)" ;;
+                    *) warn "web archives' crawlers are turned away (one got $code), though ALLOW_ARCHIVE_CRAWLERS is on" "run update.sh (or sudo tools/install-security.sh in the checkout)" ;;
+                esac
+            fi
         else
             info "crawlers are let in (BLOCK_CRAWLERS=0 and BLOCK_AI_CRAWLERS=0, the defaults)"
         fi

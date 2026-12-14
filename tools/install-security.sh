@@ -9,7 +9,8 @@
 #  - /etc/nginx/gitreflector-hsts.inc: Strict-Transport-Security when SCHEME=https and
 #    HSTS_MAX_AGE is set (it is 0, off, by default)
 #  - /etc/nginx/gitreflector-crawlers.inc: crawlers turned away when BLOCK_CRAWLERS or
-#    BLOCK_AI_CRAWLERS is set (both off by default; tools/crawlers-inc.sh has the lists)
+#    BLOCK_AI_CRAWLERS is set (both off by default; tools/crawlers-inc.sh has the lists),
+#    web archives' crawlers let in with ALLOW_ARCHIVE_CRAWLERS
 #  - BEHIND_CLOUDFLARE=1: nginx sees visitors' own addresses (tools/cloudflare.sh refresh),
 #    and the firewall's list of Cloudflare's addresses is kept up to date if it is on
 #  - more systemd sandboxing for gitreflector.service, and a sandbox for fcgiwrap (which
@@ -31,7 +32,7 @@ set +u
 [ -f "$CONFIG" ] && . "$CONFIG"
 set -u
 SCHEME=${SCHEME:-https} HSTS_MAX_AGE=${HSTS_MAX_AGE:-0} BEHIND_CLOUDFLARE=${BEHIND_CLOUDFLARE:-0}
-BLOCK_CRAWLERS=${BLOCK_CRAWLERS:-0} BLOCK_AI_CRAWLERS=${BLOCK_AI_CRAWLERS:-0}
+BLOCK_CRAWLERS=${BLOCK_CRAWLERS:-0} BLOCK_AI_CRAWLERS=${BLOCK_AI_CRAWLERS:-0} ALLOW_ARCHIVE_CRAWLERS=${ALLOW_ARCHIVE_CRAWLERS:-0}
 stamp=$(date +%Y%m%d-%H%M%S)
 selinux=0
 if command -v selinuxenabled >/dev/null && selinuxenabled; then selinux=1; fi
@@ -53,7 +54,7 @@ CRAWL_INC=/etc/nginx/gitreflector-crawlers.inc
 } > "$HSTS_INC.new"
 mv "$HSTS_INC.new" "$HSTS_INC"; chmod 644 "$HSTS_INC"
 # Written before gitreflector-security.inc, which includes it
-tools/crawlers-inc.sh "$BLOCK_CRAWLERS" "$BLOCK_AI_CRAWLERS" > "$CRAWL_INC.new"
+tools/crawlers-inc.sh "$BLOCK_CRAWLERS" "$BLOCK_AI_CRAWLERS" "$ALLOW_ARCHIVE_CRAWLERS" > "$CRAWL_INC.new"
 mv "$CRAWL_INC.new" "$CRAWL_INC"; chmod 644 "$CRAWL_INC"
 install -m 644 nginx/security.inc "$SEC_INC"
 HOME_INC=/etc/nginx/gitreflector-home.inc   # the homepage's location: never cached
@@ -88,7 +89,12 @@ if [ "$SCHEME" = https ] && [ "$HSTS_MAX_AGE" -gt 0 ]; then
     echo "    HSTS: browsers use only HTTPS here for $((HSTS_MAX_AGE / 86400)) days after a visit (HSTS_MAX_AGE)"
 fi
 case "${BLOCK_CRAWLERS,,}/${BLOCK_AI_CRAWLERS,,}" in
-    1/*|on/*|yes/*|true/*|enable/*|enabled/*) echo "    crawlers: every crawler on the list gets 403 (BLOCK_CRAWLERS)" ;;
+    1/*|on/*|yes/*|true/*|enable/*|enabled/*)
+        if grep -q heritrix <(grep '^if (\$http_user_agent' "$CRAWL_INC"); then
+            echo "    crawlers: every crawler on the list gets 403 (BLOCK_CRAWLERS)"
+        else
+            echo "    crawlers: every crawler on the list gets 403 (BLOCK_CRAWLERS), but web archives' (ALLOW_ARCHIVE_CRAWLERS)"
+        fi ;;
     */1|*/on|*/yes|*/true|*/enable|*/enabled) echo "    crawlers: AI crawlers get 403 (BLOCK_AI_CRAWLERS)" ;;
 esac
 reload_nginx
