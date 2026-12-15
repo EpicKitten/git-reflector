@@ -126,6 +126,30 @@ anything you set yourself (and takes back whatever nginx rejects):
   User-Agent (the lists are in `tools/crawlers-inc.sh`); `/robots.txt` stays open to
   them, and fetches a person asks for, such as link previews, aren't blocked.
   `gitreflector-doctor` warns when AI crawlers make a quarter or more of the traffic.
+- **Anubis (optional, off by default):** crawlers that pretend to be a browser get past
+  the lists above. [Anubis](https://anubis.techaro.lol) stops most of them: each new
+  browser solves a small proof-of-work in JavaScript before it gets cgit's pages, cheap
+  for a person and costly for a crawler fetching thousands of pages, and the AI crawlers
+  it knows are turned away. Programs that don't claim to be a browser (git, curl) go
+  straight through, and only cgit's pages are behind it: clones, downloads, the
+  homepage, the tree view and the stats are not. Visitors with JavaScript off can't get
+  past the challenge to cgit's pages. To turn it on, install Anubis's package from
+  [its releases](https://github.com/TecharoHQ/anubis/releases) (`sudo apt install
+  ./anubis_<version>_amd64.deb` or `sudo dnf install ./anubis-<version>-1.x86_64.rpm`),
+  then:
+
+  ```sh
+  sudo gitreflector-admin config ANUBIS on
+  sudo tools/install-anubis.sh       # or wait for the next update
+  ```
+
+  It runs as `anubis@gitreflector.service` on `127.0.0.1:8923` (`ANUBIS_PORT`), and
+  nginx asks it about each request to cgit (`/etc/nginx/gitreflector-anubis*.inc`). Its
+  bot policy is `/etc/anubis/gitreflector.botPolicies.yaml`, Anubis's default, which
+  you can edit; it is kept. If a browser isn't sent to the challenge or git stops
+  getting cgit's pages, `install-anubis.sh` takes Anubis out again. On SELinux, nginx
+  may need `setsebool -P httpd_can_network_connect 1` to reach it. The Docker image
+  doesn't include it.
 - **HTTP to HTTPS:** `certbot --nginx --redirect` (what `onboard.sh` uses). Behind
   Cloudflare, turn on Always Use HTTPS there instead.
 - **Sandboxing:** fcgiwrap, which runs cgit and git-http-backend, gets a systemd drop-in
@@ -375,8 +399,8 @@ already there, even an empty or commented-out one, and leaves `DOMAIN` and `SCHE
   up at once. After a hand edit, run
   `sudo /usr/local/share/gitreflector/tools/render-homepage.sh`.
 - `HSTS_MAX_AGE`, `BEHIND_CLOUDFLARE`, `BLOCK_CRAWLERS`, `BLOCK_AI_CRAWLERS`,
-  `ALLOW_ARCHIVE_CRAWLERS`: applied by `sudo tools/install-security.sh` (every update
-  runs it).
+  `ALLOW_ARCHIVE_CRAWLERS`, `ANUBIS`, `ANUBIS_PORT`: applied by
+  `sudo tools/install-security.sh` (every update runs it).
 - `DOMAIN`, `SCHEME`, the folders, `REPO_LIST`, `SEED_WITH_TRANSMISSION`: written into
   nginx, cgit and the service at setup; change them in the checkout's `config.env` and
   run setup again.
@@ -399,6 +423,8 @@ already there, even an empty or commented-out one, and leaves `DOMAIN` and `SCHE
 | `BLOCK_CRAWLERS` | `0` | `1` = every known crawler gets 403: search engines, SEO tools, web archives and AI crawlers |
 | `BLOCK_AI_CRAWLERS` | `0` | `1` = crawlers that gather pages for AI companies get 403; search engines still get in |
 | `ALLOW_ARCHIVE_CRAWLERS` | `0` | `1` = with `BLOCK_CRAWLERS=1`, web archives' crawlers (archive.org and others) still get in |
+| `ANUBIS` | `0` | `1` = browsers solve [Anubis](#security)'s challenge before cgit's pages (install Anubis first) |
+| `ANUBIS_PORT` | `8923` | the port Anubis listens on, on `127.0.0.1` only; its metrics use the next one |
 | **Homepage** | | |
 | `SITE_TITLE` | the domain | the homepage's title and heading |
 | `SITE_SUBTITLE` | a line saying what the site is | the line under the heading |
@@ -1087,6 +1113,8 @@ tools/install-page.sh     installs the stats and archive pages, their scripts an
 tools/install-security.sh security headers, HSTS and sandboxing (setup and updates run it)
 tools/crawlers-inc.sh     the crawler lists, and nginx's rules for BLOCK_CRAWLERS, BLOCK_AI_CRAWLERS
                           and ALLOW_ARCHIVE_CRAWLERS
+tools/install-anubis.sh   Anubis in front of cgit with ANUBIS=1 (setup and updates run it)
+tools/nginx-anubis.py     puts Anubis's nginx includes in the server blocks and locations that serve cgit
 tools/www-gitconfig.sh    git settings for cgit and clones: partial clones (setup and updates run it)
 tools/install-default-server.sh  refuse requests for names this server doesn't serve
 tools/nginx-security.py, tools/nginx-well-known.py   per-server-block nginx helpers

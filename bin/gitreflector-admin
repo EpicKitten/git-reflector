@@ -1510,7 +1510,7 @@ AT_SETUP = {"DOMAIN", "SCHEME", "MIRROR_ROOT", "SNAPSHOT_ROOT", "TORRENT_ROOT", 
 HOMEPAGE = {"SITE_TITLE", "SITE_SUBTITLE", "DONATIONS"}
 # Written into nginx by tools/install-security.sh, which setup and every update run
 SECURITY = {"HSTS_MAX_AGE", "BEHIND_CLOUDFLARE", "BLOCK_CRAWLERS", "BLOCK_AI_CRAWLERS",
-            "ALLOW_ARCHIVE_CRAWLERS"}
+            "ALLOW_ARCHIVE_CRAWLERS", "ANUBIS", "ANUBIS_PORT"}
 ON = {"1", "on", "yes", "true", "enable", "enabled"}
 OFF = {"0", "off", "no", "false", "disable", "disabled"}
 DOCKER_TAIL = "# Docker: settings given to the container"

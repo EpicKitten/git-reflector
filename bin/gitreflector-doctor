@@ -1140,6 +1140,19 @@ if have curl && [ -n "${DOMAIN:-}" ]; then
             fi
         fi
     fi
+    # Anubis (ANUBIS=1, tools/install-anubis.sh): running, and asked about cgit's pages
+    if is_on "${ANUBIS:-0}"; then
+        if [ "$in_docker" = 1 ]; then
+            info "Docker: Anubis isn't in the image; put it in the proxy in front if you want it"
+        elif ! systemctl is-active -q anubis@gitreflector.service 2>/dev/null; then
+            bad "ANUBIS=1, but Anubis isn't running, so cgit is served without it" "sudo tools/install-anubis.sh in the checkout (it says why); journalctl -u anubis@gitreflector"
+        elif ! grep -q '^location' /etc/nginx/gitreflector-anubis-server.inc 2>/dev/null ||
+             ! grep -qsF /etc/nginx/gitreflector-anubis.inc /etc/nginx/conf.d/gitreflector.conf /etc/nginx/sites-available/gitreflector; then
+            bad "ANUBIS=1, but nginx doesn't send cgit's visitors to Anubis" "sudo tools/install-anubis.sh in the checkout (it says why)"
+        else
+            ok "Anubis is in front of cgit: browsers solve a challenge first, git and curl go straight through"
+        fi
+    fi
     # Each domain's homepage (index-<domain>.html with several domains) is a page of its own
     pages=0 nocsp=""
     for f in "$HOME_ROOT"/index.html "$HOME_ROOT"/index-*.html; do
