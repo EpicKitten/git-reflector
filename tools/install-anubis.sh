@@ -16,6 +16,9 @@
 #    to cgit (nginx's auth_request, Anubis's "subrequest authentication")
 #  - copies Anubis's default bot policy to /etc/anubis/gitreflector.botPolicies.yaml
 #    once (edit it as you like; it is kept), with DENY answered by 403, which this mode needs
+#  - lets web archives' crawlers in (ANUBIS_ALLOW_ARCHIVES, on by default): its rules are
+#    in /etc/anubis/gitreflector.archives.yaml, imported first in the bot policy so no
+#    other rule turns them away
 #  - writes /etc/nginx/gitreflector-anubis-server.inc and gitreflector-anubis.inc, and
 #    includes them in the server blocks and locations that serve cgit
 #    (tools/nginx-anubis.py)
@@ -31,11 +34,13 @@ set +u
 [ -f "$CONFIG" ] && . "$CONFIG"
 set -u
 ANUBIS=${ANUBIS:-0} ANUBIS_PORT=${ANUBIS_PORT:-8923} SCHEME=${SCHEME:-https}
+ANUBIS_ALLOW_ARCHIVES=${ANUBIS_ALLOW_ARCHIVES:-1}
 
 SRV_INC=/etc/nginx/gitreflector-anubis-server.inc
 LOC_INC=/etc/nginx/gitreflector-anubis.inc
 ENV_FILE=/etc/anubis/gitreflector.env
 POLICY=/etc/anubis/gitreflector.botPolicies.yaml
+ARCHIVES=/etc/anubis/gitreflector.archives.yaml
 UNIT=anubis@gitreflector.service
 SITES=(/etc/nginx/conf.d/gitreflector.conf /etc/nginx/sites-available/gitreflector)
 stamp=$(date +%Y%m%d-%H%M%S)
@@ -94,6 +99,8 @@ fi
 
 # --- Anubis itself ------------------------------------------------------------------
 install -d -m 755 /etc/anubis
+# Anubis reads its policy when it starts: note whether this run changes it
+policy_was=$( { cat "$POLICY" "$ARCHIVES" 2>/dev/null || true; } | cksum)
 if [ ! -f "$POLICY" ]; then
     src=""
     for f in /usr/share/doc/anubis/botPolicies.yaml /usr/share/doc/anubis/data/botPolicies.yaml; do
@@ -120,6 +127,46 @@ if grep -Eq '^[[:space:]]*DENY:[[:space:]]*200[[:space:]]*$' "$POLICY"; then
     sed -i -E 's/^([[:space:]]*DENY:[[:space:]]*)200[[:space:]]*$/\1403/' "$POLICY"
     echo "    bot policy: DENY answered with 403, which nginx's auth_request needs"
 fi
+# Web archives' crawlers (ANUBIS_ALLOW_ARCHIVES, on by default), so the site can still be
+# saved in them. Their rules are imported first in the bot policy: Anubis goes down the
+# list and the first rule that allows or denies wins, so no later rule (headless
+# browsers, say) turns them away. The Internet Archive and Arquivo.pt are known by their
+# addresses, which can't be faked (the same ranges Anubis's own rules for them use);
+# the others only by the name they give, which a bot could borrow.
+if on "$ANUBIS_ALLOW_ARCHIVES"; then
+    cat > "$ARCHIVES.new" <<'EOF'
+# /etc/anubis/gitreflector.archives.yaml (written by git-reflector's
+# tools/install-anubis.sh: ANUBIS_ALLOW_ARCHIVES=1; every update writes it again).
+# Imported first in gitreflector.botPolicies.yaml.
+- name: gitreflector-internet-archive
+  action: ALLOW
+  # The Internet Archive's own network (AS7941): its crawler and Save Page Now
+  remote_addresses: ["207.241.224.0/20", "208.70.24.0/21", "2620:0:9c0::/48"]
+- name: gitreflector-arquivo-pt
+  action: ALLOW
+  remote_addresses: ["194.210.235.0/26", "2001:690:a00:1039::/64"]
+- name: gitreflector-archive-crawlers
+  action: ALLOW
+  # The Internet Archive's crawlers from elsewhere, ArchiveTeam's ArchiveBot, the BnF,
+  # and heritrix, which many national libraries run
+  user_agent_regex: 'archive\.org_bot|special_archiver|ia_archiver|heritrix|ArchiveBot|bnf\.fr_bot'
+EOF
+    mv "$ARCHIVES.new" "$ARCHIVES"; chmod 644 "$ARCHIVES"
+    if ! grep -qF "import: $ARCHIVES" "$POLICY"; then
+        if grep -q '^bots:' "$POLICY"; then
+            awk -v line="  - import: $ARCHIVES  # git-reflector: ANUBIS_ALLOW_ARCHIVES" \
+                '{ print } !done && /^bots:/ { print line; done = 1 }' "$POLICY" > "$POLICY.new" &&
+                cat "$POLICY.new" > "$POLICY"
+            rm -f "$POLICY.new"
+            echo "    bot policy: web archives' crawlers let in first (ANUBIS_ALLOW_ARCHIVES)"
+        else
+            echo "!!  $POLICY has no bots: list, so web archives' crawlers couldn't be let in first"
+        fi
+    fi
+elif grep -qF "import: $ARCHIVES" "$POLICY"; then
+    sed -i "\|import: $ARCHIVES|d" "$POLICY"
+    echo "    bot policy: web archives' crawlers no longer let in first (ANUBIS_ALLOW_ARCHIVES=0)"
+fi
 # The signing key stays the same across restarts, so visitors keep their pass
 key=""
 [ -f "$ENV_FILE" ] && key=$(sed -n 's/^ED25519_PRIVATE_KEY_HEX=//p' "$ENV_FILE" | tail -n 1)
@@ -141,6 +188,7 @@ ED25519_PRIVATE_KEY_HEX=$key
 EOF
 )
 changed=0
+[ "$( { cat "$POLICY" "$ARCHIVES" 2>/dev/null || true; } | cksum)" = "$policy_was" ] || changed=1
 if [ ! -f "$ENV_FILE" ] || [ "$(cat "$ENV_FILE")" != "$new_env" ]; then
     (umask 077; printf '%s\n' "$new_env" > "$ENV_FILE")
     changed=1
