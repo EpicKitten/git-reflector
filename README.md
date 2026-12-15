@@ -149,8 +149,9 @@ anything you set yourself (and takes back whatever nginx rejects):
   you can edit; it is kept. Web archives' crawlers skip the challenge, so the site can
   still be saved there (`ANUBIS_ALLOW_ARCHIVES=1`, the default): the Internet Archive
   and Arquivo.pt by their addresses, ArchiveTeam, the BnF and other heritrix crawlers by
-  name. Their rules are in `/etc/anubis/gitreflector.archives.yaml`, imported first in
-  the policy so no later rule turns them away. If a browser isn't sent to the challenge or git stops
+  name. Their rules are in `/etc/anubis/gitreflector.archives.yaml`, imported after
+  Anubis's own rules, so its deny rules still apply to them; `ANUBIS_ARCHIVES_FIRST=1`
+  imports them first instead, so none of Anubis's rules turns them away. If a browser isn't sent to the challenge or git stops
   getting cgit's pages, `install-anubis.sh` takes Anubis out again. On SELinux, nginx
   may need `setsebool -P httpd_can_network_connect 1` to reach it. The Docker image
   doesn't include it.
@@ -403,8 +404,9 @@ already there, even an empty or commented-out one, and leaves `DOMAIN` and `SCHE
   up at once. After a hand edit, run
   `sudo /usr/local/share/gitreflector/tools/render-homepage.sh`.
 - `HSTS_MAX_AGE`, `BEHIND_CLOUDFLARE`, `BLOCK_CRAWLERS`, `BLOCK_AI_CRAWLERS`,
-  `ALLOW_ARCHIVE_CRAWLERS`, `ANUBIS`, `ANUBIS_PORT`, `ANUBIS_ALLOW_ARCHIVES`: applied by
-  `sudo tools/install-security.sh` (every update runs it).
+  `ALLOW_ARCHIVE_CRAWLERS`, `ANUBIS`, `ANUBIS_PORT`, `ANUBIS_ALLOW_ARCHIVES`,
+  `ANUBIS_ARCHIVES_FIRST`: applied by `sudo tools/install-security.sh` (every update
+  runs it).
 - `DOMAIN`, `SCHEME`, the folders, `REPO_LIST`, `SEED_WITH_TRANSMISSION`: written into
   nginx, cgit and the service at setup; change them in the checkout's `config.env` and
   run setup again.
@@ -430,6 +432,7 @@ already there, even an empty or commented-out one, and leaves `DOMAIN` and `SCHE
 | `ANUBIS` | `0` | `1` = browsers solve [Anubis](#security)'s challenge before cgit's pages (install Anubis first) |
 | `ANUBIS_PORT` | `8923` | the port Anubis listens on, on `127.0.0.1` only; its metrics use the next one |
 | `ANUBIS_ALLOW_ARCHIVES` | `1` | with `ANUBIS=1`, web archives' crawlers (the Internet Archive and others) skip the challenge; `0` = they get it too |
+| `ANUBIS_ARCHIVES_FIRST` | `0` | `0` = those rules come after Anubis's own, whose deny rules still apply; `1` = before them |
 | **Homepage** | | |
 | `SITE_TITLE` | the domain | the homepage's title and heading |
 | `SITE_SUBTITLE` | a line saying what the site is | the line under the heading |
