@@ -38,6 +38,13 @@
       <section class="card chart"><h2>Size mirrored</h2><p class="hint" id="size-hint">Code and release files, over the last 7 days.</p><div class="plot" id="size-chart"></div></section>
     </div>
 
+    <!-- Bars under the charts: the git hosts, how recent each repo's newest commit is, sizes -->
+    <div class="grid bar-cards">
+      <section class="card"><h2>Git hosts</h2><p class="hint">Where the listed repos come from.</p><ul class="bars" id="hosts"></ul></section>
+      <section class="card"><h2>Newest commit</h2><p class="hint">Repos by when their newest commit on any branch was made.</p><ul class="bars" id="ages"></ul></section>
+      <section class="card"><h2>Repo sizes</h2><p class="hint">How big each backed-up repo is.</p><ul class="bars" id="sizes"></ul></section>
+    </div>
+
     <div class="grid">
       <section class="card"><h2>Last sync</h2><dl class="kv" id="sync"></dl></section>
       <section class="card"><h2>Activity</h2><dl class="kv" id="activity"></dl></section>
@@ -47,9 +54,6 @@
       <section class="card"><h2>Busiest this week</h2><p class="hint">New commits backed up in the last 7 days.</p><ol class="list" id="busiest"></ol></section>
       <section class="card"><h2>Largest</h2><ol class="list" id="largest"></ol></section>
       <section class="card"><h2>Lost upstream</h2><p class="hint">Deleted, made private or taken down on their git host, newest first.</p><ol class="list" id="lost"></ol></section>
-      <section class="card"><h2>Git hosts</h2><p class="hint">Where the listed repos come from.</p><ul class="bars" id="hosts"></ul></section>
-      <section class="card"><h2>Newest commit</h2><p class="hint">Repos by when their newest commit on any branch was made.</p><ul class="bars" id="ages"></ul></section>
-      <section class="card"><h2>Repo sizes</h2><p class="hint">How big each backed-up repo is.</p><ul class="bars" id="sizes"></ul></section>
     </div>
   </div>
 
