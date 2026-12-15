@@ -68,11 +68,13 @@ Never commit or push to `main` directly.
   `tree/cgit.js` or `tree/cgit.css`. Scripts and styles go in their own files under
   `tree/`, `archive/` or `stats/`. A file added under `tree/` also goes in `ASSETS` or `PAGES`
   in `bin/gitreflector-tree`, so it is installed and its version hash changes.
-- **No new dependencies.** Bash, coreutils, git, curl and Python's standard library
-  are what's there, plus Pygments and Python-Markdown, which only cgit's filters
+- **What's installed.** Bash, coreutils, git, curl and Python's standard library are
+  there, plus Pygments and Python-Markdown, which only cgit's filters
   (`cgit/gitreflector-highlight`, `cgit/gitreflector-about`) use; the hourly jobs stay
-  standard library only. Debian/Ubuntu and Fedora/RHEL must keep working, and nothing new may assume one
-  package manager or path: detect it in `setup.sh` or `tools/distro.sh`.
+  standard library only. Anubis (`ANUBIS=1`, `tools/install-anubis.sh`) is optional and
+  the operator installs it. Debian/Ubuntu and Fedora/RHEL must keep working, and nothing
+  new may assume one package manager or path: detect it in `setup.sh` or
+  `tools/distro.sh`.
 - **Mirrors are never deleted or rewritten.** Work that upstream rewrites or deletes is
   kept (`refs/archive/`, `refs/forks/`), and repos that disappear are frozen, not
   removed. Don't add pruning. The exceptions are run by an operator, by hand:

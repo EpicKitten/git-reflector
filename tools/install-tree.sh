@@ -37,7 +37,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."   # repo root
 [ "$(id -u)" -eq 0 ] || { echo "run as root"; exit 1; }
-for f in systemd/gitreflector-update.service tools/install-security.sh tools/crawlers-inc.sh nginx/security.inc bin/gitreflector-tree bin/gitreflector-github nginx/tree.inc nginx/download.inc tools/nginx-well-known.py tools/install-default-server.sh tools/cgit-sites.sh nginx/home.inc archive/index.html stats/index.html stats/stats.js stats/stats.css tools/install-page.sh bin/gitreflector-stats bin/gitreflector-publish web/index.html tools/render-homepage.sh; do
+for f in systemd/gitreflector-update.service tools/install-security.sh tools/crawlers-inc.sh tools/install-anubis.sh tools/nginx-anubis.py nginx/security.inc bin/gitreflector-tree bin/gitreflector-github nginx/tree.inc nginx/download.inc tools/nginx-well-known.py tools/install-default-server.sh tools/cgit-sites.sh nginx/home.inc archive/index.html stats/index.html stats/stats.js stats/stats.css tools/install-page.sh bin/gitreflector-stats bin/gitreflector-publish web/index.html tools/render-homepage.sh; do
     [ -f "$f" ] || { echo "ERROR: $f missing (run from the repo)"; exit 1; }
 done
 for f in systemd/gitreflector-publish.service systemd/gitreflector-torrent.service; do

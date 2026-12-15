@@ -13,6 +13,7 @@
 #    web archives' crawlers let in with ALLOW_ARCHIVE_CRAWLERS
 #  - BEHIND_CLOUDFLARE=1: nginx sees visitors' own addresses (tools/cloudflare.sh refresh),
 #    and the firewall's list of Cloudflare's addresses is kept up to date if it is on
+#  - ANUBIS=1: Anubis in front of cgit's pages (tools/install-anubis.sh)
 #  - more systemd sandboxing for gitreflector.service, and a sandbox for fcgiwrap (which
 #    runs cgit and git-http-backend). If cgit or clones stop answering with it, it is
 #    taken out again and the site goes on as before.
@@ -104,6 +105,9 @@ if [ "$BEHIND_CLOUDFLARE" = 1 ] || [ -f /etc/nginx/conf.d/gitreflector-cloudflar
     echo "==> Cloudflare"
     tools/cloudflare.sh refresh || echo "!!  could not refresh the Cloudflare settings (above); the site still works"
 fi
+
+# --- Anubis (ANUBIS=1; off by default) ----------------------------------------------
+tools/install-anubis.sh || echo "!!  could not set up Anubis (above); the site still works"
 
 # --- systemd sandboxing -------------------------------------------------------------
 echo "==> Sandboxing"
