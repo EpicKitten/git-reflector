@@ -71,6 +71,7 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fo
 .bars .bar i { display: block; height: 100%; width: 0; background: var(--accent); }
 
 /* Charts: SVG drawn by stats.js, coloured from here so dark mode follows */
+.bar-cards { margin: 0 0 16px; }
 .charts { margin: 0 0 16px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr)); }
 .plot { position: relative; min-height: 170px; }
 .plot svg { display: block; width: 100%; height: 170px; overflow: visible; }
