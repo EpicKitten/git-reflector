@@ -17,8 +17,8 @@
 #  - copies Anubis's default bot policy to /etc/anubis/gitreflector.botPolicies.yaml
 #    once (edit it as you like; it is kept), with DENY answered by 403, which this mode needs
 #  - lets web archives' crawlers in (ANUBIS_ALLOW_ARCHIVES, on by default): its rules are
-#    in /etc/anubis/gitreflector.archives.yaml, imported after Anubis's own rules in the
-#    bot policy (before them with ANUBIS_ARCHIVES_FIRST=1)
+#    in /etc/anubis/gitreflector.archives.yaml, imported before Anubis's own rules in the
+#    bot policy (after them with ANUBIS_ARCHIVES_FIRST=0)
 #  - writes /etc/nginx/gitreflector-anubis-server.inc and gitreflector-anubis.inc, and
 #    includes them in the server blocks and locations that serve cgit
 #    (tools/nginx-anubis.py)
@@ -34,7 +34,7 @@ set +u
 [ -f "$CONFIG" ] && . "$CONFIG"
 set -u
 ANUBIS=${ANUBIS:-0} ANUBIS_PORT=${ANUBIS_PORT:-8923} SCHEME=${SCHEME:-https}
-ANUBIS_ALLOW_ARCHIVES=${ANUBIS_ALLOW_ARCHIVES:-1} ANUBIS_ARCHIVES_FIRST=${ANUBIS_ARCHIVES_FIRST:-0}
+ANUBIS_ALLOW_ARCHIVES=${ANUBIS_ALLOW_ARCHIVES:-1} ANUBIS_ARCHIVES_FIRST=${ANUBIS_ARCHIVES_FIRST:-1}
 
 SRV_INC=/etc/nginx/gitreflector-anubis-server.inc
 LOC_INC=/etc/nginx/gitreflector-anubis.inc
@@ -131,14 +131,15 @@ fi
 # saved in them. The Internet Archive and Arquivo.pt are known by their addresses, which
 # can't be faked (the same ranges Anubis's own rules for them use); the others only by
 # the name they give, which a bot could borrow. Anubis goes down the bot list and the
-# first rule that allows or denies wins. Their rules are imported last, after Anubis's
-# own, so Anubis's deny rules still apply to them; ANUBIS_ARCHIVES_FIRST=1 imports them
-# first instead, so no rule of Anubis's (headless browsers, say) turns them away.
+# first rule that allows or denies wins. Their rules are imported first, so no rule of
+# Anubis's (headless browsers, say) turns them away (ANUBIS_ARCHIVES_FIRST, on by
+# default); ANUBIS_ARCHIVES_FIRST=0 imports them last instead, so Anubis's deny rules
+# still apply to them.
 if on "$ANUBIS_ALLOW_ARCHIVES"; then
     cat > "$ARCHIVES.new" <<'EOF'
 # /etc/anubis/gitreflector.archives.yaml (written by git-reflector's
 # tools/install-anubis.sh: ANUBIS_ALLOW_ARCHIVES=1; every update writes it again).
-# Imported in gitreflector.botPolicies.yaml (last, or first with ANUBIS_ARCHIVES_FIRST=1).
+# Imported in gitreflector.botPolicies.yaml (first, or last with ANUBIS_ARCHIVES_FIRST=0).
 - name: gitreflector-internet-archive
   action: ALLOW
   # The Internet Archive's own network (AS7941): its crawler and Save Page Now
@@ -176,8 +177,8 @@ awk -v file="$ARCHIVES" -v line="$line" -v where="$where" '
 if ! cmp -s "$POLICY.new" "$POLICY"; then
     cat "$POLICY.new" > "$POLICY"
     case $where in
-        first) echo "    bot policy: web archives' crawlers let in before Anubis's own rules (ANUBIS_ARCHIVES_FIRST=1)" ;;
-        last)  echo "    bot policy: web archives' crawlers let in after Anubis's own rules (ANUBIS_ALLOW_ARCHIVES)" ;;
+        first) echo "    bot policy: web archives' crawlers let in before Anubis's own rules (ANUBIS_ARCHIVES_FIRST)" ;;
+        last)  echo "    bot policy: web archives' crawlers let in after Anubis's own rules (ANUBIS_ARCHIVES_FIRST=0)" ;;
         none)  echo "    bot policy: web archives' crawlers no longer let in (ANUBIS_ALLOW_ARCHIVES=0)" ;;
     esac
 fi
