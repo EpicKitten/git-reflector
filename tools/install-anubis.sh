@@ -16,6 +16,9 @@
 #    to cgit (nginx's auth_request, Anubis's "subrequest authentication")
 #  - copies Anubis's default bot policy to /etc/anubis/gitreflector.botPolicies.yaml
 #    once (edit it as you like; it is kept), with DENY answered by 403, which this mode needs
+#  - lets web archives' crawlers in (ANUBIS_ALLOW_ARCHIVES, on by default): its rules are
+#    in /etc/anubis/gitreflector.archives.yaml, imported before Anubis's own rules in the
+#    bot policy (after them with ANUBIS_ARCHIVES_FIRST=0)
 #  - writes /etc/nginx/gitreflector-anubis-server.inc and gitreflector-anubis.inc, and
 #    includes them in the server blocks and locations that serve cgit
 #    (tools/nginx-anubis.py)
@@ -31,11 +34,13 @@ set +u
 [ -f "$CONFIG" ] && . "$CONFIG"
 set -u
 ANUBIS=${ANUBIS:-0} ANUBIS_PORT=${ANUBIS_PORT:-8923} SCHEME=${SCHEME:-https}
+ANUBIS_ALLOW_ARCHIVES=${ANUBIS_ALLOW_ARCHIVES:-1} ANUBIS_ARCHIVES_FIRST=${ANUBIS_ARCHIVES_FIRST:-1}
 
 SRV_INC=/etc/nginx/gitreflector-anubis-server.inc
 LOC_INC=/etc/nginx/gitreflector-anubis.inc
 ENV_FILE=/etc/anubis/gitreflector.env
 POLICY=/etc/anubis/gitreflector.botPolicies.yaml
+ARCHIVES=/etc/anubis/gitreflector.archives.yaml
 UNIT=anubis@gitreflector.service
 SITES=(/etc/nginx/conf.d/gitreflector.conf /etc/nginx/sites-available/gitreflector)
 stamp=$(date +%Y%m%d-%H%M%S)
@@ -94,6 +99,8 @@ fi
 
 # --- Anubis itself ------------------------------------------------------------------
 install -d -m 755 /etc/anubis
+# Anubis reads its policy when it starts: note whether this run changes it
+policy_was=$( { cat "$POLICY" "$ARCHIVES" 2>/dev/null || true; } | cksum)
 if [ ! -f "$POLICY" ]; then
     src=""
     for f in /usr/share/doc/anubis/botPolicies.yaml /usr/share/doc/anubis/data/botPolicies.yaml; do
@@ -120,6 +127,62 @@ if grep -Eq '^[[:space:]]*DENY:[[:space:]]*200[[:space:]]*$' "$POLICY"; then
     sed -i -E 's/^([[:space:]]*DENY:[[:space:]]*)200[[:space:]]*$/\1403/' "$POLICY"
     echo "    bot policy: DENY answered with 403, which nginx's auth_request needs"
 fi
+# Web archives' crawlers (ANUBIS_ALLOW_ARCHIVES, on by default), so the site can still be
+# saved in them. The Internet Archive and Arquivo.pt are known by their addresses, which
+# can't be faked (the same ranges Anubis's own rules for them use); the others only by
+# the name they give, which a bot could borrow. Anubis goes down the bot list and the
+# first rule that allows or denies wins. Their rules are imported first, so no rule of
+# Anubis's (headless browsers, say) turns them away (ANUBIS_ARCHIVES_FIRST, on by
+# default); ANUBIS_ARCHIVES_FIRST=0 imports them last instead, so Anubis's deny rules
+# still apply to them.
+if on "$ANUBIS_ALLOW_ARCHIVES"; then
+    cat > "$ARCHIVES.new" <<'EOF'
+# /etc/anubis/gitreflector.archives.yaml (written by git-reflector's
+# tools/install-anubis.sh: ANUBIS_ALLOW_ARCHIVES=1; every update writes it again).
+# Imported in gitreflector.botPolicies.yaml (first, or last with ANUBIS_ARCHIVES_FIRST=0).
+- name: gitreflector-internet-archive
+  action: ALLOW
+  # The Internet Archive's own network (AS7941): its crawler and Save Page Now
+  remote_addresses: ["207.241.224.0/20", "208.70.24.0/21", "2620:0:9c0::/48"]
+- name: gitreflector-arquivo-pt
+  action: ALLOW
+  remote_addresses: ["194.210.235.0/26", "2001:690:a00:1039::/64"]
+- name: gitreflector-archive-crawlers
+  action: ALLOW
+  # The Internet Archive's crawlers from elsewhere, ArchiveTeam's ArchiveBot, the BnF,
+  # and heritrix, which many national libraries run
+  user_agent_regex: 'archive\.org_bot|special_archiver|ia_archiver|heritrix|ArchiveBot|bnf\.fr_bot'
+EOF
+    mv "$ARCHIVES.new" "$ARCHIVES"; chmod 644 "$ARCHIVES"
+fi
+# The one import line in the operator's policy: taken out, then put where it belongs
+# (or left out with ANUBIS_ALLOW_ARCHIVES=0). Nothing else in the policy is touched.
+line="  - import: $ARCHIVES  # git-reflector: ANUBIS_ALLOW_ARCHIVES"
+where=none
+if on "$ANUBIS_ALLOW_ARCHIVES"; then
+    where=last; on "$ANUBIS_ARCHIVES_FIRST" && where=first
+fi
+if [ "$where" != none ] && ! grep -q '^bots:' "$POLICY"; then
+    echo "!!  $POLICY has no bots: list, so web archives' crawlers couldn't be let in"
+    where=none
+fi
+# first: right after "bots:". last: before the next top-level key after the list (or
+# at the end of the file), after the list's last entry.
+awk -v file="$ARCHIVES" -v line="$line" -v where="$where" '
+    index($0, "import: " file) { next }
+    inbots && /^[^ \t#-]/ { if (where == "last") print line; inbots = 0 }
+    { print }
+    !seen && /^bots:/ { seen = 1; inbots = 1; if (where == "first") print line }
+    END { if (inbots && where == "last") print line }' "$POLICY" > "$POLICY.new"
+if ! cmp -s "$POLICY.new" "$POLICY"; then
+    cat "$POLICY.new" > "$POLICY"
+    case $where in
+        first) echo "    bot policy: web archives' crawlers let in before Anubis's own rules (ANUBIS_ARCHIVES_FIRST)" ;;
+        last)  echo "    bot policy: web archives' crawlers let in after Anubis's own rules (ANUBIS_ARCHIVES_FIRST=0)" ;;
+        none)  echo "    bot policy: web archives' crawlers no longer let in (ANUBIS_ALLOW_ARCHIVES=0)" ;;
+    esac
+fi
+rm -f "$POLICY.new"
 # The signing key stays the same across restarts, so visitors keep their pass
 key=""
 [ -f "$ENV_FILE" ] && key=$(sed -n 's/^ED25519_PRIVATE_KEY_HEX=//p' "$ENV_FILE" | tail -n 1)
@@ -141,6 +204,7 @@ ED25519_PRIVATE_KEY_HEX=$key
 EOF
 )
 changed=0
+[ "$( { cat "$POLICY" "$ARCHIVES" 2>/dev/null || true; } | cksum)" = "$policy_was" ] || changed=1
 if [ ! -f "$ENV_FILE" ] || [ "$(cat "$ENV_FILE")" != "$new_env" ]; then
     (umask 077; printf '%s\n' "$new_env" > "$ENV_FILE")
     changed=1
