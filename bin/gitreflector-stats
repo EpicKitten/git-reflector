@@ -46,8 +46,9 @@ FUTURE = 86400
 # How many days of history.tsv are kept: STATS_HISTORY_DAYS, 365 unless it is set, kept
 # between these limits
 HISTORY_DAYS, MIN_HISTORY_DAYS, MAX_HISTORY_DAYS = 365, 1, 3650
-# The charts show this many days (fewer if less history is kept): only those go to data.json
-CHART_DAYS = 7
+# How many days the charts show: STATS_CHART_DAYS, 7 unless it is set, kept between these
+# limits and to the history kept. Only those days go to data.json.
+CHART_DAYS, MIN_CHART_DAYS, MAX_CHART_DAYS = 7, 1, 365
 # The repo count and size charts keep one point a day, but every run's point from this
 # many days back, so a new install has a line after its second run instead of next day
 GROWTH_HOURLY_DAYS = 2
@@ -85,7 +86,7 @@ def config():
     """Settings from config.env, read the way the shell scripts read it."""
     path = os.environ.get("GITREFLECTOR_CONFIG", "/etc/gitreflector/config.env")
     names = ["MIRROR_ROOT", "STATE_DIR", "TREE_ROOT", "TORRENT_ROOT", "ARCHIVE_ROOT", "REPO_LIST", "CGIT_URL", "DOMAIN", "SYNC_JOBS",
-             "STATS_HISTORY_DAYS"]
+             "STATS_HISTORY_DAYS", "STATS_CHART_DAYS"]
     script = 'set -a; . "$1" >/dev/null; shift; for n; do printf "%s=%s\\0" "$n" "${!n}"; done'
     bash = shutil.which("bash") or "bash"
     out = subprocess.run([bash, "-c", script, "config", path, *names], capture_output=True, check=True).stdout
@@ -107,19 +108,20 @@ def config():
         "blocklist": etc / "blocklist.txt",
         # Mirrors read at once: as many as the sync fetches at once
         "jobs": max(1, int(c["SYNC_JOBS"])) if (c.get("SYNC_JOBS") or "").isdigit() else 8,
-        "days": history_days(c.get("STATS_HISTORY_DAYS", "")),
+        "days": days_setting("STATS_HISTORY_DAYS", c, HISTORY_DAYS, MIN_HISTORY_DAYS, MAX_HISTORY_DAYS),
+        "chart_days": days_setting("STATS_CHART_DAYS", c, CHART_DAYS, MIN_CHART_DAYS, MAX_CHART_DAYS),
     }
 
 
-def history_days(value):
-    """STATS_HISTORY_DAYS as a whole number of days within the limits; 365 when it is unset
-    or not a number."""
-    value = (value or "").strip()
+def days_setting(name, c, default, lo, hi):
+    """A setting that is a number of days, as a whole number within lo..hi; the default
+    when it is unset or not a number."""
+    value = (c.get(name) or "").strip()
     if not value.isdigit():
         if value:
-            log(f"WARN STATS_HISTORY_DAYS={value!r} is not a whole number of days: using {HISTORY_DAYS}")
-        return HISTORY_DAYS
-    return min(MAX_HISTORY_DAYS, max(MIN_HISTORY_DAYS, int(value)))
+            log(f"WARN {name}={value!r} is not a whole number of days: using {default}")
+        return default
+    return min(hi, max(lo, int(value)))
 
 
 def site_cgit(url, domain):
@@ -323,10 +325,10 @@ def track_history(cfg, log_rows, now, repos, size, run):
     line before. The first run has no line before it: it fills in the last cfg["days"]
     days' commits from the sync's event log, as lines with nothing else known. Lines older
     than cfg["days"] (and a day more, for whole days in any time zone) are dropped. The page
-    gets the last CHART_DAYS days of them."""
+    gets the last cfg["chart_days"] days of them (no more than are kept)."""
     days = cfg["days"]
     oldest = now - (days + 1) * 86400
-    shown = min(CHART_DAYS, days)
+    shown = min(cfg.get("chart_days", CHART_DAYS), days)
     since = now - (shown + 1) * 86400
     path = cfg["work"] / "history.tsv"
     lines = []
