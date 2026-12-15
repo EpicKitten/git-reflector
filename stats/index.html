@@ -20,8 +20,12 @@
   <p class="note" id="none" hidden>No stats yet: they are made after each hourly sync, so they appear after the next one.</p>
 
   <div id="page" hidden>
-    <!-- The big numbers -->
-    <div class="tiles" id="tiles"></div>
+    <!-- The last sync on the left (a third), the big numbers on the right (two thirds);
+         one above the other on narrow screens -->
+    <div class="top">
+      <section class="card sync-card"><h2>Last sync</h2><dl class="kv" id="sync"></dl></section>
+      <div class="tiles" id="tiles"></div>
+    </div>
 
     <!-- The newest commit on any branch of any mirror -->
     <section class="card latest" id="latest" hidden>
@@ -39,7 +43,6 @@
     </div>
 
     <div class="grid">
-      <section class="card"><h2>Last sync</h2><dl class="kv" id="sync"></dl></section>
       <section class="card"><h2>Activity</h2><dl class="kv" id="activity"></dl></section>
       <section class="card"><h2>Recently added</h2><p class="hint">Backed up for the first time, or listed again.</p><ol class="list" id="added"></ol></section>
       <section class="card"><h2>Recently removed</h2><p class="hint">Taken off the list of repos to mirror. Their last backup stays here unless it was folded into another copy.</p><ol class="list" id="removed"></ol></section>
