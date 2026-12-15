@@ -275,8 +275,8 @@ function bars(id, items, label, value, empty) {
   if (!top) box.append(el("li", { class: "muted", text: empty }));
 }
 
-// The charts show the last 7 days, or fewer if the site keeps less history
-// (STATS_HISTORY_DAYS; data.json's history.days is what it sends).
+// How many days the charts show: STATS_CHART_DAYS (7 unless set), no more than the site
+// keeps (STATS_HISTORY_DAYS). data.json's history.days says, and holds nothing older.
 var DAYS = 7;
 function lastDays() { return DAYS === 1 ? "the last 24 hours" : "the last " + DAYS + " days"; }
 
@@ -310,15 +310,32 @@ function charts() {
     });
   } else noChart(box, "Nothing yet.");
 
-  // Failed repos in each sync
+  // Failed repos: every sync for up to a week, else the most that failed in one sync each
+  // day (a column for each hourly sync would be too thin to see)
   box = document.getElementById("runs-chart");
-  var runs = (h.runs || []).filter(function (r) { return r[0] * 1000 >= from; });
-  document.getElementById("runs-hint").textContent = "Repos a sync could not update, over " + lastDays() +
-    ". Most often their git host was down for a while.";
+  var runs = (h.runs || []).filter(function (r) { return r[0] * 1000 >= from; }), each = DAYS <= 7;
+  document.getElementById("runs-hint").textContent = (each ? "Repos a sync could not update" :
+    "The most repos one sync could not update, each day") + ", over " + lastDays() + ". Most often their git host was down for a while.";
   if (runs.length) {
-    var tick = function (r) { var d = date(r[0]); return DAYS <= 2 ? short(d) + " " + hm(d) : short(d); };
-    columns(box, "Failed repos in each sync", runs.map(function (r) { var d = date(r[0]); return [d, r[2], stamp(d) + ", " + num(r[1]) + " checked"]; }), {
-      bad: true, first: tick(runs[0]), last: tick(runs[runs.length - 1]), head: ["Sync", "Failed"],
+    var points, tick = function (r) { var d = date(r[0]); return DAYS <= 2 ? short(d) + " " + hm(d) : short(d); };
+    var first = tick(runs[0]), last = tick(runs[runs.length - 1]);
+    if (each) {
+      points = runs.map(function (r) { var d = date(r[0]); return [d, r[2], stamp(d) + ", " + num(r[1]) + " checked"]; });
+    } else {
+      var days = {}, order = [];
+      runs.forEach(function (r) {
+        var k = day(date(r[0]));
+        if (!days[k]) { days[k] = [k, 0, 0]; order.push(k); }
+        days[k][1] = Math.max(days[k][1], r[2]);
+        days[k][2]++;
+      });
+      // Whole days, as the commits chart: the first day is cut off part way through
+      points = order.slice(-DAYS).map(function (k) { var x = days[k]; return [k, x[1], k + ", " + count(x[2], "sync", "syncs")]; });
+      first = points[0][0].slice(5);
+      last = points[points.length - 1][0].slice(5);
+    }
+    columns(box, "Failed repos in each " + (each ? "sync" : "day"), points, {
+      bad: true, first: first, last: last, head: [each ? "Sync" : "Day", each ? "Failed" : "Most failed in one sync"],
       value: function (p) { return count(p[1], "failed", "failed"); }
     });
   } else noChart(box, "No sync recorded in " + lastDays() + ": one is added after every hourly sync.");
@@ -457,7 +474,7 @@ function load() {
     if (!d || !d.counts) { document.getElementById("none").hidden = false; return; }
     data = d;
     var sent = Math.round(Number((d.history || {}).days));
-    DAYS = sent >= 1 ? Math.min(7, sent) : 7;
+    DAYS = sent >= 1 ? sent : 7;
     show();
     document.getElementById("page").hidden = false;
     lastWidth = document.body.clientWidth;
