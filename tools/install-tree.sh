@@ -33,11 +33,12 @@
 # - git-reflector's look for cgit (phone layout, dark mode, times, line links, copy
 #   buttons), links in commit messages, the commit graph, names without email addresses,
 #   and real types for images on /plain/ pages: the settings /etc/cgitrc lacks
+# - cgit's header links: Home, Repo archive and Stats (a header edited by hand stays)
 # Backups are made first; if nginx rejects the new config, it is restored.
 set -euo pipefail
 cd "$(dirname "$0")/.."   # repo root
 [ "$(id -u)" -eq 0 ] || { echo "run as root"; exit 1; }
-for f in systemd/gitreflector-update.service tools/install-security.sh tools/crawlers-inc.sh tools/install-anubis.sh tools/nginx-anubis.py nginx/security.inc bin/gitreflector-tree bin/gitreflector-github nginx/tree.inc nginx/download.inc tools/nginx-well-known.py tools/install-default-server.sh tools/cgit-sites.sh nginx/home.inc archive/index.html stats/index.html stats/stats.js stats/stats.css tools/install-page.sh bin/gitreflector-stats bin/gitreflector-publish web/index.html tools/render-homepage.sh; do
+for f in systemd/gitreflector-update.service tools/install-security.sh tools/crawlers-inc.sh tools/install-anubis.sh tools/nginx-anubis.py nginx/security.inc bin/gitreflector-tree bin/gitreflector-github nginx/tree.inc nginx/download.inc tools/nginx-well-known.py tools/install-default-server.sh tools/cgit-sites.sh cgit/header.html nginx/home.inc archive/index.html stats/index.html stats/stats.js stats/stats.css tools/install-page.sh bin/gitreflector-stats bin/gitreflector-publish web/index.html tools/render-homepage.sh; do
     [ -f "$f" ] || { echo "ERROR: $f missing (run from the repo)"; exit 1; }
 done
 for f in systemd/gitreflector-publish.service systemd/gitreflector-torrent.service; do
@@ -316,6 +317,13 @@ if [ -f "$CGITRC" ]; then
         if grep -q '^root-desc=' "$CGITRC"; then sed -i "/^root-desc=/a $count_inc" "$CGITRC"
         else sed -i "1i $count_inc" "$CGITRC"; fi
         changed=1; echo "    subtitle: number of repos added (after the next sync)"
+    fi
+    # The links above cgit's pages: the header an earlier version installed (known by its
+    # checksum) is replaced; one edited by hand stays
+    header=/etc/gitreflector/cgit-header.html
+    if [ -f "$header" ] && [ "$(sha1sum < "$header" | cut -d' ' -f1)" = 14f9af553f4da6c4bb86ec0b9119ed180b8e4df3 ]; then
+        install -m 644 cgit/header.html "$header"
+        changed=1; echo "    header links: Home, Repo archive and Stats"
     fi
     # Several domains: each git.<domain> keeps its own title, Home link and logo link
     # (tools/cgit-sites.sh, as split-domains.sh set it up), also when something wrote the
