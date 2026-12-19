@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # cgit for several domains: each git.<domain> gets its own title, Home link, logo link and
-# header (links back to <domain>'s homepage, torrents and feeds), its own page cache, and
+# header (links to <domain>'s homepage, repo archive and stats), its own page cache, and
 # clone URLs on its own name.
 #   sudo tools/cgit-sites.sh example.com example.org      (main domains, the main one first)
 #
@@ -20,25 +20,23 @@ SITES=/etc/gitreflector/cgit-sites
 CACHE=$(sed -n 's/^cache-root=//p' "$CGITRC" 2>/dev/null | tail -1); CACHE=${CACHE%/\$HTTP_HOST}
 CACHE=${CACHE:-/var/cache/cgit}
 [ -f "$CGITRC" ] || { echo "ERROR: $CGITRC not found"; exit 1; }
-before=$(sha1sum "$CGITRC" | cut -d' ' -f1)
+# What cgit's pages are made from here: its settings, and each domain's header
+state() {
+    local d
+    cat "$CGITRC"
+    for d in "$@"; do cat "/etc/gitreflector/cgit-header-$d.html" 2>/dev/null || true; done
+}
+before=$(state "$@" | sha1sum)
 
 WEB_USER=$(stat -c %U "$CACHE" 2>/dev/null || echo nginx)
 install -d -m 755 "$SITES"
 for d in "$@"; do
     g=git.$d
-    sites=""
-    for o in "$@"; do
-        if [ "$o" = "$d" ]; then sites+="<b>git.$o</b> &middot; "
-        else sites+="<a href=\"https://git.$o/\">git.$o</a> &middot; "; fi
-    done
     cat > "/etc/gitreflector/cgit-header-$d.html.tmp" <<EOF
 <div style="margin:6px 0 12px;font-size:0.95em">
-  <a href="https://$d/">&larr; Home</a> &middot;
-  <a href="https://$d/torrents/latest.torrent">Latest torrent</a> &middot;
-  <a href="https://$d/torrents/">All torrents</a> &middot;
-  <a href="https://$d/torrents/updates.xml">Updates RSS</a> &middot;
-  <a href="https://$d/torrents/feed.xml">Torrent RSS</a>
-  <span style="float:right">${sites% &middot; }</span>
+  <a href="https://$d/">Home</a> &middot;
+  <a href="https://$d/archive/">Repo archive</a> &middot;
+  <a href="https://$d/stats/">Stats</a>
 </div>
 EOF
     chmod 644 "/etc/gitreflector/cgit-header-$d.html.tmp"
@@ -76,10 +74,10 @@ if command -v selinuxenabled >/dev/null && selinuxenabled; then
     restorecon -R /etc/gitreflector "$CACHE" 2>/dev/null || true
 fi
 
-if [ "$(sha1sum "$CGITRC" | cut -d' ' -f1)" != "$before" ]; then
+if [ "$(state "$@" | sha1sum)" != "$before" ]; then
     # Cached pages have the old links
     find "$CACHE" -type f -delete 2>/dev/null || true
-    echo "    cgit: each git.<domain> has its own title, Home link and logo link again ($*)"
+    echo "    cgit: each git.<domain> has its own title, header links and logo link ($*)"
 else
     echo "    cgit: one look per git subdomain ($*)"
 fi
