@@ -98,6 +98,10 @@
   sudo gitreflector-admin config --fill                 add every setting config.env lacks, at its
                                                         default, and tidy it into the example's order
                                                         (update.sh does this for you)
+  sudo gitreflector-admin kill [--force]                stop the hourly sync now, with everything
+                                                        it started (git fetches too)
+  sudo gitreflector-admin kill publish|torrent|all      ... or the publish run, the torrent, or
+                                                        all three
   sudo gitreflector-admin log                           one log of everything git-reflector runs:
                                                         the self-update, sync, trim, publish
                                                         (archive, tree, stats), torrent, firewall
@@ -179,6 +183,13 @@ fetches every repo again from the start, and a stopped publish run or snapshot s
 Not the self-update, or the short steps before and after the sync's fetching: those it still
 waits for. A sync
 that starts while the task runs waits for it. Follow every job with: sudo gitreflector-admin log
+
+kill asks the job to stop, and 2 seconds later kills whatever is left of it. Nothing already
+mirrored is lost: the next sync fetches again what this one didn't finish. It clears the lock
+files killed fetches leave behind, and the homepage says the sync was interrupted. The trim and
+publish steps after the sync don't run, and the next hourly run starts as usual. While trim --auto is moving
+or deleting mirrors after the sync it refuses, as a repo could be left half moved; --force
+kills that too. The self-update is never killed.
 
 config only knows the settings in the repository's config.env (installed as
 /usr/local/share/gitreflector/config.env), so a misspelt name is caught; a setting your
@@ -497,6 +508,30 @@ def locked_repos(cfg):
     return held
 
 
+def clear_git_locks(cfg, repos):
+    """Deletes the lock files a killed git leaves in these repos (owner/repo), which would make
+    their next fetch fail. A repo that something else has started on since is left alone."""
+    for key in repos:
+        owner, repo = key.split("/", 1)
+        try:
+            fd = os.open(cfg["state"] / "locks" / f"{owner}@{repo}.lock", os.O_RDONLY)
+        except OSError:
+            continue
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            for name in (f"{repo}.git", f"{repo}.wiki.git"):
+                folder = cfg["mirrors"] / owner / name
+                for lock in folder.rglob("*.lock") if folder.is_dir() else []:
+                    try:
+                        lock.unlink()
+                    except OSError:
+                        pass
+        except OSError:
+            pass
+        finally:
+            os.close(fd)
+
+
 def stop_hourly(cfg, units):
     """Stops the units (systemctl stop waits for them, 30 seconds at most, then kills), deletes
     the lock files a killed git fetch leaves in the repos it was fetching (they would make the
@@ -511,15 +546,7 @@ def stop_hourly(cfg, units):
     if p.returncode:
         print(f"could not stop {names}: {(p.stderr or p.stdout).strip()[-300:]}", file=sys.stderr)
         return False
-    for key in fetching:
-        owner, repo = key.split("/", 1)
-        for name in (f"{repo}.git", f"{repo}.wiki.git"):
-            folder = cfg["mirrors"] / owner / name
-            for lock in folder.rglob("*.lock") if folder.is_dir() else []:
-                try:
-                    lock.unlink()
-                except OSError:
-                    pass
+    clear_git_locks(cfg, fetching)
     again = [u for u in units if u != PUBLISH_UNIT or SYNC_UNIT not in units]
 
     def start_again():
@@ -3666,6 +3693,140 @@ def cmd_log(_cfg, args):
     os.execvp(cmd[0], cmd)
 
 
+# --- kill: stop the sync now ----------------------------------------------------
+
+KILL_UNITS = {"sync": SYNC_UNIT, "publish": PUBLISH_UNIT, "torrent": TORRENT_UNIT}
+KILL_NAMES = {SYNC_UNIT: "the hourly sync", PUBLISH_UNIT: "the publish run", TORRENT_UNIT: "the torrent"}
+KILL_USAGE = "usage: gitreflector-admin kill [sync|publish|torrent|all] [--force]"
+KILL_GRACE = 2   # seconds to stop cleanly (git removes its lock files) before the kill
+
+
+def unit_queued(unit):
+    """True if unit has been asked to start but is still waiting, as the sync does for the self-update."""
+    p = subprocess.run(["systemctl", "show", unit, "-p", "Job"], capture_output=True, text=True)
+    return p.stdout.strip().partition("=")[2] not in ("", "0")
+
+
+def trim_auto_running():
+    """True while trim --auto, the step after the sync's fetching, is running."""
+    for path in Path("/proc").glob("[0-9]*/cmdline"):
+        try:
+            args = path.read_bytes().split(b"\0")
+        except OSError:
+            continue   # it has just ended
+        if any(a.endswith(b"gitreflector-admin") and args[i + 1:i + 3] == [b"trim", b"--auto"]
+               for i, a in enumerate(args)):
+            return True
+    return False
+
+
+def status_interrupted(cfg):
+    """Marks the sync panel's status as interrupted, if the sync was killed before it could, or
+    before it had the time (the stop also ends the date command it runs for that)."""
+    path = cfg["status"]
+    try:
+        st = json.loads(path.read_text("utf-8"))
+        if st.get("state") != "running" and (st.get("state") != "interrupted" or st.get("finished")):
+            return
+        now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        st.update(state="interrupted", updated=now, finished=now, current="")
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(json.dumps(st) + "\n", "utf-8", newline="\n")
+        os.chmod(tmp, 0o644)
+        chown_like(tmp, path)
+        os.replace(tmp, path)
+    except FileNotFoundError:
+        pass   # no sync has written one
+    except (OSError, ValueError, AttributeError) as e:
+        print(f"could not update {path} ({e}): the homepage may show the sync as running until the next one",
+              file=sys.stderr)
+
+
+def hold_admin_lock(cfg):
+    """Takes the admin lock without waiting for the task that may hold it (trim --auto then skips
+    its work because of that task). Returns the open file, or None."""
+    path = admin_lock_path(cfg)
+    try:
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
+    except OSError:
+        return None
+    for _ in range(10):   # a job checking the lock holds it for a moment
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            os.ftruncate(fd, 0)
+            os.pwrite(fd, f"kill, pid {os.getpid()}".encode(), 0)
+            return fd
+        except OSError:
+            time.sleep(0.05)
+    os.close(fd)
+    return None
+
+
+def cmd_kill(cfg, args):
+    force = "--force" in args
+    what = [a for a in args if a != "--force"] or ["sync"]
+    if any(a not in KILL_UNITS and a != "all" for a in what):
+        die(KILL_USAGE, 2)
+    if not shutil.which("systemctl"):
+        die("no systemctl here, so there is no hourly job to kill")
+    units = [u for name, u in KILL_UNITS.items() if name in what or "all" in what]
+    began = {u: unit_running(u) for u in units}
+    units = [u for u in units if began[u] is not None or unit_queued(u)]
+    if not units:
+        print("nothing to kill: not running")
+        return 0
+    if SYNC_UNIT in units and not force and trim_auto_running():
+        die("nothing killed: the sync has finished fetching, and trim --auto is running. It may be moving or "
+            "deleting mirrors, and killing it could leave a repo half moved. It ends by itself; to kill it "
+            "anyway, run this again with --force.")
+
+    systemd = Path("/run/systemd/system").is_dir()   # not in Docker, which has no start time to show either
+    start = time.monotonic()
+    fetching = set(locked_repos(cfg)) if SYNC_UNIT in units else set()
+    # systemd still starts a oneshot's next step after stopping the one before, so trim --auto starts
+    # when the sync ends here. It moves nothing while the admin lock is held: hold it to the end.
+    lock = hold_admin_lock(cfg) if SYNC_UNIT in units else None
+    # Stop first: a kill alone would only end the step running now, and the unit would go on to the next
+    p = subprocess.run(["systemctl", "stop", "--no-block", "--no-ask-password", *units], capture_output=True, text=True)
+    if p.returncode:
+        die(f"could not stop it: {(p.stderr or p.stdout).strip()[-300:]}"
+            + ("" if os.geteuid() == 0 else " (run it with sudo)"))
+    while True:
+        left = [u for u in units if unit_running(u) is not None]
+        waited = time.monotonic() - start
+        if not left or waited > KILL_GRACE + 15:
+            break
+        if waited >= KILL_GRACE:
+            if SYNC_UNIT in left:
+                fetching.update(locked_repos(cfg))
+            for u in left:   # every process in the unit, not only the main one
+                subprocess.run(["systemctl", "kill", "--signal=SIGKILL", u], capture_output=True)
+        time.sleep(0.1)
+    if SYNC_UNIT in units and SYNC_UNIT not in left:
+        clear_git_locks(cfg, fetching)
+        status_interrupted(cfg)
+    if lock is not None:
+        os.ftruncate(lock, 0)
+        os.close(lock)
+    for u in units:
+        if u not in left:
+            print(f"killed {KILL_NAMES[u]}" + (f", which had run for {ago(began[u])}" if systemd and began[u] else ""))
+    if left:
+        die(f"still not gone: {', '.join(left)}. A process waiting on the disk can't be killed until the disk answers; "
+            f"see what is left with: systemctl status {left[0]}")
+
+    for u in KILL_UNITS.values():
+        if u not in units and unit_running(u) is not None:
+            name = next(n for n, x in KILL_UNITS.items() if x == u)
+            print(f"{KILL_NAMES[u]} is still running (gitreflector-admin kill {name})")
+    if SYNC_UNIT in units:
+        print("The next hourly run starts as usual. To start one now: "
+              + ("sudo systemctl start --no-block gitreflector.service" if systemd else "gitreflector-run --now"))
+        if systemd:
+            print("To keep it from starting: sudo systemctl stop gitreflector.timer (start it again the same way)")
+    return 0
+
+
 # --- unpack: an archive mirror that bundles several projects --------------------
 
 ARCHIVE_ROW = re.compile(r"^\|\s*\[`([^`/]+)/?`\][^|]*\|[^|]*\|\s*`([A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100})`")
@@ -4308,7 +4469,7 @@ def cmd_screen(cfg, args):
 
 COMMANDS = {"categories": cmd_categories, "move": cmd_move, "unsorted": cmd_unsorted, "check": cmd_check, "banner": cmd_banner,
             "trim": cmd_trim, "attic": cmd_attic, "config": cmd_config, "block": cmd_block, "unblock": cmd_unblock,
-            "log": cmd_log, "unpack": cmd_unpack, "screen": cmd_screen}
+            "log": cmd_log, "kill": cmd_kill, "unpack": cmd_unpack, "screen": cmd_screen}
 
 
 def main(argv):
