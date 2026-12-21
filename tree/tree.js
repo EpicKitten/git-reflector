@@ -83,7 +83,7 @@ const CROSS = {
   copy: { icon: "≡", color: "--x-fork", label: "Copies" }, merge: { icon: "↙", color: "--x-merge", label: "Merges" },
   end: { icon: "■", color: "--event-dead", label: "Ends" },
 };
-// Short names, unless two projects share one (VIctory), then owner/name.
+// Short names, unless two projects share one, then owner/name.
 function nameOf(r) {
   const n = short(r);
   return (crossAll || []).some((e) => e.repo !== r && short(e.repo) === n) ? r : n;

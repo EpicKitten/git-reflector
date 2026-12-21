@@ -920,7 +920,7 @@ def github_search(address):
 # repos its searches find (github.com/4lwayz/portwatch-vi, scripts/lib/pipeline.mjs and
 # core.mjs): download lures, clone networks, forks with few stars, re-uploads of a repo already
 # here, repos with no real README and thin ones with little substance. The scout's checks for
-# its own topic (GTA VI terms, "is it relevant") are left out: here the source picks the topic.
+# its own topic ("is it relevant") are left out: here the source picks the topic.
 # Repos given by hand are added as before (that is the way to take one the screen turned away).
 SCREEN_PER_RUN = 200   # at most this many repos are looked up in one run; the rest wait for the next
 RECHECK_DAYS = 7       # a repo screened out is looked at again only after this, and only if pushed since
