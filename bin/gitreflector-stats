@@ -175,7 +175,8 @@ def listed(path):
         return None
     out = {}
     for line in text.splitlines():
-        url = "".join(line.split("#", 1)[0].split())
+        # Without its extra sources (also=URL)
+        url = "".join(w for w in line.split("#", 1)[0].split() if not w.startswith("also="))
         if not url:
             continue
         u = url.rstrip("/")

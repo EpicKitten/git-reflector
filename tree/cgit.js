@@ -7,8 +7,11 @@
 //   - lines picked from a file's line numbers: click one, shift-click another for a range;
 //     the address (#n10-n20) can be shared
 //   - copy buttons beside clone addresses and a commit's hash
+//   - what a repo's extra sources have (refs/sources/), on its summary and refs pages: cgit
+//     lists only the repo's own branches and tags
 "use strict";
 (() => {
+  const here = document.currentScript?.src;   // cgit may have a cgit.js of its own on the page
   const root = document.getElementById("cgit");
   if (!root) return;
 
@@ -174,4 +177,53 @@
   for (const a of root.querySelectorAll("a[rel='vcs-git']")) addCopy(a, a.textContent.trim(), "Copy the clone address");
   const sha = root.querySelector("table.commit-info td.sha1 a, table.commit-info td.oid a");  // oid: cgit 1.3
   if (sha && /^[0-9a-f]{40,64}$/.test(sha.textContent.trim())) addCopy(sha, sha.textContent.trim(), "Copy the commit hash");
+
+  // --- Other sources ----------------------------------------------------------------
+  // A repo can be fetched from more addresses than its main one. Their branches and tags are
+  // in the mirror under refs/sources/, and gitreflector-tree lists them every hour in a file
+  // beside this script. cgit opens any ref that is named in full.
+  const SOURCES = "refs/sources/";
+  const now = new URLSearchParams(location.search).get("h") || "";
+  if (now.startsWith(SOURCES)) {
+    // The branch menu has no line for it, and would show another branch as picked
+    const menu = root.querySelector("table#header select[name='h']");
+    if (menu) menu.prepend(new Option(now.slice(SOURCES.length), now, true, true));
+  }
+  const tabs = [...root.querySelectorAll("table.tabs a")];
+  const active = tabs.find((a) => a.classList.contains("active"))?.textContent;
+  const refs = tabs.find((a) => a.textContent === "refs");
+  const content = root.querySelector("div.content");
+  if (refs && content && here && (active === "summary" || active === "refs")) {
+    const base = new URL(refs.href).pathname.replace(/refs\/.*$/, "");   // .../owner/repo/
+    const repo = decodeURIComponent(base).split("/").slice(-3, -1).join("/");
+    fetch(new URL("cgit-sources.json", here)).then((r) => (r.ok ? r.json() : {})).then((all) => {
+      const list = Object.hasOwn(all, repo) ? all[repo] : [];
+      if (list.length) content.append(sourceList(list, base));
+    }).catch(() => {});   // no file yet, or no answer: the page is as cgit made it
+  }
+  function sourceList(list, base) {
+    const el = (tag, cls, ...inside) => {
+      const e = document.createElement(tag);
+      if (cls) e.className = cls;
+      e.append(...inside);
+      return e;
+    };
+    const box = el("section", "gr-sources", el("h3", "", "Other sources"),
+      el("p", "", "This repo is, or was, also fetched from these addresses. Their work is kept apart from the branches above, and may be older or different."));
+    for (const s of list) {
+      box.append(el("h4", "", s.from));
+      for (const [kind, label, count] of [["heads", "Branches", s.n[0]], ["tags", "Tags", s.n[1]]]) {
+        if (!count) continue;
+        const row = el("p", "gr-refs", el("span", "", `${label}: `));
+        for (const name of s[kind]) {
+          const a = el("a", kind === "heads" ? "branch-deco" : "tag-deco", name);
+          a.href = `${base}log/?h=${encodeURIComponent(`${SOURCES}${s.from}/${kind}/${name}`).replaceAll("%2F", "/")}`;
+          row.append(a, " ");
+        }
+        if (count > s[kind].length) row.append(el("span", "", `and ${count - s[kind].length} older`));
+        box.append(row);
+      }
+    }
+    return box;
+  }
 })();

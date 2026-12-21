@@ -173,9 +173,9 @@ if [[ -n $REPO_LIST && -f $REPO_LIST ]]; then
   for u in "${GONE_URLS[@]}"; do GONE[$(norm "$u")]=1; done
   tmp=$(mktemp); commented=0 added=0
   while IFS= read -r line || [[ -n $line ]]; do
-    u=${line%%#*}; u=${u//[[:space:]]/}
+    u=${line%%#*}; u=${u%%[[:space:]]also=*}; u=${u//[[:space:]]/}   # the main address, not also=<extra source>
     if [[ -n $u && -n ${GONE[$(norm "$u")]:-} ]]; then
-      echo "# gone upstream, archived copy kept: $u" >> "$tmp"; commented=$((commented + 1))
+      echo "# gone upstream, archived copy kept: ${line%%#*}" >> "$tmp"; commented=$((commented + 1))
     else
       [[ -n $u ]] && LISTED[$(norm "$u")]=1
       printf '%s\n' "$line" >> "$tmp"

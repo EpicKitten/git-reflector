@@ -209,6 +209,8 @@ KEY = re.compile(r"[a-z][a-z0-9-]{0,30}")
 # owner/repo. Owners may have _ and . too: GitHub names cannot, but other git hosts allow them.
 REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}/[A-Za-z0-9._-]{1,100}")
 URL = re.compile(r"(?:https?://|git@)\S+")
+# In repos.txt, an extra source of the repo on the same line (gitreflector-add --source)
+ALSO = re.compile(r"(?<!\S)also=(\S+)")
 
 
 def config():
@@ -646,11 +648,12 @@ def owner_repo(url):
 
 def read_repos(path):
     """[(line number, url, owner/repo or None, active)] for every address in repos.txt,
-    including commented-out ones."""
+    including commented-out ones. Each repo's main address only: extra_sources has the rest."""
     out = []
     if not path.is_file():
         return out
     for n, line in enumerate(path.read_text("utf-8").splitlines(), 1):
+        line = ALSO.sub(" ", line)
         active = line.split("#", 1)[0].strip()
         if active:
             url = active.split()[0] if len(active.split()) == 1 else active
@@ -658,6 +661,14 @@ def read_repos(path):
         for raw in URL.findall(line.split("#", 1)[1] if "#" in line else ""):
             out.append((n, raw, owner_repo(raw), False))
     return out
+
+
+def extra_sources(path):
+    """[(line number, url)] for every extra source (also=URL) still followed in repos.txt."""
+    if not path.is_file():
+        return []
+    return [(n, u) for n, line in enumerate(path.read_text("utf-8").splitlines(), 1)
+            for u in ALSO.findall(line.split("#", 1)[0])]
 
 
 BROWSE = {"-", "tree", "blob", "commit", "commits", "issues", "pull", "pulls", "merge_requests", "releases",
@@ -857,11 +868,11 @@ def public_source(url):
 
 def public_repos(src):
     """{address: (day added or None, public page that named it or None)} for every repo
-    repos.txt follows, as fit to publish: names and passwords in an address are left out,
+    repos.txt follows (its main address, not its extra sources), as fit to publish: names and passwords in an address are left out,
     and so are folders on this computer. The first line for an address counts."""
     urls, note = {}, (None, None)
     for line in src.read_text("utf-8", "replace").splitlines():
-        url = "".join(line.split("#", 1)[0].split())   # as the sync reads it
+        url = "".join(ALSO.sub(" ", line.split("#", 1)[0]).split())   # as the sync reads it
         if not url:
             if m := ADDED.match(line.strip()):
                 note = (m[1], public_source(m[2]) if m[2] else None)
@@ -1370,7 +1381,8 @@ def cmd_check(cfg, args):
                 problems.append(f"repos.txt lines {lines}: {hits[0][1]} is listed {len(hits)} times")
             else:
                 problems.append(f"repos.txt lines {lines}: {key} from {len(urls)} different addresses; "
-                                "they share one mirror folder, so they overwrite each other")
+                                "they share one mirror, which follows only the first. To fetch another too, delete "
+                                "its line and run gitreflector-add --source with its address")
     for n, u, r, a in entries:
         if not a and r and r.lower() in by_key:
             notes.append(f"repos.txt line {n}: {r} is both commented out and listed")
@@ -1396,6 +1408,15 @@ def cmd_check(cfg, args):
         if hit:
             problems.append(f"repos.txt line {n}: {u} is blocked (blocklist.txt line {hit.n}: {hit.text}) but still fetched; "
                             f"sudo gitreflector-admin block {shlex.quote(hit.text)} freezes it")
+
+    extras = extra_sources(cfg["repos"])
+    for n, u in extras:
+        hit = next((b for b in blocks if covers(b.rule, u)), None)
+        if "://" not in u or not owner_repo(u):
+            problems.append(f"repos.txt line {n}: extra source {u} is not https://<host>/<owner>/<repo>; the sync skips it")
+        elif hit:
+            problems.append(f"repos.txt line {n}: extra source {u} is blocked (blocklist.txt line {hit.n}: {hit.text}); "
+                            f"the sync skips it. Delete also={u} there")
 
     cats = Categories(cfg["categories"])
     in_list = {r.lower() for _, _, r, _ in entries if r}
@@ -1433,7 +1454,7 @@ def cmd_check(cfg, args):
             notes.append(f"{plural(len(frozen), 'mirror is', 'mirrors are')} no longer in the list: kept as they are, not fetched")
 
     if online:
-        urls = [(n, u) for n, u, r in active if r]
+        urls = [(n, u) for n, u, r in active if r] + [(n, u) for n, u in extras if "://" in u]
         print(f"asking the hosts about {len(urls)} repos ...", file=sys.stderr)
         env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
 
