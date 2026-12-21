@@ -13,7 +13,7 @@ cd "$(dirname "$0")/.."
 DIR=/usr/local/share/bash-completion/completions
 install -d "$DIR"
 install -m 644 completions/gitreflector "$DIR/gitreflector"
-for c in admin add doctor links tree github stats publish torrent; do
+for c in admin add doctor links tree github stats publish torrent sync; do
     ln -sfn gitreflector "$DIR/gitreflector-$c"
 done
 if [ ! -e /usr/share/bash-completion/bash_completion ]; then

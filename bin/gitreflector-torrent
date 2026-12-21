@@ -14,7 +14,19 @@
 #   - if no refs changed since the last build, nothing happens
 #   - object files are hard-linked from the mirrors, never copied
 #   - old snapshots are pruned (KEEP_SNAPSHOTS)
+#
+# Run by gitreflector-torrent.service, as the gitreflector user. By hand:
+#
+#   gitreflector-torrent --due                             is a new snapshot due? changes nothing
+#   sudo systemctl start --no-block gitreflector-torrent   build one now, if it is due
+#   sudo gitreflector-admin log torrent                    follow it
 set -euo pipefail
+
+case "${1:-}" in
+    -h|--help) sed -n '2,/^set /p' "$0" | sed -e '$d' -e 's/^# \{0,1\}//'; exit 0 ;;
+    ""|--due) ;;
+    *) echo "usage: gitreflector-torrent [--due]   (see --help)" >&2; exit 2 ;;
+esac
 
 CONFIG=${GITREFLECTOR_CONFIG:-/etc/gitreflector/config.env}
 # shellcheck source=/dev/null

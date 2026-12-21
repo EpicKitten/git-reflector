@@ -8,7 +8,21 @@
 # repo is only fetched when one ls-remote shows upstream has something it doesn't.
 #
 # A line is an address, and any extra sources of the same repo: <url> also=<url> also=<url>
+#
+# It takes no arguments, and has to run as the gitreflector user, who owns the mirrors:
+# files that root makes there can't be updated by the hourly sync. So don't run it with
+# sudo; use one of these instead:
+#
+#   sudo systemctl start --no-block gitreflector.service   the hourly run, now
+#   sudo gitreflector-add --now URL ...                    only these repos, now
+#   sudo gitreflector-admin log sync                       follow it
 set -uo pipefail
+
+case "${1:-}" in
+    -h|--help) sed -n '2,/^set /p' "$0" | sed -e '$d' -e 's/^# \{0,1\}//'; exit 0 ;;
+    "") ;;
+    *) echo "gitreflector-sync takes no arguments (see --help)" >&2; exit 2 ;;
+esac
 
 CONFIG=${GITREFLECTOR_CONFIG:-/etc/gitreflector/config.env}
 # shellcheck source=/dev/null
