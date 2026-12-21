@@ -41,6 +41,7 @@ fi
 owner=$(stat -c %U .)
 as_owner() { if [ "$owner" = root ]; then "$@"; else runuser -u "$owner" -- "$@"; fi; }
 
+[ "$auto" = 1 ] || echo "==> Checking the repository for a new version"
 if ! as_owner git fetch --quiet origin; then
     echo "could not fetch from $(as_owner git remote get-url origin) (network, or credentials for a private repo?)"
     exit 1

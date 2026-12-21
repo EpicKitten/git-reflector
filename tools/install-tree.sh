@@ -38,7 +38,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."   # repo root
 [ "$(id -u)" -eq 0 ] || { echo "run as root"; exit 1; }
-for f in systemd/gitreflector-update.service tools/install-security.sh tools/crawlers-inc.sh tools/install-anubis.sh tools/nginx-anubis.py nginx/security.inc bin/gitreflector-tree bin/gitreflector-github nginx/tree.inc nginx/download.inc tools/nginx-well-known.py tools/install-default-server.sh tools/cgit-sites.sh cgit/header.html nginx/home.inc archive/index.html stats/index.html stats/stats.js stats/stats.css tools/install-page.sh bin/gitreflector-stats bin/gitreflector-publish web/index.html tools/render-homepage.sh; do
+for f in systemd/gitreflector-update.service tools/install-security.sh tools/crawlers-inc.sh tools/install-anubis.sh tools/nginx-anubis.py nginx/security.inc bin/gitreflector-tree bin/gitreflector-github nginx/tree.inc nginx/download.inc tools/nginx-well-known.py tools/install-default-server.sh tools/cgit-sites.sh cgit/header.html nginx/home.inc archive/index.html stats/index.html stats/stats.js stats/stats.css tools/install-page.sh tools/progress.sh bin/gitreflector-stats bin/gitreflector-publish web/index.html tools/render-homepage.sh; do
     [ -f "$f" ] || { echo "ERROR: $f missing (run from the repo)"; exit 1; }
 done
 for f in systemd/gitreflector-publish.service systemd/gitreflector-torrent.service; do
@@ -48,6 +48,10 @@ CONFIG=/etc/gitreflector/config.env
 UNIT=/etc/systemd/system/gitreflector.service
 [ -f "$CONFIG" ] && [ -f "$UNIT" ] || { echo "ERROR: no git-reflector install found ($CONFIG, $UNIT)"; exit 1; }
 stamp=$(date +%Y%m%d-%H%M%S)
+# In a terminal, a line under the output says what is running and for how long
+# shellcheck source=tools/progress.sh
+. tools/progress.sh
+progress_start
 
 echo "==> Settings"
 cp -p "$CONFIG" "$CONFIG.bak-$stamp"

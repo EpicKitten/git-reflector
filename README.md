@@ -197,6 +197,9 @@ over the data already built; nothing is rebuilt, and the next hourly run updates
 `--refresh` also starts a full run with the tree view, timeline and contributors rebuilt
 from scratch.
 
+In a terminal, a line under the output shows the step, how long it has taken and the
+command it is waiting for, so a slow step can be told from a stuck one.
+
 **Automatic updates** (`AUTO_UPDATE=1`, the default): `gitreflector-update.service` runs
 `update.sh --auto` as root before every hourly sync. Only when the repository has new
 commits does it fast-forward and reinstall. It never overwrites local commits or edits
@@ -1209,6 +1212,7 @@ tools/import-mirrors.sh   import bare mirrors made elsewhere
 tools/sign-canary.sh      sign the warrant canary (on your own computer)
 tools/add-keybase.sh      publish a Keybase proof for a domain
 tools/check-os.sh         stop setup early on a release too old
+tools/progress.sh         the "still running" line under an update's output, in a terminal
 tools/distro.sh           package manager helpers (apt, dnf, pacman, zypper)
 tools/selinux-fix.sh      show (and optionally allow) SELinux denials
 ```
