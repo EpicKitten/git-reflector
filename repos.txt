@@ -1,4 +1,6 @@
 # One upstream URL per line. Blank lines and # comments are ignored.
 # Mirrors are stored as <owner>/<repo>.git, so same-named repos don't collide.
+# To fetch a repo from another address too, put also=<address> after its main one
+# (sudo gitreflector-add --source <address>).
 https://github.com/octocat/Hello-World
 https://github.com/git/git

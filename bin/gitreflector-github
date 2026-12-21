@@ -195,7 +195,8 @@ def listed_repos(path):
     first line wins when two hosts have the same owner/repo: they share one mirror."""
     out = {}
     for line in path.read_text("utf-8", "replace").splitlines():
-        url = re.sub(r"\s", "", line.split("#", 1)[0])
+        # Without its extra sources (also=URL): the archive follows the main one
+        url = "".join(w for w in line.split("#", 1)[0].split() if not w.startswith("also="))
         m = re.match(r"^(https?)://([A-Za-z0-9.-]+(?::\d+)?)/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?$", url)
         if not m or {m.group(3), m.group(4)} & {".", ".."}:
             continue

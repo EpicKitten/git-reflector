@@ -6,6 +6,8 @@
 #
 # Fast enough for about 1000 repos an hour: SYNC_JOBS repos are synced at once, and a
 # repo is only fetched when one ls-remote shows upstream has something it doesn't.
+#
+# A line is an address, and any extra sources of the same repo: <url> also=<url> also=<url>
 set -uo pipefail
 
 CONFIG=${GITREFLECTOR_CONFIG:-/etc/gitreflector/config.env}
@@ -124,6 +126,129 @@ describe() {
     fi
 }
 
+# A repo can have more than one source: its line in repos.txt is the main address, then
+# also=<address> for each extra one. The main one gives the mirror its own branches and
+# tags. An extra one is fetched into refs/sources/<host>/<owner>/<repo>/, so an outdated or
+# changed copy never overwrites them, and work that only it has is kept too.
+
+# same_url <a> <b>: the same address, whatever the letter case, .git or slash at the end
+same_url() {
+    local a=${1,,} b=${2,,}
+    a=${a%/} b=${b%/}
+    [ "${a%.git}" = "${b%.git}" ]
+}
+# source_ns <url>: where an extra source's refs go, with only characters git takes in a ref
+source_ns() {
+    local s=${1,,}
+    s=${s%/}; s=${s%.git}; s=${s#*://}; s=${s##*@}
+    printf 'refs/sources/%s\n' "$(printf '%s' "$s" | sed -E 's/[^a-z0-9._/-]/_/g; s/\.\.+/_/g; s#/+#/#g; s#^/##; s#(^|/)\.#\1_#g; s#\.(/|$)#_\1#g; s#\.lock(/|$)#_lock\1#g')"
+}
+# source_refs <dir> <namespace>: an extra source's branches and tags here
+source_refs() { git --git-dir="$1" for-each-ref --format='%(objectname) %(refname)' "$2/heads" "$2/tags" 2>/dev/null; }
+# merge_packs <dir>: merge small packs geometrically instead of a full gc: the big main
+# pack is left untouched, so torrent snapshots keep sharing it on disk
+merge_packs() {
+    if [ "$(find "$1/objects/pack" -maxdepth 1 -name '*.pack' | wc -l)" -gt "${MAX_PACKS:-16}" ]; then
+        git -C "$1" repack -d -q --geometric=2 && git -C "$1" prune-packed
+    fi
+}
+# keep_lost <dir> <name for the log> <refs before> <refs now> <prefix> <place>: a ref under
+# <prefix> that is gone, or moved to where its old tip isn't part of it, keeps that tip
+# under <place>. Sets $archived to how many were kept. Run before any repack, while the
+# old objects are still there.
+keep_lost() {
+    local dir=$1 name=$2 prefix=$5 place=$6 cmds="" oid ref cur
+    local -A now=()
+    archived=0
+    while read -r oid ref; do [ -n "$ref" ] && now[$ref]=$oid; done <<<"$4"
+    while read -r oid ref; do
+        [ -n "$ref" ] || continue
+        cur=${now[$ref]:-}
+        [ "$cur" = "$oid" ] && continue
+        # A branch that only moved forward lost nothing
+        if [ -n "$cur" ] && [[ $ref == "$prefix"heads/* ]] &&
+           git --git-dir="$dir" merge-base --is-ancestor "$oid" "$cur" 2>/dev/null; then
+            continue
+        fi
+        cmds+="create $place/${ref#"$prefix"} $oid"$'\n'
+    done <<<"$3"
+    [ -n "$cmds" ] || return 0
+    if printf '%s' "$cmds" | git --git-dir="$dir" update-ref --stdin; then
+        archived=$(grep -c . <<<"$cmds")
+        log "KEPT $name: $(plural "$archived" "rewritten or deleted ref") under $place"
+    else
+        log "WARN $name: could not keep rewritten refs"
+    fi
+}
+# switch_main <dir> <name for the log> <new url>: repos.txt has another main address for
+# this mirror than it was fetching. What the old one gave it (branches, tags and pull
+# requests, whose numbers mean something else on another host) is first saved as an extra
+# source's refs, then the mirror follows the new one. Changes nothing if that fails.
+switch_main() {
+    local dir=$1 name=$2 url=$3 old ns before archived
+    old=$(git --git-dir="$dir" config --get remote.origin.url) || return 1
+    ns=$(source_ns "$old")
+    before=$(source_refs "$dir" "$ns")
+    if ! git --git-dir="$dir" for-each-ref --format='%(objectname) %(refname)' refs/heads refs/tags refs/pull |
+         awk -v ns="$ns" '{oid = $1; sub(/^[^ ]+ refs/, ""); print "update " ns $0 " " oid}' |
+         git --git-dir="$dir" update-ref --stdin; then
+        log "WARN $name: could not save what $old had, so it is still the main source"
+        return 1
+    fi
+    keep_lost "$dir" "$name" "$before" "$(source_refs "$dir" "$ns")" "$ns/" "$ns/archive/$(date -u +%Y%m%dT%H%M%SZ)"
+    git --git-dir="$dir" config remote.origin.url "$url" || return 1
+    log "MAIN $name: now follows $url; what $old had is kept under $ns"
+}
+# sync_sources <owner> <repo> <main url> <extra url>...: fetch a repo's extra sources, also
+# when its main one is gone. One that can't be fetched is logged, and asked again every
+# GONE_RECHECK_HOURS; it doesn't count as a failed repo.
+DOWN_DIR="${STATE_DIR:-/var/lib/gitreflector}/source-down"
+sync_sources() {
+    local owner=$1 repo=$2 main=$3 dir="$MIRROR_ROOT/$1/$2.git" url ns down want lsr remote here before err only archived specs
+    shift 3
+    is_repo "$dir" || return 0   # the main source makes the mirror
+    if [ -n "$LOCK_DIR" ]; then
+        exec 9>"$LOCK_DIR/$owner@$repo.lock"
+        flock -w "${LOCK_WAIT:-600}" 9 || { log "WARN $owner/$repo: busy; its extra sources are tried again next run"; return 0; }
+    fi
+    for url in "$@"; do
+        same_url "$url" "$main" && continue
+        ns=$(source_ns "$url")
+        down="$DOWN_DIR/$owner@$repo@$(printf '%s' "${ns#refs/sources/}" | tr / @)"
+        [ -f "$down" ] && [ -n "$(find "$down" -mmin -$(( ${GONE_RECHECK_HOURS:-24} * 60 )))" ] && continue
+        specs=("+refs/heads/*:$ns/heads/*" "+refs/tags/*:$ns/tags/*")
+        want='^refs/(heads/|tags/[^^]*$)'
+        if [ "${FETCH_PULLS:-1}" = 1 ]; then
+            specs+=("+refs/pull/*/head:$ns/pull/*/head")
+            want='^refs/(heads/|tags/[^^]*$|pull/[0-9]+/head$)'
+        fi
+        before=$(source_refs "$dir" "$ns")
+        if lsr=$(timeout -k 10 "${CHECK_TIMEOUT:-60}" git ls-remote "$url" 2>&1); then
+            remote=$(awk -v w="$want" '$2 ~ w {print $1, $2}' <<<"$lsr" | LC_ALL=C sort)
+            here=$(git --git-dir="$dir" for-each-ref --format='%(objectname) %(refname)' "$ns" |
+                awk -v n="${#ns}" -v w="$want" '{r = "refs" substr($2, n + 1); if (r ~ w) print $1, r}' | LC_ALL=C sort)
+            if [ "$remote" = "$here" ]; then rm -f "$down"; continue; fi
+            err=$(timeout -k 30 "${FETCH_TIMEOUT:-1800}" git --git-dir="$dir" fetch --quiet --prune --no-tags "$url" "${specs[@]}" 2>&1)
+        else
+            err=${lsr:-no answer}; false
+        fi
+        # shellcheck disable=SC2181  # the status of whichever of the two ran last
+        if [ $? -ne 0 ]; then
+            [ -f "$down" ] || log "WARN $owner/$repo: could not fetch its extra source $url, asked again in ${GONE_RECHECK_HOURS:-24}h: $(printf '%s' "$err" | tail -n 2 | tr '\n' ' ')"
+            mkdir -p "$DOWN_DIR"; touch "$down"
+            continue
+        fi
+        rm -f "$down"
+        [ "${KEEP_REWRITTEN:-1}" = 1 ] &&
+            keep_lost "$dir" "$owner/$repo" "$before" "$(source_refs "$dir" "$ns")" "$ns/" "$ns/archive/$(date -u +%Y%m%dT%H%M%SZ)"
+        merge_packs "$dir"
+        git -C "$dir" update-server-info
+        describe "$dir" "$main" "$([ -f "$GONE_DIR/$owner@$repo" ] && echo 1 || echo 0)"
+        only=$(git --git-dir="$dir" rev-list --count --glob="$ns/heads/*" --glob="$ns/tags/*" --not --branches --tags 2>/dev/null || echo 0)
+        log "ALSO $owner/$repo: fetched $url ($(plural "$only" commit) the main source doesn't have)"
+    done
+}
+
 mkdir -p "$MIRROR_ROOT"
 # Free space on the mirrors' disk, in whole percent of its size (what users other than
 # root can still use). Below MIN_FREE_PERCENT the sync stops fetching for this run.
@@ -236,8 +361,12 @@ sync_repo() {
     dir="$parent/$repo.git"
     marker="$GONE_DIR/$owner@$repo"
 
+    # repos.txt names another main address than the one this mirror fetches
+    was=$(git --git-dir="$dir" config --get remote.origin.url 2>/dev/null || true) switch=0
+    [ -n "$was" ] && ! same_url "$was" "$url" && switch=1
+
     # Known gone and checked recently: skip quietly until the next re-check
-    if [ -f "$marker" ] && [ -n "$(find "$marker" -mmin -$(( ${GONE_RECHECK_HOURS:-24} * 60 )))" ]; then
+    if [ "$switch" = 0 ] && [ -f "$marker" ] && [ -n "$(find "$marker" -mmin -$(( ${GONE_RECHECK_HOURS:-24} * 60 )))" ]; then
         result gone; return
     fi
 
@@ -257,6 +386,18 @@ sync_repo() {
         aside="$parent/.$repo.git.broken-$(date -u +%Y%m%d%H%M%S)"
         mv "$dir" "$aside"
         log "BROKEN $owner/$repo: moved to $aside, re-creating"
+    fi
+
+    if [ "$switch" = 1 ] && is_repo "$dir"; then
+        if ! switch_main "$dir" "$owner/$repo" "$url"; then result failed; return; fi
+        [ -f "$marker" ] && touch -d @0 "$marker"   # the old address was gone: ask the new one now
+        rm -f "$WIKI_DIR/$owner@$repo"
+        # Its wiki too, if the new address has one; if not, the old wiki stays as it is
+        wiki="$parent/$repo.wiki.git"
+        if [ "${SAVE_WIKIS:-1}" = 1 ] && is_repo "$wiki" &&
+           [ -n "$(timeout -k 10 "${CHECK_TIMEOUT:-60}" git ls-remote --heads "$u.wiki.git" 2>/dev/null)" ]; then
+            switch_main "$wiki" "$owner/$repo wiki" "$u.wiki.git"
+        fi
     fi
 
     # New repos are built in a hidden .partial folder and only moved into place
@@ -333,38 +474,14 @@ sync_repo() {
         # refspecs and prune only touch refs/heads and refs/tags, so these stay.
         archived=0
         if [ "$new" = 0 ] && [ "${KEEP_REWRITTEN:-1}" = 1 ] && [ -n "$old_refs" ]; then
-            unset now; declare -A now=()
-            while read -r oid ref; do [ -n "$ref" ] && now[$ref]=$oid; done < <(refs_of "$dir")
-            stamp=$(date -u +%Y%m%dT%H%M%SZ) cmds=""
-            while read -r oid ref; do
-                cur=${now[$ref]:-}
-                [ -z "$ref" ] || [ "$cur" = "$oid" ] && continue
-                # A branch that only moved forward lost nothing
-                if [ -n "$cur" ] && [[ $ref == refs/heads/* ]] &&
-                   git --git-dir="$dir" merge-base --is-ancestor "$oid" "$cur" 2>/dev/null; then
-                    continue
-                fi
-                cmds+="create refs/archive/$stamp/${ref#refs/} $oid"$'\n'
-            done <<<"$old_refs"
-            if [ -n "$cmds" ]; then
-                if printf '%s' "$cmds" | git --git-dir="$dir" update-ref --stdin; then
-                    archived=$(grep -c . <<<"$cmds")
-                    log "KEPT $owner/$repo: $(plural "$archived" "rewritten or deleted ref") under refs/archive/$stamp"
-                else
-                    log "WARN $owner/$repo: could not keep rewritten refs"
-                fi
-            fi
+            keep_lost "$dir" "$owner/$repo" "$old_refs" "$(refs_of "$dir")" refs/ "refs/archive/$(date -u +%Y%m%dT%H%M%SZ)"
         fi
         # Track upstream's default branch (handles master -> main renames)
         # (from the check above when there was one: no second trip to the git host)
         if [ -n "$lsr" ]; then head=$(awk '$1 == "ref:" && $3 == "HEAD" {print $2; exit}' <<<"$lsr")
         else head=$(timeout -k 10 "${CHECK_TIMEOUT:-60}" git -C "$dir" ls-remote --symref origin HEAD 2>/dev/null | awk '/^ref:/ {print $2; exit}'); fi
         [ -n "$head" ] && git -C "$dir" symbolic-ref HEAD "$head"
-        # Merge small packs geometrically instead of a full gc: the big main pack
-        # is left untouched, so torrent snapshots keep sharing it on disk
-        if [ "$(find "$dir/objects/pack" -maxdepth 1 -name '*.pack' | wc -l)" -gt "${MAX_PACKS:-16}" ]; then
-            git -C "$dir" repack -d -q --geometric=2 && git -C "$dir" prune-packed
-        fi
+        merge_packs "$dir"
         git -C "$dir" update-server-info
         describe "$dir" "$url" 0
         new_refs=$(refs_of "$dir")
@@ -471,10 +588,15 @@ is_blocked() {
 }
 
 started=$SECONDS
+declare -A SEEN=()   # owner/repo -> the address of its first line
 while IFS= read -r line || [ -n "$line" ]; do
-    url=${line%%#*}
-    url=$(printf '%s' "$url" | tr -d '[:space:]')
-    [ -z "$url" ] && continue
+    # The main address, then also=<address> for each extra source
+    read -ra words <<<"$(tr -d '\r' <<<"${line%%#*}")"
+    [ "${#words[@]}" -gt 0 ] || continue
+    url="" extras=()
+    for word in "${words[@]}"; do
+        if [[ $word == also=* ]]; then extras+=("${word#also=}"); else url+=$word; fi
+    done
     i=$((i+1))
 
     # https://github.com/owner/repo(.git)(/) -> owner/repo
@@ -496,6 +618,26 @@ while IFS= read -r line || [ -n "$line" ]; do
         log "SKIP $owner/$repo: trimmed into $kept (moved.txt), so not mirrored again; comment out its line in $REPO_LIST"
         result "ok retired"; continue
     fi
+    # Two lines for one mirror: the first counts. Following both would switch it back and
+    # forth every hour; another address goes on the first line, as also=<address>.
+    if [ -n "${SEEN["$owner/$repo"]:-}" ]; then
+        same_url "${SEEN["$owner/$repo"]}" "$url" ||
+            log "SKIP $url: $owner/$repo already follows ${SEEN["$owner/$repo"]}; to fetch this one too, put also=$url on that line"
+        result "ok unchanged"; continue
+    fi
+    SEEN["$owner/$repo"]=$url
+    more=()
+    for extra in "${extras[@]}"; do
+        eu=${extra%/}; eu=${eu%.git}; eu=${eu#*://}; eu=${eu#*@}
+        er=${eu##*/} eo=${eu%/*}; eo=${eo##*/}
+        if [[ $extra != *://* ]]; then
+            log "WARN $owner/$repo: extra source $extra is not a full address (https://<host>/<owner>/<repo>); skipped"
+        elif [ "${#BLOCKED[@]}" -gt 0 ] && is_blocked "${eu%%[/:]*}/$eo/$er"; then
+            log "SKIP $owner/$repo: extra source $extra is blocked in $BLOCKLIST; not fetched"
+        else
+            more+=("$extra")
+        fi
+    done
     # Wait for a free slot
     while [ "$(running)" -ge "$JOBS" ]; do wait -n 2>/dev/null || sleep 0.2; done
     tally
@@ -519,7 +661,8 @@ while IFS= read -r line || [ -n "$line" ]; do
         fi
         log "progress: $i/$total started, $st_done done ($ok ok, $gone gone, $failed failed so far), running $(dur "$ran")$eta"
     fi
-    sync_repo "$url" "$owner" "$repo" "$u" &
+    { sync_repo "$url" "$owner" "$repo" "$u"
+      [ "${#more[@]}" = 0 ] || sync_sources "$owner" "$repo" "$url" "${more[@]}"; } &
 done < "$REPO_LIST"
 # The last ones
 while [ "$(running)" -gt 0 ]; do

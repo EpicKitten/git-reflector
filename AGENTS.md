@@ -76,7 +76,7 @@ Never commit or push to `main` directly.
   new may assume one package manager or path: detect it in `setup.sh` or
   `tools/distro.sh`.
 - **Mirrors are never deleted or rewritten.** Work that upstream rewrites or deletes is
-  kept (`refs/archive/`, `refs/forks/`), and repos that disappear are frozen, not
+  kept (`refs/archive/`, `refs/forks/`, `refs/sources/`), and repos that disappear are frozen, not
   removed. Don't add pruning. The exceptions are run by an operator, by hand:
   `gitreflector-admin trim` folds a copy's refs into the kept mirror first, and moves its
   folder to `.attic/` instead of deleting it; `gitreflector-admin attic --clean` deletes

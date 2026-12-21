@@ -86,9 +86,12 @@ keep() {  # filters stdin: drops the links on sites to leave out
 key() { local k=${1,,}; k=${k#*://}; k=${k%%[?#]*}; k=$(cut -d/ -f1-3 <<< "$k"); echo "${k%.git}"; }
 declare -A listed=()
 if [ "$all" = 0 ] && [ -r "$REPO_LIST" ]; then
-    while read -r url _; do
+    while read -r url more; do
         case "$url" in ''|'#'*) continue ;; esac
         listed[$(key "$url")]=1
+        for w in ${more%%#*}; do   # its extra sources
+            case "$w" in also=*) listed[$(key "${w#also=}")]=1 ;; esac
+        done
     done < "$REPO_LIST"
 fi
 own=${DOMAIN,,}; own=${own#git.}

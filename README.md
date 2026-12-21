@@ -464,9 +464,9 @@ already there, even an empty or commented-out one, and leaves `DOMAIN` and `SCHE
 | `SKIP_EMPTY` | `1` | don't mirror a new repo with no branches or tags upstream; it is asked again every `GONE_RECHECK_HOURS` (existing mirrors are never affected) |
 | `FETCH_PULLS` | `1` | also fetch every pull request's commits (`refs/pull/<n>/head`) |
 | `SAVE_WIKIS` | `1` | mirror each repo's wiki as `<repo>.wiki.git` |
-| `KEEP_REWRITTEN` | `1` | keep force-pushed and deleted work under `refs/archive/` |
+| `KEEP_REWRITTEN` | `1` | keep force-pushed and deleted work under `refs/archive/` (an extra source's under its own `refs/sources/.../archive/`) |
 | `FETCH_TIMEOUT` | `1800` | seconds before a fetch is abandoned (one under 1 KB/s for a minute ends sooner) |
-| `GONE_RECHECK_HOURS` | `24` | how often repos gone upstream, and empty ones, are asked again (not in `config.env`; add it to change it) |
+| `GONE_RECHECK_HOURS` | `24` | how often repos gone upstream, empty ones, and extra sources that don't answer are asked again (not in `config.env`; add it to change it) |
 | `PROGRESS_EVERY` | `5` | log a progress line every N repos |
 | **Disk** | | |
 | `MIN_FREE_PERCENT` | `5` | stop fetching (checked before every repo) and saving release files below this much free disk; `0` = off |
@@ -570,6 +570,8 @@ sudo gitreflector-add https://github.com/owner/repo   # one, or several
 sudo gitreflector-add -f new-repos.txt                # from a file (- for stdin)
 sudo gitreflector-add -c tools URL                    # and put it in category [tools]
 sudo gitreflector-add --now URL                       # and fetch it right away
+sudo gitreflector-add --source URL                    # fetch a repo already here from URL too
+sudo gitreflector-add --main URL                      # make URL its main source
 sudo gitreflector-add --all                           # start a full run now
 sudo gitreflector-add -n --from https://example.com/tracker.json   # the repos a page names (dry run)
 sudo gitreflector-add --user octocat                  # every repo of a GitHub user or organization
@@ -586,6 +588,10 @@ Above the repos it adds, it writes a line with the day and the page that named t
 it, up to a blank line or another note, and `/repos.txt` on the site shows it after each
 one. Write such a line yourself to date repos you add by hand.
 
+- **`--source URL`** adds another address of a repo that is already listed, and **`--main
+  URL`** makes one the main source, with the address before it kept as an extra one. `--to
+  owner/repo` says which repo an extra source belongs to when it has another name. Both ask
+  the host first, and take `--now` and `-n`. See [Several sources](#several-sources).
 - **`--from URL`** takes the repos a web page or JSON file names: `owner/repo` in a
   `repo`, `repository` or `full_name` field, and links to a repo's front page on GitHub,
   GitLab, Codeberg or Bitbucket. Lists named like `ignored`, `flagged`, `blocked`, `spam`
@@ -705,7 +711,7 @@ sudo gitreflector-admin config KEY VALUE                  # see Settings
   changes, keeps a `.bak` and regroups cgit at once (`--no-regroup` leaves that to the
   next hourly build).
 - **Check** finds what would break the sync or build: unreadable addresses, repos listed
-  twice or from two hosts, ignored category lines, repos in two categories or in a
+  twice or on two lines with different hosts, ignored category lines, repos in two categories or in a
   category but not the list, blocked repos still listed. It exits 1 on a problem, for
   monitoring.
 - **Banner** is a note across the top of the homepage, tree view, timeline, contributors
@@ -946,7 +952,8 @@ merged geometrically so the big pack is never rewritten.
 
 Any host that serves `https://<host>/<owner>/<repo>(.git)` works, and hosts can be mixed
 in `repos.txt`. A repo is named by the last two parts of its URL, so two repos with the
-same owner and name on different hosts would share one mirror (a GitLab subgroup project
+same owner and name on different hosts share one mirror, which can fetch from both (see
+[Several sources](#several-sources); a GitLab subgroup project
 `group/sub/repo` is `sub/repo`).
 
 | | GitHub | Gitea / Forgejo / Codeberg | GitLab | Other hosts |
@@ -957,6 +964,33 @@ same owner and name on different hosts would share one mirror (a GitLab subgroup
 | Gone detection | yes | yes | yes | from git errors and HTTP 404/410/451 |
 | Repo archive | yes | yes | no | no |
 | DMCA notices | yes | no | no | no |
+
+#### Several sources
+
+A repo can be fetched from more than one address. Its line in `repos.txt` has the main one
+first, then `also=<address>` for each extra one (`gitreflector-add --source` writes it):
+
+```
+https://git.example.org/owner/repo also=https://github.com/owner/repo
+```
+
+- **Main source:** gives the mirror its branches and tags, its wiki and its repo archive.
+- **Extra sources** are fetched every sync into the same mirror, under
+  `refs/sources/<host>/<owner>/<repo>/`. An outdated or changed copy never overwrites the
+  main one's branches, and commits only it has are kept, though cgit's branch lists and the
+  tree view show only the main one's. Branches and tags it rewrites or deletes are kept
+  under `archive/<UTC time>/` there. One that doesn't answer is logged and asked again
+  every `GONE_RECHECK_HOURS`. Delete its `also=` to stop; what was fetched stays.
+- **When the main source goes away** the extra ones are still fetched, but none takes its
+  place by itself: choose one with `gitreflector-add --main URL`.
+- **Changing the main address**, with `--main` or by hand in `repos.txt`, moves the existing
+  mirror to it at the next sync. All branches, tags and pull requests from the old address
+  are first saved under its `refs/sources/`. The owner and repo name have to stay the same,
+  since they name the mirror. If two lines name the same mirror, the first counts.
+
+`/repos.txt` on the site lists main addresses only. `gitreflector-admin check` also checks the
+extra ones, and blocked ones are not fetched. A copy that `trim` retires stops being fetched
+from all its sources.
 
 ### Snapshots and torrents
 
