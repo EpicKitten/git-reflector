@@ -309,7 +309,8 @@ total=$(grep -cvE '^[[:space:]]*(#|$)' "$REPO_LIST" || true)
 log "sync start: $total repos"
 
 # Live status for the homepage's sync panel (served at /torrents/status.json): rewritten
-# before every repo, so visitors see a sync in progress, and at the end with the counts.
+# as each repo starts and as each of the last ones finishes, so visitors see a sync in
+# progress, and at the end with the counts.
 # Which repos failed, and why, stays in the journal.
 STATUS_FILE=${STATUS_FILE:-${TORRENT_ROOT:+$TORRENT_ROOT/status.json}}
 [ -n "$STATUS_FILE" ] && [ -d "$(dirname "$STATUS_FILE")" ] || STATUS_FILE=""
@@ -326,7 +327,7 @@ write_status() {
 }
 # Stopped part way (the service was stopped, or the server shut down): say so, rather
 # than leave the panel saying a sync is running
-trap 'if [ "$state" = running ]; then state=interrupted st_finished=$(date -u +%FT%TZ) current=""; write_status; fi; rm -f "${RESULTS:-}"' EXIT
+trap 'if [ "$state" = running ]; then state=interrupted st_finished=$(date -u +%FT%TZ) current=""; write_status; fi; rm -f "${RESULTS:-}"; [ -z "${RUN_DIR:-}" ] || rm -rf "$RUN_DIR"' EXIT
 trap 'exit 143' TERM INT HUP
 write_status
 pct=$(free_pct)
@@ -358,6 +359,11 @@ fi
 # Each repo's outcome, one line each: the counts are read from here
 RESULTS=$(mktemp "${TMPDIR:-/tmp}/gitreflector-sync.XXXXXX")
 result() { printf '%s\n' "$1" >> "$RESULTS"; }
+# One empty file per repo being fetched now (owner@repo), made when its job starts and
+# removed when it ends. The panel's "now" is the one that has run longest: the repo the
+# sync is waiting on, not just the last one started (which may have finished long ago).
+RUN_DIR=$(mktemp -d "${TMPDIR:-/tmp}/gitreflector-running.XXXXXX")
+oldest_running() { local f; f=$(ls -1tr "$RUN_DIR" 2>/dev/null | head -n 1); printf '%s' "${f/@//}"; }
 tally() {
     read -r ok gone failed n < <(awk '{c[$1]++} END {printf "%d %d %d %d\n", c["ok"], c["gone"], c["failed"], NR}' "$RESULTS")
     failed=$((failed + stop_failed)) st_done=$n
@@ -371,6 +377,8 @@ running() { jobs -rp | wc -l; }
 sync_repo() {
     local url=$1 owner=$2 repo=$3 u=$4
     trap - EXIT TERM INT HUP
+    # Its file in $RUN_DIR (made by the main loop) goes when this job ends, however it ends
+    trap "rm -f $(printf %q "$RUN_DIR/$owner@$repo")" EXIT
     parent="$MIRROR_ROOT/$owner"
     dir="$parent/$repo.git"
     marker="$GONE_DIR/$owner@$repo"
@@ -655,8 +663,6 @@ while IFS= read -r line || [ -n "$line" ]; do
     # Wait for a free slot
     while [ "$(running)" -ge "$JOBS" ]; do wait -n 2>/dev/null || sleep 0.2; done
     tally
-    current="$owner/$repo"
-    write_status
     # Checked before every repo: fetches of existing repos fill the disk too
     pct=$(free_pct)
     if [ "$MIN_PCT" -gt 0 ] && [ -n "$pct" ] && [ "$pct" -lt "$MIN_PCT" ]; then
@@ -675,13 +681,16 @@ while IFS= read -r line || [ -n "$line" ]; do
         fi
         log "progress: $i/$total started, $st_done done ($ok ok, $gone gone, $failed failed so far), running $(dur "$ran")$eta"
     fi
+    : > "$RUN_DIR/$owner@$repo"
     { sync_repo "$url" "$owner" "$repo" "$u"
       [ "${#more[@]}" = 0 ] || sync_sources "$owner" "$repo" "$url" "${more[@]}"; } &
+    current=$(oldest_running)
+    write_status
 done < "$REPO_LIST"
 # The last ones
 while [ "$(running)" -gt 0 ]; do
     wait -n 2>/dev/null || sleep 0.2
-    tally; write_status
+    tally; current=$(oldest_running); write_status
 done
 wait
 tally
