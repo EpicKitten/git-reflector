@@ -642,7 +642,7 @@ one. Write such a line yourself to date repos you add by hand.
   `SOURCE_MAX_NEW` a run). The page decides what you mirror: only use sources you trust.
   A GitHub search address (`https://github.com/search?q=WORDS&type=repositories`) takes
   the 100 repos it finds that were updated last; `{since}` in the words is the date 30
-  days ago (`{since:N}`: N days ago), so `q=gta6+port+created:>={since}` keeps to new repos.
+  days ago (`{since:N}`: N days ago), so `q=git+mirror+created:>={since}` keeps to new repos.
   Repos a source names on a private or local address (`localhost`, `192.168.x.x`, a name
   that leads there) are skipped, so a page can't point the server at your own network.
   Ones on the source's own host, or on a host in `GITHUB_WEB` or `GITLAB_HOSTS`, are taken.
@@ -709,7 +709,7 @@ To get past the screen: add a repo by hand (`sudo gitreflector-add URL` is not s
 unless you add `--screen`). Add `?screen=0` to one address in `REPO_SOURCES` to turn the
 screen off for that source. `SOURCE_SCREEN=0` turns it off for every source, and then
 `?screen=1` turns it on for one. `--no-screen` skips it for one run. The scout's checks for
-its own topic (GTA VI) are left out: the source decides what a mirror is about.
+its own topic are left out: the source decides what a mirror is about.
 
 ### gitreflector-admin
 
@@ -807,7 +807,7 @@ sudo gitreflector-admin config KEY VALUE                  # see Settings
   still in `repos.txt`. Listed repos it covers are commented out and stop being fetched;
   their mirrors stay. `unblock` removes the entry (a frozen repo stays commented out).
   - Each line records site, owner, repo, address, category, time (UTC) and comment:
-    `* | ArcherEsteem | * | - | malware | 2026-12-08T05:10Z | GTA 6 "PC port" lure`.
+    `* | ArcherEsteem | * | - | malware | 2026-12-08T05:10Z | fake "free download" lure`.
     `-c` is one of `malware`, `empty`, `placeholder`, `spam`, `duplicate`, `off-topic`,
     `legal` or `other` (the default; `block --categories` lists them), and `-m` the
     comment (`--reason` works too). You can edit the file by hand; `check` names lines it
@@ -816,7 +816,7 @@ sudo gitreflector-admin config KEY VALUE                  # see Settings
     or `-c`, naming the entry as `block` lists it. Its time stays, and `-m ""` clears the
     reason. Entries read with `-f` never change one that is already there.
   - `-f FILE` takes one or more entries per line, optionally followed by a category word
-    and `# why` (`ArcherEsteem/* malware # GTA 6 lure`), which win over `-c` and `-m`.
+    and `# why` (`ArcherEsteem/* malware # fake download lure`), which win over `-c` and `-m`.
     Lines split by `|` are read like `blocklist.txt`, so another server's list can be
     read in. A bad line stops it before anything changes.
   - **The list is public:** every change copies it to `/blocklist.txt` on the site, so
