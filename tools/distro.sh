@@ -8,7 +8,7 @@
 # Works with apt (Debian, Ubuntu), dnf or yum (Fedora, RHEL and its rebuilds), pacman
 # (Arch) and zypper (openSUSE). PKG is the one found here, or empty for none of them.
 # Packages are named once here, and mapped to each system's own names:
-#   git nginx fcgiwrap cgit mktorrent python3 curl ca-certificates
+#   git nginx fcgiwrap cgit mktorrent python3 curl ca-certificates bash-completion
 #   pygments, markdown  (Python's Pygments and Python-Markdown, for cgit's filters)
 #   transmission  (the daemon and transmission-remote)
 #   certbot       (with its nginx plugin)

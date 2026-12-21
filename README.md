@@ -500,6 +500,24 @@ already there, even an empty or commented-out one, and leaves `DOMAIN` and `SCHE
 
 ## Admin commands
 
+**Tab completion:** in bash, press Tab twice after a command to see what it takes, with a
+line of help for each choice. It works after `sudo` too, and also fills in categories, repos
+from `repos.txt`, blocked entries and setting names:
+
+```
+$ sudo gitreflector-admin kill <Tab><Tab>
+sync     the hourly sync (the default)
+publish  the publish run: archive, tree view, stats
+torrent  the snapshot torrent
+all      all three
+--force  even while trim --auto is moving or deleting mirrors
+```
+
+Setup and updates install it; open a new shell to pick it up. It needs the `bash-completion`
+package, which setup installs; an update only says so if it's missing. Where a command takes
+options and repos, type the first letters of the owner to get the repos. The Docker image
+doesn't have it.
+
 ### Running and watching the hourly job
 
 ```sh
@@ -1160,6 +1178,7 @@ bin/gitreflector-add      add repos to the list
 bin/gitreflector-admin    categories, list check, banner, trim, blocklist, settings, log, kill
 bin/gitreflector-doctor   health check with a fix for each problem
 bin/gitreflector-links    chat links and backup places named in the mirrors' READMEs
+completions/gitreflector  tab completion in bash for the commands above, with help text
 web/                      homepages: index.html (one site), index-multi.html (several domains)
 tree/, stats/, archive/   the tree view, stats and repo archive pages
 cgit/                     cgitrc template, header, and filters: gitreflector-highlight
@@ -1174,6 +1193,7 @@ tools/render-homepage.sh  writes the homepage with the site's address, title and
 tools/split-domains.sh    homepage on <domain>, cgit on git.<domain>, for several domains
 tools/cgit-sites.sh       each git.<domain>'s cgit title, Home link and logo link (setup, updates run it)
 tools/install-tree.sh     bring an older install up to date (tree view, stats, units)
+tools/install-completion.sh  installs the tab completion, with a link per command (setup, updates run it)
 tools/install-page.sh     installs the stats and archive pages, their scripts and styles linked by hash
 tools/install-security.sh security headers, HSTS and sandboxing (setup and updates run it)
 tools/crawlers-inc.sh     the crawler lists, and nginx's rules for BLOCK_CRAWLERS, BLOCK_AI_CRAWLERS

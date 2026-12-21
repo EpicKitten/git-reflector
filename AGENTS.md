@@ -21,6 +21,7 @@ a per-repo lock (`$STATE_DIR/locks/<owner>@<repo>.lock`, flock) around fetching 
   `gitreflector-publish`, `gitreflector-doctor`, `gitreflector-links`) and
   Python 3 with the standard library only (`gitreflector-tree`, `gitreflector-github`,
   `gitreflector-stats`).
+- `completions/gitreflector`: tab completion in bash for everything in `bin/`, with help text.
 - `web/`: the homepage. `tree/`: tree view, timeline and contributors pages.
   `archive/`: the repo archive page. `stats/`: the stats page. All plain HTML, CSS and JavaScript, no frameworks.
 - `nginx/`, `cgit/`, `systemd/`: config templates the installers fill in.
@@ -100,14 +101,15 @@ Never commit or push to `main` directly.
   published files. Tokens live in files under `/etc/gitreflector/`, never in the repo.
 - **Docs move with the code.** A new setting goes in `config.env` (commented) and in
   README's settings table; a new file goes in README's Layout list; a new address goes
-  in the "What you get" table.
+  in the "What you get" table. A new or changed command or option goes in
+  `completions/gitreflector` too, with a short help text.
 
 ## Checking a change
 
 There is no test suite. Before committing:
 
 ```sh
-for f in bin/gitreflector-sync bin/gitreflector-torrent bin/gitreflector-publish bin/gitreflector-doctor bin/gitreflector-links update.sh setup*.sh onboard.sh tools/*.sh; do bash -n "$f"; done
+for f in bin/gitreflector-sync bin/gitreflector-torrent bin/gitreflector-publish bin/gitreflector-doctor bin/gitreflector-links update.sh setup*.sh onboard.sh tools/*.sh completions/gitreflector; do bash -n "$f"; done
 python3 -B -m py_compile bin/gitreflector-tree bin/gitreflector-github bin/gitreflector-stats bin/gitreflector-add bin/gitreflector-admin tools/nginx-well-known.py cgit/gitreflector-highlight cgit/gitreflector-about cgit/gitreflector-commit
 node --check tree/*.js archive/archive.js stats/stats.js
 ```
