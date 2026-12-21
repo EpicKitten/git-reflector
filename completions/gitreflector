@@ -1,0 +1,403 @@
+# shellcheck shell=bash
+# Tab completion for git-reflector's commands in bash, with what each choice does.
+#
+#   sudo gitreflector-admin <Tab><Tab>          every command, with a line about each
+#   sudo gitreflector-admin trim --<Tab><Tab>   the options trim takes
+#   sudo gitreflector-admin move <Tab><Tab>     the categories in categories.txt
+#
+# tools/install-completion.sh puts it in /usr/local/share/bash-completion/completions/,
+# with a link for each command. The bash-completion package loads it the first time one of
+# them is completed, after sudo too. It only reads files, and never runs a command of ours.
+#
+# The options and their help are listed here by hand: when a command gains, loses or
+# renames one, change it here as well.
+
+# _gr_add <word> <help>: offer word, if it fits what is typed so far. An option that is
+# already on the line isn't offered again (_gr_again offers it anyway).
+_gr_add() {
+    [[ $1 == -* ]] && _gr_has "$1" && return 0
+    _gr_again "$1" "$2"
+}
+_gr_again() {
+    [[ $1 == "$_gr_cur"* ]] || return 0
+    _gr_words+=("$1") _gr_helps+=("${2:-}")
+}
+
+# _gr_has <word>...: whether one of them is on the line, before the word being typed
+_gr_has() {
+    local w i
+    for w; do
+        for (( i = 1; i < COMP_CWORD; i++ )); do
+            [ "${COMP_WORDS[i]}" = "$w" ] && return 0
+        done
+    done
+    return 1
+}
+
+# _gr_read: offer each "word<tab>help" line from standard input
+_gr_read() {
+    local w h
+    while IFS=$'\t' read -r w h; do
+        [ -n "$w" ] && _gr_again "$w" "$h"
+    done
+    return 0
+}
+
+_gr_files() {
+    compopt -o filenames 2>/dev/null
+    mapfile -t COMPREPLY < <(compgen -f -- "$_gr_piece")
+    _gr_done=1
+}
+
+# _gr_path <setting> <default>: a file's path from config.env, read without running it
+_gr_path() {
+    local v
+    v=$(command sed -n "s/^$1=//p" "$_gr_config" 2>/dev/null | command tail -n 1)
+    v=${v%%[[:space:]]#*} v=${v//[\"\']/}
+    case "$v" in ""|*\$*) v=$2 ;; esac
+    printf '%s\n' "$v"
+}
+
+# The categories in categories.txt, with their names
+_gr_categories() {
+    _gr_read < <(command awk '/^\[[a-z0-9-]+\]/ {
+        key = $0; sub(/^\[/, "", key); sub(/\].*/, "", key)
+        label = $0; sub(/^[^]]*\][ \t]*/, "", label); sub(/[ \t]*\|.*/, "", label)
+        print key "\t" label }' "$(_gr_path CATEGORIES "${_gr_config%/*}/categories.txt")" 2>/dev/null)
+}
+
+# The repos in repos.txt as owner/repo, with the host each is mirrored from
+_gr_repos() {
+    _gr_read < <(command awk '/^[ \t]*(https?:\/\/|file:\/\/|git@)/ {
+        u = $1; sub(/\/+$/, "", u); sub(/\.git$/, "", u)
+        n = split(u, p, /[\/:]/); host = u; sub(/^[a-z]+:\/\//, "", host); sub(/^git@/, "", host); sub(/[\/:].*/, "", host)
+        name = p[n - 1] "/" p[n]
+        if (n > 2 && !seen[name]++) print name "\t" host }' "$(_gr_path REPO_LIST "${_gr_config%/*}/repos.txt")" 2>/dev/null)
+}
+
+# Repos after a command's options: there can be a thousand, so only once a letter is typed
+_gr_repos_typed() { if [[ -n $_gr_cur && $_gr_cur != -* ]]; then _gr_repos; fi; }
+
+# The entries in blocklist.txt, with why each is blocked
+_gr_blocked() {
+    _gr_read < <(command awk -F' *[|] *' '!/^[ \t]*(#|$)/ {
+        if (NF < 6) { sub(/[ \t]*#.*/, ""); print; next }
+        sub(/[ \t]+$/, "", $4)
+        print ($4 == "-" || $4 == "" ? $2 "/" $3 : $4) "\t" $5 ($7 == "" ? "" : ": " $7) }' \
+        "${_gr_config%/*}/blocklist.txt" 2>/dev/null)
+}
+
+# Every setting in the repository's config.env, with its comment there
+_gr_settings() {
+    _gr_read < <(command awk '
+        /^#?[A-Z][A-Z0-9_]*=/ {
+            key = $0; sub(/^#/, "", key); sub(/=.*/, "", key)
+            if (!seen[key]++) print key "\t" help
+            fresh = 1; next }
+        /^#/ { sub(/^#[ \t]*/, ""); if (fresh) help = ""; fresh = 0; help = help (help == "" ? "" : " ") $0; next }
+        { help = ""; fresh = 0 }' /usr/local/share/gitreflector/config.env 2>/dev/null)
+}
+
+# _gr_on_off <setting>: whether on and off fit it. As in gitreflector-admin config, that
+# takes a comment saying what 1 does: KEEP_SNAPSHOTS=1 is a number.
+_gr_on_off() {
+    local v _gr_cur=$1 _gr_words=() _gr_helps=() i help=""
+    _gr_settings
+    for i in "${!_gr_words[@]}"; do [ "${_gr_words[i]}" = "$1" ] && help=${_gr_helps[i]}; done
+    [[ " $help" =~ [^A-Za-z0-9_]1\ =\  ]] || return 1
+    v=$(command cat /usr/local/share/gitreflector/config.env "$_gr_config" 2>/dev/null |
+        command sed -n "s/^#\{0,1\}$1=//p" | command tail -n 1)
+    [[ $v =~ ^[\"\']?[01][\"\']?([[:space:]]|$) ]]
+}
+
+_gr_block_categories() {
+    _gr_add malware "lures, fake downloads and malware"
+    _gr_add empty "no commits at all"
+    _gr_add placeholder "a stub README, .gitkeep or LICENSE, no code"
+    _gr_add spam "advertising, SEO pages, auto-commit spam"
+    _gr_add duplicate "a copy of a repo already here"
+    _gr_add off-topic "nothing to do with what this mirror is for"
+    _gr_add legal "taken down: a DMCA notice or another legal request"
+    _gr_add other "anything else (the default)"
+}
+
+# For the tasks that move or delete mirrors, which can't run beside the hourly jobs
+_gr_wait() {
+    _gr_add --wait "queue behind a running hourly job without asking"
+    _gr_add --interrupt "stop a running sync, publish run or snapshot, and start it again after"
+}
+
+_gr_admin() {
+    local prev=$1 sub=${COMP_WORDS[1]}
+    if [ "$COMP_CWORD" -eq 1 ]; then
+        _gr_add categories "list, add, reorder, fill in or import the categories"
+        _gr_add move "put repos in a category"
+        _gr_add unsorted "repos that no category lists"
+        _gr_add check "problems in repos.txt and categories.txt"
+        _gr_add banner "show, set or clear the note across the top of the site"
+        _gr_add trim "find repos that are copies of another, and fold them into one"
+        _gr_add attic "check, or delete, the folders of copies trim retired"
+        _gr_add block "never mirror these repos, or list what is blocked"
+        _gr_add unblock "allow blocked repos again"
+        _gr_add screen "run Repo Screening's rules over the repos already here"
+        _gr_add unpack "split a mirror that bundles several projects into their own mirrors"
+        _gr_add config "show or change the settings in config.env"
+        _gr_add kill "stop the hourly sync, publish run or torrent now"
+        _gr_add log "one log of everything git-reflector runs"
+        _gr_add --help "every command, explained"
+        return
+    fi
+    case "$sub" in
+        categories)
+            if [ "$COMP_CWORD" -eq 2 ]; then
+                _gr_add add "a new category: KEY \"Label\" [ICON]"
+                _gr_add up "move a category up the pages: KEY [N]"
+                _gr_add down "move a category down the pages: KEY [N]"
+                _gr_add top "move a category to the top: KEY"
+                _gr_add bottom "move a category to the bottom: KEY"
+                _gr_add auto "find categories for repos in none, from their forks, copies or name"
+                _gr_add import "replace categories.txt with a file, and regroup cgit"
+                return
+            fi
+            case "${COMP_WORDS[2]}" in
+                up|down|top|bottom) if [ "$COMP_CWORD" -eq 3 ]; then _gr_categories; fi ;;
+                auto)
+                    if ! _gr_has --apply --pick; then
+                        _gr_add --apply "put them in the categories found"
+                        _gr_add --pick "choose each repo's category yourself"
+                    fi ;;
+                import)
+                    if [[ $_gr_cur != -* ]]; then _gr_files; return; fi
+                    _gr_add -n "only check the file; change nothing"
+                    _gr_add --no-regroup "don't regroup cgit now" ;;
+            esac ;;
+        move) if [ "$COMP_CWORD" -eq 2 ]; then _gr_categories; else _gr_repos; fi ;;
+        check) _gr_add --online "also ask each host for its repo" ;;
+        banner)
+            [ "$prev" = --link ] && return
+            [ "$COMP_CWORD" -eq 2 ] && _gr_add --clear "take the banner down"
+            if ! _gr_has --clear; then
+                _gr_add --warning "show it as a warning"
+                _gr_add --link "make it a link to this address: URL"
+            fi ;;
+        trim)
+            _gr_has --redirects --auto && return
+            if [ "$COMP_CWORD" -eq 2 ]; then
+                _gr_add --redirects "write the redirects again from moved.txt"
+                _gr_add --auto "what the hourly service runs after each sync (needs AUTO_TRIM=1)"
+            fi
+            if ! _gr_has --apply --pick; then
+                _gr_add --apply "fold each extra copy into the kept one, and retire it"
+                _gr_has --sources || _gr_add --pick "the same, choosing yourself which copy to keep"
+            fi
+            if ! _gr_has --sources; then
+                _gr_has --pick || _gr_add --sources "combine a repo with the mirrors of it on other git hosts"
+                _gr_has --original || _gr_add --no-original "the most commits wins, not the repo the others were forked from"
+                _gr_has --no-original || _gr_add --original "keep the original over its forks, even with TRIM_ORIGINAL=0"
+                _gr_add --any-host "retire copies on other git hosts too"
+            fi
+            if _gr_has --apply --pick; then _gr_wait; fi ;;
+        attic)
+            _gr_add --clean "delete, for good, the copies whose work is all in the kept mirrors"
+            if _gr_has --clean; then
+                _gr_add -n "only show what would be deleted"
+                _gr_add --yes "don't ask first"
+                _gr_wait
+            fi
+            _gr_read < <(
+                shopt -s nullglob
+                root=$(_gr_path MIRROR_ROOT /srv/git/mirrors)/.attic
+                for d in "$root"/*/*.git*; do d=${d#"$root"/}; printf '%s\t%s\n' "${d%%.git*}" "retired copy"; done
+            ) ;;
+        block)
+            case "$prev" in
+                -c|--category) _gr_block_categories; return ;;
+                -f|--file) _gr_files; return ;;
+                -m|--comment|--reason) return ;;
+            esac
+            _gr_has --categories --migrate && return
+            if [ "$COMP_CWORD" -eq 2 ]; then
+                _gr_add --categories "the categories a block can have"
+                _gr_add --migrate "rewrite older lines with all the fields, and publish the list"
+            fi
+            _gr_has --category || _gr_add -c "the kind of block, or list only that kind: CATEGORY"
+            _gr_has --comment --reason || _gr_add -m "why, in your words: \"TEXT\""
+            _gr_again -f "block every repo in a file (- for standard input): FILE"
+            _gr_add -n "only show what would change"
+            _gr_add --remove "also delete them from disk, for good"
+            if _gr_has --remove; then
+                _gr_add --yes "don't ask first"
+                _gr_wait
+            fi
+            _gr_repos_typed ;;
+        unblock) _gr_blocked ;;
+        screen)
+            _gr_add -n "ask, but change nothing"
+            _gr_add --list "only list them, without asking"
+            _gr_add --forks "leave out forks with few stars"
+            _gr_add --again "ask again about repos you kept before" ;;
+        unpack)
+            case "$prev" in --map|-m) _gr_files; return ;; esac
+            if [ "$COMP_CWORD" -eq 2 ]; then _gr_repos; return; fi
+            _gr_has -m || _gr_add --map "a file saying where each project goes: FILE"
+            _gr_add --apply "do it (without this, only show it)"
+            if ! _gr_has --remove-source --block-source; then
+                _gr_add --remove-source "then delete the archive, for good"
+                _gr_add --block-source "then delete the archive, for good, and block it"
+            else
+                _gr_add --yes "don't ask before deleting the archive"
+            fi
+            if _gr_has --apply; then _gr_wait; fi ;;
+        config)
+            if [ "$COMP_CWORD" -eq 2 ]; then
+                _gr_add --fill "add every setting config.env lacks, at its default"
+                _gr_settings
+            elif [ "$COMP_CWORD" -eq 3 ] && [ "$prev" != --fill ]; then
+                if _gr_on_off "$prev"; then
+                    _gr_add on "turn it on (1)"
+                    _gr_add off "turn it off (0)"
+                    _gr_add toggle "the other way from now"
+                fi
+                _gr_add --default "comment it out: the scripts use their own default"
+            elif [ "$COMP_CWORD" -eq 4 ]; then
+                _gr_add --force "write it even if it isn't known, or belongs to setup"
+            fi ;;
+        kill)
+            if ! _gr_has sync publish torrent all; then
+                _gr_add sync "the hourly sync (the default)"
+                _gr_add publish "the publish run: archive, tree view, stats"
+                _gr_add torrent "the snapshot torrent"
+                _gr_add all "all three"
+            fi
+            _gr_add --force "even while trim --auto is moving or deleting mirrors" ;;
+        log)
+            case "$prev" in
+                -n|--lines) return ;;
+                --since)
+                    _gr_add today "since midnight"
+                    _gr_add yesterday "since the midnight before"
+                    return ;;
+            esac
+            if ! _gr_has sync publish torrent update firewall cloudflare; then
+                _gr_add sync "only the hourly sync, and the trim after it"
+                _gr_add publish "only the publish run: archive, tree view, stats"
+                _gr_add torrent "only the snapshot torrent"
+                _gr_add update "only the self-update"
+                _gr_add firewall "only the Cloudflare-only firewall"
+                _gr_add cloudflare "only the job that refreshes Cloudflare's addresses"
+            fi
+            _gr_has --lines || _gr_add -n "how many lines to start with (50): N"
+            _gr_add --since "from a time: \"1 hour ago\", \"2026-12-08 09:00\""
+            _gr_add --no-follow "print them and stop" ;;
+    esac
+}
+
+_gr_add_command() {
+    case "$1" in
+        -f|--file) _gr_files; return ;;
+        -c|--category) _gr_categories; return ;;
+        --to) _gr_repos; return ;;
+        --from|-u|--user|--org|--gitlab|--source|--main) return ;;
+    esac
+    _gr_again -f "read addresses from a file (- for standard input): FILE"
+    _gr_again --from "the repos a web page or JSON file names: URL"
+    _gr_again --user "every repo of a GitHub user or organization: NAME"
+    _gr_again --gitlab "every repo of a GitLab user or group: NAME"
+    _gr_add --sources "the repos the pages in REPO_SOURCES name"
+    _gr_again --source "fetch a repo already here from this address too: URL"
+    _gr_again --main "make this the main source of a repo already here: URL"
+    _gr_add --to "with --source: the repo here it belongs to: OWNER/REPO"
+    _gr_add -c "also put the new repos in this category: KEY"
+    _gr_add --trim "don't clone copies of repos already here"
+    _gr_add --check "ask each host first, and skip repos it cannot find"
+    _gr_add --now "fetch the repos given right away"
+    _gr_add --all "start a full run of every repo now"
+    _gr_add --forks "with --user or --gitlab: take their forks too"
+    _gr_add --no-archived "with --user or --gitlab: leave out archived repos"
+    _gr_add --ignored "with --from: also take a page's ignored repos that pass the filter"
+    _gr_add --rejected "with --from or --sources: print repos here that the page rejects"
+    _gr_has --no-screen || _gr_add --screen "also screen repos given by hand"
+    _gr_has --screen || _gr_add --no-screen "don't screen what the sources name, this once"
+    _gr_add --screened "list the repos the screen turned away, and why"
+    _gr_add -n "only show what would be added and fetched"
+    _gr_add --help "every option, explained"
+}
+
+_gitreflector() {
+    local _gr_config=${GITREFLECTOR_CONFIG:-/etc/gitreflector/config.env}
+    local _gr_words=() _gr_helps=() _gr_done=0 _gr_cur _gr_piece _gr_lead prev i
+    COMPREPLY=()
+    # Bash splits words at : and =, so an address arrives in pieces. _gr_cur is the whole
+    # word typed so far; _gr_piece the last piece of it, the part bash replaces.
+    _gr_piece=${COMP_WORDS[COMP_CWORD]}
+    [[ $_gr_piece == [:=]* ]] && _gr_piece=""
+    _gr_cur=${COMP_LINE:0:COMP_POINT}
+    _gr_cur=${_gr_cur##*[[:space:]]}
+    [[ $_gr_piece == [\"\']* ]] && _gr_cur=$_gr_piece
+    _gr_lead=${_gr_cur%"$_gr_piece"}
+    prev=${COMP_WORDS[COMP_CWORD-1]}
+
+    case "${1##*/}" in
+        gitreflector-admin) _gr_admin "$prev" ;;
+        gitreflector-add) _gr_add_command "$prev" ;;
+        gitreflector-doctor)
+            _gr_add --quick "only that the basic files and folders are in place"
+            _gr_has --quiet || _gr_add -q "only warnings and problems"
+            _gr_add --help "what it checks" ;;
+        gitreflector-links)
+            if [ "$prev" != --skip ]; then
+                _gr_has --quiet || _gr_add -q "no progress, only the summary at the end"
+                _gr_add --all "also links to this site and to listed repos"
+                _gr_add --links "also every link in each README"
+                _gr_add --skip-sources "leave out the sites repos are taken from"
+                _gr_again --skip "leave out a site (again for more): SITE"
+                _gr_add --help "what it finds, and the output's format"
+            fi ;;
+        gitreflector-tree)
+            _gr_add --force "rebuild every file, even when nothing changed"
+            _gr_add --pages "only refresh the pages and scripts"
+            _gr_add --sections "only regroup cgit by categories.txt"
+            _gr_add --cgit "only cgit's groups, Idle dates and extra sources"
+            _gr_add --help "what it builds, and from what" ;;
+        gitreflector-github)
+            _gr_add --help "what it saves, and where"
+            _gr_repos_typed ;;
+        gitreflector-stats) _gr_add --help "what it writes, and where" ;;
+        gitreflector-publish)
+            _gr_add --start "start the publish run (and the torrent, if due) in the background"
+            _gr_add --help "the steps it runs" ;;
+        gitreflector-torrent) _gr_add --due "only say whether a new snapshot is due" ;;
+    esac
+    [ "$_gr_done" = 1 ] && return 0
+
+    # One match is filled in; several are listed with their help. Menu completion (% and *)
+    # puts the choices on the line one by one, so it gets the words alone.
+    local n=${#_gr_words[@]} width=0 cols=${COLUMNS:-80} line
+    local plain=0
+    [ "$n" -le 1 ] && plain=1
+    case "${COMP_TYPE:-9}" in 37|42) plain=1 ;; esac
+    for (( i = 0; i < n; i++ )); do
+        _gr_words[i]=${_gr_words[i]#"$_gr_lead"}
+        [ "${#_gr_words[i]}" -gt "$width" ] && width=${#_gr_words[i]}
+    done
+    # A few very long names shouldn't push every help text off the screen
+    [ "$width" -gt $(( cols / 2 )) ] && width=$(( cols / 2 ))
+    [ "$plain" = 1 ] || compopt -o nosort 2>/dev/null
+    for (( i = 0; i < n; i++ )); do
+        line=${_gr_words[i]}
+        if [ "$plain" = 0 ] && [ -n "${_gr_helps[i]}" ]; then
+            printf -v line "%-${width}s  %s" "$line" "${_gr_helps[i]}"
+            # Cut to one screen line, but never into the word itself
+            if [ "${#line}" -ge "$cols" ] && [ "${#_gr_words[i]}" -lt $(( cols - 4 )) ]; then
+                line="${line:0:cols-4}..."
+            fi
+            # Wider than half the screen, so readline lists one to a line
+            [ "$i" = 0 ] && printf -v line "%-$(( cols / 2 ))s" "$line"
+        fi
+        COMPREPLY+=("$line")
+    done
+    return 0
+}
+
+complete -F _gitreflector gitreflector-admin gitreflector-add gitreflector-doctor gitreflector-links \
+    gitreflector-tree gitreflector-github gitreflector-stats gitreflector-publish gitreflector-torrent

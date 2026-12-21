@@ -95,6 +95,9 @@ for mode in "" --tools; do
     fi
 done
 install -m 755 bin/gitreflector-sync bin/gitreflector-github bin/gitreflector-torrent bin/gitreflector-tree bin/gitreflector-stats bin/gitreflector-publish bin/gitreflector-doctor bin/gitreflector-add bin/gitreflector-admin bin/gitreflector-links /usr/local/bin/
+# Tab completion for the commands above, with help text. Nothing needs it to work, so a
+# failure doesn't stop the update.
+tools/install-completion.sh || echo "!!  could not install tab completion (above); updating anyway"
 # cgit's filters: file pages in colour, READMEs on the about page, links in commit
 # messages (/etc/cgitrc names them)
 install -d /usr/local/lib/gitreflector

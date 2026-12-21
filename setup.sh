@@ -28,8 +28,9 @@ if command -v selinuxenabled >/dev/null && selinuxenabled; then selinux=1; fi
 # A release too old for git-reflector stops here, before anything is installed
 tools/check-os.sh
 echo "==> Installing packages${PKG:+ ($PKG)}"
-# pygments and markdown: cgit's file pages in colour, READMEs formatted on the about page
-want=(git nginx fcgiwrap cgit mktorrent python3 pygments markdown curl ca-certificates)
+# pygments and markdown: cgit's file pages in colour, READMEs formatted on the about page;
+# bash-completion: Tab completes the commands' options (completions/gitreflector)
+want=(git nginx fcgiwrap cgit mktorrent python3 pygments markdown curl ca-certificates bash-completion)
 [ "$SEED_WITH_TRANSMISSION" = 1 ] && want+=(transmission)
 [ "$selinux" = 1 ] && want+=(semanage)
 if [ "${GITREFLECTOR_SKIP_PACKAGES:-0}" = 1 ]; then
@@ -126,6 +127,8 @@ install -m 644 config.env /etc/gitreflector/config.env
 # and allows partial clones (--filter=blob:none only)
 bash tools/www-gitconfig.sh /etc/gitreflector/www-gitconfig
 install -m 755 bin/gitreflector-sync bin/gitreflector-github bin/gitreflector-torrent bin/gitreflector-tree bin/gitreflector-stats bin/gitreflector-publish bin/gitreflector-doctor bin/gitreflector-add bin/gitreflector-admin bin/gitreflector-links /usr/local/bin/
+# Tab completion for the commands above, with help text
+tools/install-completion.sh
 # cgit's filters: file pages in colour, READMEs on the about page (/etc/cgitrc names them)
 install -d /usr/local/lib/gitreflector
 install -m 755 cgit/gitreflector-highlight cgit/gitreflector-about cgit/gitreflector-commit /usr/local/lib/gitreflector/
