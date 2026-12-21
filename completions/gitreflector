@@ -361,12 +361,15 @@ _gitreflector() {
             _gr_add --help "what it builds, and from what" ;;
         gitreflector-github)
             _gr_add --help "what it saves, and where"
-            _gr_repos_typed ;;
+            [[ $_gr_cur == -* ]] || _gr_repos ;;
         gitreflector-stats) _gr_add --help "what it writes, and where" ;;
         gitreflector-publish)
             _gr_add --start "start the publish run (and the torrent, if due) in the background"
             _gr_add --help "the steps it runs" ;;
-        gitreflector-torrent) _gr_add --due "only say whether a new snapshot is due" ;;
+        gitreflector-torrent)
+            _gr_add --due "only say whether a new snapshot is due"
+            _gr_add --help "what it builds, and how to start it" ;;
+        gitreflector-sync) _gr_add --help "what it does, and how to start one (not with sudo)" ;;
     esac
     [ "$_gr_done" = 1 ] && return 0
 
@@ -383,6 +386,13 @@ _gitreflector() {
     # A few very long names shouldn't push every help text off the screen
     [ "$width" -gt $(( cols / 2 )) ] && width=$(( cols / 2 ))
     [ "$plain" = 1 ] || compopt -o nosort 2>/dev/null
+    # When every choice is an option, bash would first type the dashes they share, and list
+    # them only after two more Tabs. A heading shares nothing with them, so it lists at once.
+    if [ "$plain" = 0 ] && [ -z "$_gr_cur" ]; then
+        line="options:"
+        for (( i = 0; i < n; i++ )); do [[ ${_gr_words[i]} == -* ]] || line=""; done
+        [ -z "$line" ] || COMPREPLY=("$line")
+    fi
     for (( i = 0; i < n; i++ )); do
         line=${_gr_words[i]}
         if [ "$plain" = 0 ] && [ -n "${_gr_helps[i]}" ]; then
@@ -400,4 +410,5 @@ _gitreflector() {
 }
 
 complete -F _gitreflector gitreflector-admin gitreflector-add gitreflector-doctor gitreflector-links \
-    gitreflector-tree gitreflector-github gitreflector-stats gitreflector-publish gitreflector-torrent
+    gitreflector-tree gitreflector-github gitreflector-stats gitreflector-publish gitreflector-torrent \
+    gitreflector-sync
