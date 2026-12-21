@@ -213,13 +213,16 @@ chmod 600 "$ENV_FILE"
 systemctl daemon-reload
 systemctl enable -q "$UNIT" 2>/dev/null || true
 if [ "$changed" = 1 ] || ! systemctl is-active -q "$UNIT"; then systemctl restart "$UNIT"; fi
-up=0
-for _ in 1 2 3 4 5 6 7 8 9 10; do
-    if curl -s -o /dev/null --max-time 2 "http://127.0.0.1:$ANUBIS_PORT/.within.website/x/cmd/anubis/api/check"; then up=1; break; fi
+# It can take a while on a busy server: a minute, unless its service has failed
+up=0 why="" until=$((SECONDS + 60))
+while :; do
+    if why=$(curl -sS -o /dev/null --max-time 5 "http://127.0.0.1:$ANUBIS_PORT/.within.website/x/cmd/anubis/api/check" 2>&1); then up=1; break; fi
+    if [ "$SECONDS" -ge "$until" ] || systemctl is-failed -q "$UNIT"; then break; fi
     sleep 1
 done
 if [ "$up" = 0 ]; then
     echo "!!  Anubis doesn't answer on 127.0.0.1:$ANUBIS_PORT; not putting it in front of cgit:"
+    echo "    last try: $why"
     journalctl -u "$UNIT" -n 5 --no-pager 2>/dev/null | sed 's/^/    /' || true
     turn_off
     exit 0
