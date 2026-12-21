@@ -506,6 +506,8 @@ already there, even an empty or commented-out one, and leaves `DOMAIN` and `SCHE
 sudo systemctl start --no-block gitreflector.service       # the hourly run, now
 sudo gitreflector-admin log                                # follow it: every service in one log
 sudo gitreflector-admin log publish --since today          # one service, from a time, then follow
+sudo gitreflector-admin kill                               # stop the sync now, and all it started
+sudo gitreflector-admin kill all                           # ... and the publish run and torrent
 systemctl list-timers gitreflector.timer                   # next run
 sudo gitreflector-doctor                                   # what is wrong, and how to fix it
 sudo gitreflector-doctor --quick                           # only: are the basic files in place?
@@ -522,6 +524,14 @@ repo archive (repos that are due), the tree view and the stats page; and, in a n
 (only if something changed). Both run on their own, at the lowest priority, beside the
 next sync; if the last one is still going, the next sync doesn't start another. Only one sync runs at a
 time, and Ctrl+C stops following the log, not the run.
+
+`gitreflector-admin kill` stops the sync and every process it started: it asks them to stop,
+and kills what is left after 2 seconds. Nothing already mirrored is lost, and the next sync
+fetches what this one didn't. `kill publish`, `kill torrent` and `kill all` do the same for
+the other jobs. It refuses while `trim --auto` is moving or deleting mirrors after the
+fetching, unless you add `--force`, and never kills the self-update. The next hourly run
+still starts; `sudo systemctl stop gitreflector.timer` prevents that until you start the
+timer again. In Docker: `docker exec gitreflector gitreflector-admin kill`.
 
 The log shows `NEW`, `GONE`, `EMPTY` and `FAIL` lines per repo, progress every
 `PROGRESS_EVERY` repos, and ends each sync with a **SYNC DONE** banner, after the stats
@@ -1135,7 +1145,7 @@ bin/gitreflector-tree     publish run: the tree view's pages and data; --cgit, a
 bin/gitreflector-stats    publish run: the stats page's data (TREE_ROOT/stats/data.json)
 bin/gitreflector-torrent  its own service, every 24h: snapshot, torrent, magnet link, torrent feed
 bin/gitreflector-add      add repos to the list
-bin/gitreflector-admin    categories, list check, banner, trim, blocklist, settings, log
+bin/gitreflector-admin    categories, list check, banner, trim, blocklist, settings, log, kill
 bin/gitreflector-doctor   health check with a fix for each problem
 bin/gitreflector-links    chat links and backup places named in the mirrors' READMEs
 web/                      homepages: index.html (one site), index-multi.html (several domains)
