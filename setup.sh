@@ -321,7 +321,7 @@ systemctl enable --now gitreflector.timer
 
 # Headers, Cloudflare (BEHIND_CLOUDFLARE), and systemd sandboxing for the hourly job and
 # for fcgiwrap (taken out again if cgit stops answering with it)
-tools/install-security.sh || echo "!!  some hardening steps failed (above); the site still works"
+ANUBIS_ERRORS=ignore tools/install-security.sh || echo "!!  some hardening steps failed (above); the site still works"
 
 echo "==> Smoke test"
 code=$(curl -s -o /dev/null -w '%{http_code}' -H "Host: $DOMAIN" http://127.0.0.1/ || true)

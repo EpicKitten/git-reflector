@@ -243,7 +243,7 @@ systemctl reload nginx
 # Unknown names and the bare IP address get no answer, so scans can't find the site here
 tools/install-default-server.sh || echo "!!  could not add the default server (above); the site still works"
 # ANUBIS=1: Anubis in front of each git.<domain> again (this config was just written anew)
-tools/install-anubis.sh || echo "!!  could not set up Anubis (above); the site still works"
+tools/install-anubis.sh || echo "!!  Anubis has a problem (above)"
 find "$CACHE" -type f -delete 2>/dev/null || true   # cached pages had the old links
 
 echo

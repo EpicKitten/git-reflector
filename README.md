@@ -151,8 +151,12 @@ anything you set yourself (and takes back whatever nginx rejects):
   and Arquivo.pt by their addresses, ArchiveTeam, the BnF and other heritrix crawlers by
   name. Their rules are in `/etc/anubis/gitreflector.archives.yaml`, imported before
   Anubis's own rules, so none of them turns the archives away; `ANUBIS_ARCHIVES_FIRST=0`
-  imports them last instead, so Anubis's deny rules still apply to them. If a browser isn't sent to the challenge or git stops
-  getting cgit's pages, `install-anubis.sh` takes Anubis out again. On SELinux, nginx
+  imports them last instead, so Anubis's deny rules still apply to them. If Anubis doesn't
+  answer, a browser isn't sent to the challenge or git stops getting cgit's pages,
+  `install-anubis.sh` says so and stops, and so does an update by hand
+  (`sudo ./update.sh --ignore-anubis` goes on). An automatic update does the rest and
+  then fails. Anubis is never turned off for you, so cgit's pages may give errors until it
+  is fixed; `ANUBIS=0` turns it off. On SELinux, nginx
   may need `setsebool -P httpd_can_network_connect 1` to reach it. The Docker image
   doesn't include it.
 - **HTTP to HTTPS:** `certbot --nginx --redirect` (what `onboard.sh` uses). Behind
@@ -190,12 +194,16 @@ the doctor notices.
 ```sh
 sudo ./update.sh             # from the checkout
 sudo ./update.sh --refresh   # ... then empty cgit's cache and rebuild the site in the background
+sudo ./update.sh --ignore-anubis   # go on when Anubis has a problem, instead of stopping there
 ```
 
 An update pulls, reinstalls scripts, pages and settings, and swaps in new tree view pages
 over the data already built; nothing is rebuilt, and the next hourly run updates the data.
 `--refresh` also starts a full run with the tree view, timeline and contributors rebuilt
 from scratch.
+
+In a terminal, a line under the output shows the step, how long it has taken and the
+command it is waiting for, so a slow step can be told from a stuck one.
 
 **Automatic updates** (`AUTO_UPDATE=1`, the default): `gitreflector-update.service` runs
 `update.sh --auto` as root before every hourly sync. Only when the repository has new
@@ -1209,6 +1217,7 @@ tools/import-mirrors.sh   import bare mirrors made elsewhere
 tools/sign-canary.sh      sign the warrant canary (on your own computer)
 tools/add-keybase.sh      publish a Keybase proof for a domain
 tools/check-os.sh         stop setup early on a release too old
+tools/progress.sh         the "still running" line under an update's output, in a terminal
 tools/distro.sh           package manager helpers (apt, dnf, pacman, zypper)
 tools/selinux-fix.sh      show (and optionally allow) SELinux denials
 ```

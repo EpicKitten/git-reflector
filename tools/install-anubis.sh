@@ -23,7 +23,10 @@
 #    includes them in the server blocks and locations that serve cgit
 #    (tools/nginx-anubis.py)
 #  - checks that a browser is sent to the challenge and git still gets cgit's pages;
-#    if not, Anubis is taken out again and the site goes on as before
+#    if not, it says so
+# When something is wrong it warns and exits with an error, and never turns Anubis off by
+# itself: that would let the crawlers in without anyone noticing. Updates stop there too
+# (update.sh --ignore-anubis goes on). Only ANUBIS=0 turns it off.
 # With ANUBIS=0 the two nginx files hold only comments and anubis@gitreflector is stopped.
 set -euo pipefail
 cd "$(dirname "$0")/.."   # repo root
@@ -69,6 +72,18 @@ turn_off() {
     fi
 }
 
+# Something is wrong: say what it means for cgit and stop, leaving Anubis as it is
+fail() {
+    if grep -qs '^location' "$SRV_INC" && grep -qsF "$LOC_INC" "${SITES[@]}"; then
+        echo "    Anubis is still in front of cgit: its pages may give errors until this is fixed."
+    else
+        echo "    Anubis is not in front of cgit yet: its pages are open to every crawler until this is fixed."
+    fi
+    echo "    Fix it and run sudo tools/install-anubis.sh again, or turn Anubis off yourself:"
+    echo "    sudo gitreflector-admin config ANUBIS off, then sudo tools/install-anubis.sh"
+    exit 1
+}
+
 if ! on "$ANUBIS"; then
     turn_off
     exit 0
@@ -82,19 +97,16 @@ bin=$(command -v anubis 2>/dev/null || true)
 if [ -z "$bin" ] || ! systemctl cat anubis@.service >/dev/null 2>&1; then
     echo "!!  ANUBIS=1, but Anubis isn't installed (no anubis command or anubis@.service)."
     echo "    Install its .deb or .rpm from https://github.com/TecharoHQ/anubis/releases, then"
-    echo "    run this again (sudo tools/install-anubis.sh). cgit is served without it until then."
-    turn_off
-    exit 0
+    echo "    run this again (sudo tools/install-anubis.sh)."
+    fail
 fi
 if ! nginx -V 2>&1 | grep -q -- '--with-http_auth_request_module'; then
     echo "!!  this nginx has no auth_request module, which Anubis needs here; Anubis not set up"
-    turn_off
-    exit 0
+    fail
 fi
 if ! [[ "$ANUBIS_PORT" =~ ^[0-9]+$ ]] || [ "$ANUBIS_PORT" -lt 1024 ] || [ "$ANUBIS_PORT" -gt 65534 ]; then
     echo "!!  ANUBIS_PORT=$ANUBIS_PORT is not a port from 1024 to 65534; Anubis not set up"
-    turn_off
-    exit 0
+    fail
 fi
 
 # --- Anubis itself ------------------------------------------------------------------
@@ -115,8 +127,7 @@ if [ ! -f "$POLICY" ]; then
     if [ -z "$src" ]; then
         echo "!!  could not find Anubis's default bot policy (botPolicies.yaml); Anubis not set up"
         [ -n "$tmp" ] && rm -rf "$tmp"
-        turn_off
-        exit 0
+        fail
     fi
     install -m 644 "$src" "$POLICY"
     [ -n "$tmp" ] && rm -rf "$tmp"
@@ -212,17 +223,19 @@ fi
 chmod 600 "$ENV_FILE"
 systemctl daemon-reload
 systemctl enable -q "$UNIT" 2>/dev/null || true
-if [ "$changed" = 1 ] || ! systemctl is-active -q "$UNIT"; then systemctl restart "$UNIT"; fi
-up=0
-for _ in 1 2 3 4 5 6 7 8 9 10; do
-    if curl -s -o /dev/null --max-time 2 "http://127.0.0.1:$ANUBIS_PORT/.within.website/x/cmd/anubis/api/check"; then up=1; break; fi
+if [ "$changed" = 1 ] || ! systemctl is-active -q "$UNIT"; then systemctl restart "$UNIT" || true; fi   # (a failure shows below)
+# It can take a while on a busy server: a minute, unless its service has failed
+up=0 why="" until=$((SECONDS + 60))
+while :; do
+    if why=$(curl -sS -o /dev/null --max-time 5 "http://127.0.0.1:$ANUBIS_PORT/.within.website/x/cmd/anubis/api/check" 2>&1); then up=1; break; fi
+    if [ "$SECONDS" -ge "$until" ] || systemctl is-failed -q "$UNIT"; then break; fi
     sleep 1
 done
 if [ "$up" = 0 ]; then
-    echo "!!  Anubis doesn't answer on 127.0.0.1:$ANUBIS_PORT; not putting it in front of cgit:"
+    echo "!!  Anubis doesn't answer on 127.0.0.1:$ANUBIS_PORT:"
+    echo "    last try: $why"
     journalctl -u "$UNIT" -n 5 --no-pager 2>/dev/null | sed 's/^/    /' || true
-    turn_off
-    exit 0
+    fail
 fi
 
 # --- nginx ----------------------------------------------------------------------------
@@ -273,25 +286,32 @@ for f in "${SITES[@]}"; do
         rm -f "$f.bak-anubis-$stamp"
     fi
 done
+# nginx refused the new settings: back to the ones it had, so it can still start
 put_back() {
     for f in "${patched[@]}"; do cp -p "$f.bak-anubis-$stamp" "$f"; rm -f "$f.bak-anubis-$stamp"; done
     patched=()
-    write_off
+    [ -f "$SRV_INC.bak-$stamp" ] && [ -f "$LOC_INC.bak-$stamp" ] || write_off
+    for f in "$SRV_INC" "$LOC_INC"; do
+        if [ -f "$f.bak-$stamp" ]; then mv "$f.bak-$stamp" "$f"; fi
+    done
+}
+# The backups are only for an nginx that refuses the settings
+drop_backups() {
+    for f in "${patched[@]}"; do rm -f "$f.bak-anubis-$stamp"; done
     rm -f "$SRV_INC.bak-$stamp" "$LOC_INC.bak-$stamp"
-    nginx -t -q 2>/dev/null && systemctl reload nginx 2>/dev/null || true
-    systemctl disable --now "$UNIT" 2>/dev/null || true
 }
 if ! grep -qsF "$LOC_INC" "${SITES[@]}"; then
     echo "!!  found no cgit location in ${SITES[*]}; Anubis not put in front of cgit"
-    put_back
-    exit 0
+    drop_backups
+    fail
 fi
 if ! nginx -t -q 2>/dev/null; then
     echo "!!  nginx rejected the Anubis settings; putting the site back as it was:"
     nginx -t 2>&1 | sed 's/^/    /' | head -5 || true
     put_back
-    exit 0
+    fail
 fi
+drop_backups
 systemctl reload nginx
 
 # --- does it work? ------------------------------------------------------------------
@@ -315,15 +335,12 @@ git=$(curl -sk -o /dev/null -w '%{http_code}' --max-time 30 -A 'git/2.47.0' \
     --resolve "$host:$port:127.0.0.1" "$web://$host$path" 2>/dev/null || true)
 if [[ "$browser" == 307\ *"/.within.website/"* ]] && [[ "$git" == 2?? ]]; then
     echo "    Anubis: in front of cgit (browsers solve a challenge first; git and curl go straight through)"
-    for f in "${patched[@]}"; do rm -f "$f.bak-anubis-$stamp"; done
-    rm -f "$SRV_INC.bak-$stamp" "$LOC_INC.bak-$stamp"
 else
-    echo "!!  with Anubis, a browser got '${browser:-no answer}' and git got '${git:-no answer}' from $host$path:"
-    echo "    taking Anubis out again, so cgit is served as before"
+    echo "!!  with Anubis, a browser got '${browser:-no answer}' and git got '${git:-no answer}' from $host$path"
     if [ "$selinux" = 1 ]; then
         echo "    SELinux may be stopping nginx from reaching Anubis on port $ANUBIS_PORT:"
         echo "    sudo setsebool -P httpd_can_network_connect 1, then run this again"
     fi
     echo "    Anubis's log: journalctl -u $UNIT; nginx's: /var/log/nginx/error.log"
-    put_back
+    fail
 fi

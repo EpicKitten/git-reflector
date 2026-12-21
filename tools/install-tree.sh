@@ -38,7 +38,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."   # repo root
 [ "$(id -u)" -eq 0 ] || { echo "run as root"; exit 1; }
-for f in systemd/gitreflector-update.service tools/install-security.sh tools/crawlers-inc.sh tools/install-anubis.sh tools/nginx-anubis.py nginx/security.inc bin/gitreflector-tree bin/gitreflector-github nginx/tree.inc nginx/download.inc tools/nginx-well-known.py tools/install-default-server.sh tools/cgit-sites.sh cgit/header.html nginx/home.inc archive/index.html stats/index.html stats/stats.js stats/stats.css tools/install-page.sh bin/gitreflector-stats bin/gitreflector-publish web/index.html tools/render-homepage.sh; do
+for f in systemd/gitreflector-update.service tools/install-security.sh tools/crawlers-inc.sh tools/install-anubis.sh tools/nginx-anubis.py nginx/security.inc bin/gitreflector-tree bin/gitreflector-github nginx/tree.inc nginx/download.inc tools/nginx-well-known.py tools/install-default-server.sh tools/cgit-sites.sh cgit/header.html nginx/home.inc archive/index.html stats/index.html stats/stats.js stats/stats.css tools/install-page.sh tools/progress.sh bin/gitreflector-stats bin/gitreflector-publish web/index.html tools/render-homepage.sh; do
     [ -f "$f" ] || { echo "ERROR: $f missing (run from the repo)"; exit 1; }
 done
 for f in systemd/gitreflector-publish.service systemd/gitreflector-torrent.service; do
@@ -48,6 +48,16 @@ CONFIG=/etc/gitreflector/config.env
 UNIT=/etc/systemd/system/gitreflector.service
 [ -f "$CONFIG" ] && [ -f "$UNIT" ] || { echo "ERROR: no git-reflector install found ($CONFIG, $UNIT)"; exit 1; }
 stamp=$(date +%Y%m%d-%H%M%S)
+# What to do when Anubis doesn't work (see tools/install-security.sh). Usually from
+# update.sh; an older one doesn't say, and unattended the update must not stop halfway.
+if [ -z "${ANUBIS_ERRORS:-}" ]; then
+    if [ -t 0 ]; then ANUBIS_ERRORS=stop; else ANUBIS_ERRORS=later; fi
+fi
+export ANUBIS_ERRORS
+# In a terminal, a line under the output says what is running and for how long
+# shellcheck source=tools/progress.sh
+. tools/progress.sh
+progress_start
 
 echo "==> Settings"
 cp -p "$CONFIG" "$CONFIG.bak-$stamp"
@@ -482,7 +492,19 @@ sed "s|^ReadWritePaths=.*|ReadWritePaths=$rw|" systemd/gitreflector-torrent.serv
 systemctl daemon-reload
 
 # Headers on every page, HSTS, Cloudflare's addresses, and systemd sandboxing
-tools/install-security.sh || echo "!!  some hardening steps failed (above); the site still works"
+anubis_failed=0 rc=0
+tools/install-security.sh || rc=$?
+if [ "$rc" = 3 ]; then   # Anubis (ANUBIS=1) has a problem; ANUBIS_ERRORS, from update.sh
+    if [ "$ANUBIS_ERRORS" != later ]; then
+        echo
+        echo "The update stopped before its last steps. Fix Anubis and run it again, or go on without"
+        echo "fixing it: sudo ./update.sh --ignore-anubis (with --refresh too, if you used it)"
+        exit 1
+    fi
+    anubis_failed=1
+elif [ "$rc" != 0 ]; then
+    echo "!!  some hardening steps failed (above); the site still works"
+fi
 
 if [ "${REFRESH:-0}" = 1 ]; then
     # update.sh --refresh: everything shown is made again, now
@@ -543,3 +565,8 @@ Optional: sort projects into categories in /etc/gitreflector/categories.txt, add
 dates to /etc/gitreflector/milestones.txt and news to /etc/gitreflector/news.txt;
 all are picked up at the next build.
 EOF
+if [ "$anubis_failed" = 1 ]; then
+    echo
+    echo "!!  everything else is updated, but Anubis has a problem (above)"
+    exit 1
+fi

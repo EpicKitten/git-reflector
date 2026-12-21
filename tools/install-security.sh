@@ -107,7 +107,19 @@ if [ "$BEHIND_CLOUDFLARE" = 1 ] || [ -f /etc/nginx/conf.d/gitreflector-cloudflar
 fi
 
 # --- Anubis (ANUBIS=1; off by default) ----------------------------------------------
-tools/install-anubis.sh || echo "!!  could not set up Anubis (above); the site still works"
+# When it doesn't work, ANUBIS_ERRORS says what to do: stop (exit code 3, the default),
+# ignore (go on), or later (do the rest, then exit code 3)
+if ! tools/install-anubis.sh; then
+    case "${ANUBIS_ERRORS:-stop}" in
+        ignore) echo "!!  Anubis has a problem (above); going on anyway" ;;
+        later)
+            echo "!!  Anubis has a problem (above); doing the rest first"
+            trap 'rc=$?; [ "$rc" -ne 0 ] || exit 3' EXIT ;;
+        *)
+            echo "!!  Anubis has a problem (above); stopping here"
+            exit 3 ;;
+    esac
+fi
 
 # --- systemd sandboxing -------------------------------------------------------------
 echo "==> Sandboxing"

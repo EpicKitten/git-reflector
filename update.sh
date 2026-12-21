@@ -9,16 +9,24 @@
 #   update.sh --refresh  update, then refresh the whole site now: cgit's page cache is
 #                        emptied and a full run starts in the background (sync, archive,
 #                        and the tree view, timeline and contributors rebuilt from scratch)
+#   update.sh --ignore-anubis  go on when Anubis (ANUBIS=1) doesn't work; without it the
+#                        update stops there. Works with --refresh too. --auto never stops
+#                        halfway: it does the rest, then fails so the problem is noticed
 set -euo pipefail
 cd "$(dirname "$0")"
 [ "$(id -u)" -eq 0 ] || { echo "run as root: sudo ./update.sh"; exit 1; }
-auto=0 refresh=0
-case "${1:-}" in
-    --auto) auto=1 ;;
-    --refresh) refresh=1 ;;
-    "") ;;
-    *) echo "usage: $0 [--auto | --refresh]"; exit 2 ;;
-esac
+auto=0 refresh=0 anubis_errors=stop
+for arg in "$@"; do
+    case "$arg" in
+        --auto) auto=1 ;;
+        --refresh) refresh=1 ;;
+        --ignore-anubis) anubis_errors=ignore ;;
+        *) echo "usage: $0 [--auto | [--refresh] [--ignore-anubis]]"; exit 2 ;;
+    esac
+done
+# Unattended, stopping halfway would leave the last steps undone: the next hour finds
+# nothing new and doesn't try again
+[ "$auto" = 0 ] || anubis_errors=later
 if [ "$auto" = 1 ]; then
     AUTO_UPDATE=$( . /etc/gitreflector/config.env 2>/dev/null; echo "${AUTO_UPDATE:-0}")
     [ "$AUTO_UPDATE" = 1 ] || exit 0
@@ -41,6 +49,7 @@ fi
 owner=$(stat -c %U .)
 as_owner() { if [ "$owner" = root ]; then "$@"; else runuser -u "$owner" -- "$@"; fi; }
 
+[ "$auto" = 1 ] || echo "==> Checking the repository for a new version"
 if ! as_owner git fetch --quiet origin; then
     echo "could not fetch from $(as_owner git remote get-url origin) (network, or credentials for a private repo?)"
     exit 1
@@ -99,4 +108,4 @@ if [ "$current" = 0 ]; then
 fi
 # The new copy of the installer does the rest; with a tree view already built it only
 # refreshes its pages (gitreflector-tree --pages) instead of building
-REFRESH=$refresh exec tools/install-tree.sh
+REFRESH=$refresh ANUBIS_ERRORS=$anubis_errors exec tools/install-tree.sh
