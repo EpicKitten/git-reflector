@@ -688,6 +688,7 @@ sudo gitreflector-admin unsorted                          # repos in no category
 sudo gitreflector-admin check [--online]                  # problems in the lists
 sudo gitreflector-admin banner "Maintenance at 22:00 UTC" --warning --link https://example.com/status
 sudo gitreflector-admin banner --clear
+sudo gitreflector-admin trim --sources [--apply] [--wait]   # combine a repo with other hosts' mirrors of it
 sudo gitreflector-admin trim [--apply|--pick] [--no-original] [--any-host] [--wait|--interrupt]   # copies of other repos
 sudo gitreflector-admin attic                             # is all the work of retired copies kept?
 sudo gitreflector-admin attic --clean [-n] [--wait]       # ... and delete the copies where it is
@@ -742,6 +743,16 @@ sudo gitreflector-admin config KEY VALUE                  # see Settings
   back, uncomment it, delete its `moved.txt` line and run `trim --redirects`. While its
   `moved.txt` line is there, the sync never clones it again, even if it is listed again
   (`check` and the doctor point such a line out).
+- **Combining hosts** (`trim --sources`): some git hosts mirror repos from others under an
+  account named after the host, such as `github/owner--repo` for `github.com/owner/repo`
+  (`gitlab`, `codeberg`, `bitbucket`, `mirror` and `mirrors` count too, and
+  `github/codeberg.org--owner--repo` names another host). When both are listed, this retires
+  the mirror into the original as `--apply` does, and puts its address on the original's line
+  as `also=`, so both hosts are still fetched (see [Several sources](#several-sources)).
+  Copies trimmed earlier that fit are fetched again the same way. It only shows the plan
+  without `--apply`. Left as they are, with the reason: a mirror with commits the original
+  lacks, or with another history, and one whose original is gone. The same names under
+  other accounts are people's own forks, which it doesn't touch.
 - **Attic** is where trim puts the folders of retired copies; nothing else goes there.
   `attic` compares every branch, tag and pull request in them with the mirror that kept
   their work, and changes nothing. `--clean` then deletes the ones whose work is all there,
@@ -991,7 +1002,8 @@ https://git.example.org/owner/repo also=https://github.com/owner/repo
 
 `/repos.txt` on the site lists main addresses only. `gitreflector-admin check` also checks the
 extra ones, and blocked ones are not fetched. A copy that `trim` retires stops being fetched
-from all its sources.
+from all its sources, except with `gitreflector-admin trim --sources`, which combines a repo
+with other hosts' mirrors of it.
 
 ### Snapshots and torrents
 
