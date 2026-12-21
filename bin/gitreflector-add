@@ -592,6 +592,15 @@ def fetch(url, accept="application/json, text/html;q=0.9, */*;q=0.5"):
         return body.decode(r.headers.get_content_charset() or "utf-8", "replace"), r.headers
 
 
+def fetch_error(e):
+    """Why a fetch failed, for a message. An HTTP error starts with its status: the server's
+    own words for it can be empty or say nothing (Cloudflare sends "523 <none>")."""
+    reason = getattr(e, "reason", None)
+    if isinstance(e, urllib.error.HTTPError):
+        return f"HTTP {e.code}" + (f" {reason}" if reason and reason != "<none>" else "")
+    return reason or e
+
+
 def fetch_source(url):
     """The text at url (up to 32 MB), or raises OSError."""
     return fetch(url)[0]
@@ -1612,7 +1621,7 @@ def report_rejected(sources):
         try:
             data = json.loads(fetch_source(address))
         except (OSError, ValueError) as e:
-            print(f"# cannot read {src} as JSON: {getattr(e, 'reason', None) or e}", file=sys.stderr)
+            print(f"# cannot read {src} as JSON: {fetch_error(e)}", file=sys.stderr)
             failed += 1
             continue
         for key, (cat, why) in rejected_in(data).items():
@@ -1750,7 +1759,7 @@ def main(argv):
             if got is None:
                 got = repos_in(fetch_source(address), [k for k in keys_wanted.split(",") if k] or None, take_ignored)
         except (OSError, ValueError) as e:
-            print(f"cannot read {src}: {getattr(e, 'reason', None) or e}", file=sys.stderr)
+            print(f"cannot read {src}: {fetch_error(e)}", file=sys.stderr)
             failed_sources += 1
             continue
         left = left or {}
