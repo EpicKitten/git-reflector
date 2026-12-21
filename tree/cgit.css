@@ -165,6 +165,15 @@ div#cgit button.gr-copy { font: inherit; font-size: 11px; color: var(--accent); 
   border: 1px solid var(--accent); border-radius: 5px; padding: 0 6px; margin-left: 6px; vertical-align: 1px; }
 div#cgit button.gr-copy:hover { background: var(--hover); }
 
+/* What a repo's extra sources have (cgit.js) */
+div#cgit .gr-sources { margin-top: 1.5em; padding-top: .8em; border-top: 1px solid var(--line); }
+div#cgit .gr-sources h3 { font-size: 13px; margin: 0; }
+div#cgit .gr-sources h4 { font-size: 13px; margin: 1em 0 .3em; overflow-wrap: anywhere; }
+div#cgit .gr-sources p { color: var(--dim); margin: .3em 0; max-width: 60em; }
+div#cgit .gr-refs { line-height: 1.9; }
+div#cgit .gr-refs a { display: inline-block; max-width: 100%; box-sizing: border-box; overflow-wrap: anywhere; line-height: 1.45;
+  margin: 0; text-decoration: none; }
+
 /* Phones and narrow windows: tables scroll sideways instead of making the page wider,
    and the header and tabs wrap */
 @media (max-width: 700px) {

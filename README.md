@@ -977,8 +977,9 @@ https://git.example.org/owner/repo also=https://github.com/owner/repo
 - **Main source:** gives the mirror its branches and tags, its wiki and its repo archive.
 - **Extra sources** are fetched every sync into the same mirror, under
   `refs/sources/<host>/<owner>/<repo>/`. An outdated or changed copy never overwrites the
-  main one's branches, and commits only it has are kept, though cgit's branch lists and the
-  tree view show only the main one's. Branches and tags it rewrites or deletes are kept
+  main one's branches, and commits only it has are kept. The tree view and cgit's own branch
+  lists show only the main one's; an "Other sources" list on a repo's summary and refs pages
+  in cgit links to each extra one's branches and newest tags (written every hour). Branches and tags it rewrites or deletes are kept
   under `archive/<UTC time>/` there. One that doesn't answer is logged and asked again
   every `GONE_RECHECK_HOURS`. Delete its `also=` to stop; what was fetched stays.
 - **When the main source goes away** the extra ones are still fetched, but none takes its

@@ -8,7 +8,7 @@
   gitreflector-tree --sections # only regroup cgit by categories.txt (gitreflector-admin
                                # categories import runs it); the tree view follows at the
                                # next build
-  gitreflector-tree --cgit     # only cgit's groups and Idle dates: quick, run by
+  gitreflector-tree --cgit     # only cgit's groups, Idle dates and extra sources: quick, run by
                                # gitreflector.service right after each sync, so cgit is up
                                # to date every hour however long the tree view takes
 
@@ -75,6 +75,11 @@ ASSETS = ("app.js", "common.js", "static.js", "tree.js", "contributors.js", "tim
 # git-reflector's look for cgit (cgit.css, cgit.js): cgit puts this file in each page's
 # <head> (head-include in /etc/cgitrc). Hidden from listings by its dot.
 CGIT_HEAD = ".cgit-head.html"
+# What the mirrors have from their extra sources, for the list cgit.js puts on cgit's pages.
+# Beside data/, not in it: a build replaces that folder, and this is written every hour.
+CGIT_SOURCES = "cgit-sources.json"
+SOURCE_REF = re.compile(r"refs/sources/([^/]+/[^/]+/.+?)/(heads|tags|pull|archive)/(.+)")
+SOURCE_LIST = 30   # at most this many branches, and tags, of one source are listed
 # owner/repo. Owners may have _ and . too: GitHub names cannot, but other git hosts allow them.
 REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}/[A-Za-z0-9._-]{1,100}")
 OTHER = {"key": "other", "label": "Other", "icon": "\U0001f4e6"}
@@ -646,7 +651,8 @@ def regroup(cfg):
 
 def cgit_only(cfg):
     """What cgit shows from this script, without the tree view: each repo's group (from
-    categories.txt and the last build's automatic placements) and its Idle date. One quick
+    categories.txt and the last build's automatic placements), its Idle date and the list of
+    what its extra sources have. One quick
     git call per mirror, so the sync's service runs it as soon as the mirrors are fetched;
     the tree view, which can take hours, follows in the publish run."""
     start = time.time()
@@ -654,8 +660,44 @@ def cgit_only(cfg):
     sections, every, _, _ = placed_now(cfg, mirrors)
     cgit_sections(mirrors, sections, every)
     cgit_ages(mirrors)
+    cgit_sources(cfg, mirrors)
     log(f"cgit: groups and Idle dates of {len(mirrors)} repos up to date in {time.time() - start:.0f}s")
     return 0
+
+
+def cgit_sources(cfg, mirrors):
+    """Writes CGIT_SOURCES: {owner/repo: [{from, heads, tags, and how many of each}]} for the
+    mirrors with extra sources (refs/sources/, fetched by gitreflector-sync), newest work
+    first. cgit itself lists only a repo's own branches and tags."""
+    if not cfg["out"].is_dir():
+        return   # the first build makes it
+    out = {}
+    for repo, folder in mirrors.items():
+        for name, path in ((repo, folder), (f"{repo}.wiki", folder.parent / f"{folder.name[:-4]}.wiki.git")):
+            try:   # most have none: seen without running git
+                packed = path / "packed-refs"
+                if not (path / "refs" / "sources").is_dir() and \
+                        not (packed.is_file() and b" refs/sources/" in packed.read_bytes()):
+                    continue
+            except OSError:
+                continue
+            found = {}
+            for ref in Git(path)("for-each-ref", "--sort=-creatordate", "--format=%(refname)", "refs/sources").splitlines():
+                m = SOURCE_REF.fullmatch(ref)
+                if m and m[2] in ("heads", "tags"):
+                    found.setdefault(m[1], {"heads": [], "tags": []})[m[2]].append(m[3])
+            if found:
+                out[name] = [{"from": src, "heads": r["heads"][:SOURCE_LIST], "tags": r["tags"][:SOURCE_LIST],
+                              "n": [len(r["heads"]), len(r["tags"])]} for src, r in sorted(found.items())]
+    f = cfg["out"] / CGIT_SOURCES
+    text = json.dumps(out, ensure_ascii=False, separators=(",", ":"), sort_keys=True) + "\n"
+    if f.is_file() and f.read_text("utf-8") == text:
+        return
+    tmp = f.with_name(f".{f.name}.tmp")
+    tmp.write_text(text, "utf-8", newline="\n")
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, f)
+    log(f"cgit: extra sources of {len(out)} {'repo' if len(out) == 1 else 'repos'} listed")
 
 
 def cgit_ages(mirrors):
