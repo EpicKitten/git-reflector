@@ -34,7 +34,7 @@ for d in "$@"; do
     g=git.$d
     cat > "/etc/gitreflector/cgit-header-$d.html.tmp" <<EOF
 <div style="margin:6px 0 12px;font-size:0.95em">
-  <a href="https://$d/">Home</a> &middot;
+  <a href="https://$d/">&larr; Home</a> &middot;
   <a href="https://$d/archive/">Repo archive</a> &middot;
   <a href="https://$d/stats/">Stats</a>
 </div>
