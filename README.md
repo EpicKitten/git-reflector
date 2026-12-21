@@ -151,8 +151,12 @@ anything you set yourself (and takes back whatever nginx rejects):
   and Arquivo.pt by their addresses, ArchiveTeam, the BnF and other heritrix crawlers by
   name. Their rules are in `/etc/anubis/gitreflector.archives.yaml`, imported before
   Anubis's own rules, so none of them turns the archives away; `ANUBIS_ARCHIVES_FIRST=0`
-  imports them last instead, so Anubis's deny rules still apply to them. If a browser isn't sent to the challenge or git stops
-  getting cgit's pages, `install-anubis.sh` takes Anubis out again. On SELinux, nginx
+  imports them last instead, so Anubis's deny rules still apply to them. If Anubis doesn't
+  answer, a browser isn't sent to the challenge or git stops getting cgit's pages,
+  `install-anubis.sh` says so and stops, and so does an update by hand
+  (`sudo ./update.sh --ignore-anubis` goes on). An automatic update does the rest and
+  then fails. Anubis is never turned off for you, so cgit's pages may give errors until it
+  is fixed; `ANUBIS=0` turns it off. On SELinux, nginx
   may need `setsebool -P httpd_can_network_connect 1` to reach it. The Docker image
   doesn't include it.
 - **HTTP to HTTPS:** `certbot --nginx --redirect` (what `onboard.sh` uses). Behind
@@ -190,6 +194,7 @@ the doctor notices.
 ```sh
 sudo ./update.sh             # from the checkout
 sudo ./update.sh --refresh   # ... then empty cgit's cache and rebuild the site in the background
+sudo ./update.sh --ignore-anubis   # go on when Anubis has a problem, instead of stopping there
 ```
 
 An update pulls, reinstalls scripts, pages and settings, and swaps in new tree view pages
