@@ -334,9 +334,12 @@ if [ -f "$CGITRC" ]; then
     # The links above cgit's pages: the header an earlier version installed (known by its
     # checksum) is replaced; one edited by hand stays
     header=/etc/gitreflector/cgit-header.html
-    if [ -f "$header" ] && [ "$(sha1sum < "$header" | cut -d' ' -f1)" = 14f9af553f4da6c4bb86ec0b9119ed180b8e4df3 ]; then
-        install -m 644 cgit/header.html "$header"
-        changed=1; echo "    header links: Home, Repo archive and Stats"
+    if [ -f "$header" ]; then
+        case "$(sha1sum < "$header" | cut -d' ' -f1)" in
+            14f9af553f4da6c4bb86ec0b9119ed180b8e4df3|084357e71e7852ac670274682450c2dde3857f83)
+                install -m 644 cgit/header.html "$header"
+                changed=1; echo "    header links: Home, Repo archive and Stats" ;;
+        esac
     fi
     # Several domains: each git.<domain> keeps its own title, Home link and logo link
     # (tools/cgit-sites.sh, as split-domains.sh set it up), also when something wrote the

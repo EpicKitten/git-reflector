@@ -91,6 +91,12 @@ install -d -m 2775 "$MIRROR_ROOT" "$SNAPSHOT_ROOT" "$TORRENT_ROOT" "$STATE_DIR" 
 for f in categories.txt milestones.txt news.txt; do
     [ -e "$ETC/$f" ] || install -m 664 "$SHARE/$f" "$ETC/"
 done
+# The links above cgit's pages: a header an earlier version installed (known by its
+# checksum, as in tools/install-tree.sh) is replaced; one edited by hand stays
+case "$(sha1sum 2>/dev/null < "$ETC/cgit-header.html" | cut -d' ' -f1)" in
+    14f9af553f4da6c4bb86ec0b9119ed180b8e4df3|084357e71e7852ac670274682450c2dde3857f83)
+        install -m 664 "$SHARE/cgit/header.html" "$ETC/cgit-header.html" ;;
+esac
 [ -e "$ETC/cgit-header.html" ] || install -m 664 "$SHARE/cgit/header.html" "$ETC/cgit-header.html"
 # Lets cgit and git-http-backend read the repos whoever owns them (copied-in mirrors),
 # and allows partial clones (--filter=blob:none only)
