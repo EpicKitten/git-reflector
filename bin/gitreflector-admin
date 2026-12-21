@@ -36,6 +36,12 @@
   sudo gitreflector-admin trim ... --any-host           retire copies on other git hosts too
                                                         (by default the best copy still fetched
                                                         from each git host is kept)
+  sudo gitreflector-admin trim --sources [--apply] [--wait]
+                                                        combine a repo with the mirrors of it on
+                                                        other git hosts (github/owner--repo there
+                                                        for github.com/owner/repo): each is retired
+                                                        into it and still fetched, as an extra
+                                                        source (also=) on its repos.txt line
   sudo gitreflector-admin trim --redirects              write the redirects again from moved.txt
   gitreflector-admin trim --auto                        with AUTO_TRIM=1, run by the hourly service
                                                         after each sync: retire new repos that are
@@ -2726,6 +2732,176 @@ def trim_auto_run(cfg, path, pending, now):
     return done, failed, left
 
 
+# Accounts that hold a git host's mirrors of repos from elsewhere, and the host each one names
+# (None: any). There a repo is called owner--repo, or host--owner--repo for one from another
+# host. The same names under anyone else's account are people's own forks.
+MIRROR_ACCOUNTS = {"github": "github.com", "gitlab": "gitlab.com", "codeberg": "codeberg.org",
+                   "bitbucket": "bitbucket.org", "mirror": None, "mirrors": None}
+
+
+def mirror_of(name):
+    """(host or None, owner/repo), lowercase, of the repo that owner/repo is a mirror of by its
+    name (see MIRROR_ACCOUNTS), or None. An owner can't have -- in it on GitHub, so the first
+    one ends it."""
+    account, _, rest = name.lower().partition("/")
+    if account not in MIRROR_ACCOUNTS:
+        return None
+    host = MIRROR_ACCOUNTS[account]
+    owner, _, repo = rest.partition("--")
+    if "." in owner:
+        host, (owner, _, repo) = owner, repo.partition("--")
+    return (host, f"{owner}/{repo}") if owner and repo else None
+
+
+def source_plan(cfg):
+    """What trim --sources does, from repos.txt, moved.txt and the last tree build's findings:
+    (pairs, again, left). pairs: [(copy, original, [addresses])], mirrors of a listed repo whose
+    main line it has all of, to retire into it and go on fetching. again: the same for copies
+    retired earlier, which only need fetching again. left: [(copy, original, why not)]."""
+    try:
+        meta = json.loads(cfg["meta"].read_text("utf-8"))
+    except (OSError, ValueError):
+        die(f"no tree build to go by yet ({cfg['meta']}): run this after the first one")
+    built = {r["name"].lower(): r.get("dup") or {} for r in meta.get("repos", [])}
+    entries = read_repos(cfg["repos"])
+    main, off = {}, {}
+    for n, url, r, active in entries:
+        if r:
+            (main if active else off).setdefault(r.lower(), (n, url, r))
+    more = {}
+    for n, url in extra_sources(cfg["repos"]):
+        more.setdefault(n, []).append(url)
+    rules = [b.rule for b in read_blocks(cfg["blocklist"]) if b.rule]
+    gone = {m.name.replace("@", "/", 1).lower() for m in cfg["gone"].iterdir()} if cfg["gone"].is_dir() else set()
+
+    def has_all(name, other):
+        """True when everything on other's main line is in name's, directly or through others."""
+        seen, stack = {other}, [other]
+        while stack:
+            dup = built.get(stack.pop(), {})
+            for o in map(str.lower, dup.get("of", []) if dup.get("kind") in ("same", "copy") else []):
+                if o not in seen:
+                    seen.add(o)
+                    stack.append(o)
+        return name in seen
+
+    def matches(copy, original, url):
+        """The original's name is the one the copy's name says, on the host it says."""
+        of = mirror_of(copy)
+        return of is not None and of[1] == original and (of[0] is None or of[0] == url_host(url).removeprefix("www."))
+
+    pairs, again, left = [], [], []
+    for key, (n, url, name) in main.items():
+        of = mirror_of(name)
+        if not of or of[1] not in main:
+            continue
+        _, first_url, original = main[of[1]]
+        if not matches(name, of[1], first_url) or url_host(url) == url_host(first_url):
+            continue
+        why = None
+        if any(covers(r, url) for r in rules):
+            why = "blocked"
+        elif not all((cfg["mirrors"] / f"{r}.git").is_dir() and r.lower() in built for r in (name, original)):
+            why = "not mirrored or not in the tree view yet"
+        elif of[1] in gone:
+            why = "the original is gone from its git host, so the copy may be the one that goes on"
+        elif not has_all(of[1], key):
+            why = "it has commits the original doesn't" if has_all(key, of[1]) else "their histories differ"
+        if why:
+            left.append((name, original, why))
+        else:
+            pairs.append((name, original, [url, *more.get(n, [])]))
+    for old, kept in read_moved(cfg["moved"]).items():
+        if old.lower() not in off or kept.lower() not in main or old.lower() in main:
+            continue
+        n, kept_url, kept = main[kept.lower()]
+        url = off[old.lower()][1]
+        if url_host(url) == url_host(kept_url) or any(covers(r, url) for r in rules) or \
+                not (matches(old, kept.lower(), kept_url) or matches(kept, old.lower(), url)):
+            continue
+        if not any(same_address(url, u) for u in [kept_url, *more.get(n, [])]):
+            again.append((old, kept, [url]))
+    order = lambda p: (p[1].lower(), p[0].lower())
+    return sorted(pairs, key=order), sorted(again, key=order), sorted(left, key=order)
+
+
+def same_address(a, b):
+    a, b = (u.rstrip("/").removesuffix(".git").lower() for u in (a, b))
+    return a == b
+
+
+def add_sources(cfg, name, urls):
+    """Puts urls on name's line in repos.txt as extra sources, leaving out any already there.
+    Returns False when name has no line that is still followed."""
+    lines = cfg["repos"].read_text("utf-8").splitlines()
+    hit = next(((n, u) for n, u, r, active in read_repos(cfg["repos"]) if active and r and r.lower() == name.lower()), None)
+    if not hit:
+        return False
+    n, url = hit
+    have = [url, *ALSO.findall(lines[n - 1].split("#", 1)[0])]
+    new = []
+    for u in urls:
+        if not any(same_address(u, x) for x in have + new):
+            new.append(u)
+    if new:
+        text, mark, note = lines[n - 1].partition("#")
+        lines[n - 1] = " ".join([text.strip(), *(f"also={u}" for u in new)]) + (f"   #{note}" if mark else "")
+        with open(cfg["repos"], "w", encoding="utf-8", newline="\n") as f:
+            f.write("\n".join(lines) + "\n")
+    return True
+
+
+def trim_sources(cfg, apply):
+    """trim --sources: a repo and the mirrors of it on other git hosts become one mirror that
+    is fetched from all of them."""
+    if apply:
+        wait_for_hourly(cfg, "trim --sources")
+    pairs, again, left = source_plan(cfg)
+    if left:
+        print(f"{plural(len(left), 'mirror of a listed repo stays', 'mirrors of listed repos stay')} as they are:")
+        for name, original, why in left:
+            print(f"  stays  {name}  (of {original}: {why})")
+        print()
+    if not pairs and not again:
+        print("nothing to combine: no repo here has another git host's mirror of it listed too (as of the last tree build)")
+        return 0
+    for keep in dict.fromkeys(p[1] for p in sorted(pairs + again, key=lambda p: p[1].lower())):
+        print(f"keep    {keep}")
+        for name, _, urls in (p for p in pairs if p[1] == keep):
+            print(f"  combine {name}: retired into it, and {', '.join(urls)} fetched as an extra source")
+        for name, _, urls in (p for p in again if p[1] == keep):
+            print(f"  source  {name}: retired earlier; {', '.join(urls)} is fetched again, as an extra source")
+    if not apply:
+        print(f"\n{plural(len(pairs), 'mirror', 'mirrors')} to combine, {plural(len(again), 'retired copy', 'retired copies')} "
+              "to fetch again. Run again with --apply to do it. The tree view then shows only the kept repo's own branches; "
+              "cgit lists what the others have under Other sources.")
+        return 0
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    urls_of = {name: urls for name, _, urls in pairs}
+    done = failed = 0
+    print()
+    for name, keep, err in retire_many(cfg, [(name, keep) for name, keep, _ in pairs], stamp):
+        if not err and not add_sources(cfg, keep, urls_of[name]):
+            err = f"retired, but {keep} has no line in {cfg['repos']} to put its address on"
+        if err:
+            failed += 1
+            print(f"PROBLEM  {name}: {err}", flush=True)
+        else:
+            done += 1
+            print(f"combined {name} -> {keep}", flush=True)
+    for name, keep, urls in again:
+        if add_sources(cfg, keep, urls):
+            print(f"source   {keep}: {', '.join(urls)}", flush=True)
+        else:
+            failed += 1
+            print(f"PROBLEM  {name}: {keep} has no line in {cfg['repos']} to put its address on", flush=True)
+    ok = write_redirects(cfg) if done else True
+    print(f"\n{done} combined, {failed} failed. The next sync fetches the extra sources."
+          + (f" The retired folders are in {cfg['mirrors'] / '.attic'}: once you're happy, "
+             "gitreflector-admin attic --clean checks them and frees the space." if done else ""))
+    return 0 if ok and not failed else 1
+
+
 def cmd_trim(cfg, args):
     if args == ["--redirects"]:
         return 0 if write_redirects(cfg) else 1
@@ -2742,11 +2918,16 @@ def cmd_trim(cfg, args):
             return trim_auto(cfg) or removed
         finally:
             publish_repos(cfg)
+    if "--sources" in args:
+        rest = [a for a in args if a != "--sources"]
+        if rest not in ([], ["--apply"]):
+            die("usage: gitreflector-admin trim --sources [--apply] [--wait]", 2)
+        return trim_sources(cfg, rest == ["--apply"])
     original = "--original" in args or (cfg["trim_original"] and "--no-original" not in args)
     each_host = cfg["trim_each_host"] and "--any-host" not in args
     args = [a for a in args if a not in ("--original", "--no-original", "--any-host")]
     if args not in ([], ["--apply"], ["--pick"]):
-        die("usage: gitreflector-admin trim [--apply | --pick | --redirects] [--no-original] [--any-host] [--wait]", 2)
+        die("usage: gitreflector-admin trim [--apply | --pick | --sources [--apply] | --redirects] [--no-original] [--any-host] [--wait]", 2)
     apply = args in (["--apply"], ["--pick"])
     if args == ["--pick"] and not sys.stdin.isatty():
         die("--pick asks questions: run it in a terminal")
