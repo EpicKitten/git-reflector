@@ -23,6 +23,7 @@ Options:
   --from URL  fetch URL and take the repos in it; can be given twice. In JSON, owner/repo
               in a "repo" (or "repository", "full_name") field is a GitHub repo, and a link
               to a repo's front page anywhere counts (GitHub, GitLab, Codeberg, Bitbucket).
+              A link to any git host counts in those fields and in "repo_url" or "repoUrl".
               In a web page or text, those links. On a Gitea or Forgejo site, the front
               page or /explore/repos takes every public repo on the site, and /<owner>
               that user's or organization's, read from its API. Lists named like ignored, flagged,
@@ -141,13 +142,13 @@ HOST = re.compile(r"[A-Za-z0-9.-]+(:[0-9]{1,5})?")
 SECTION = re.compile(r"\[([a-z][a-z0-9-]{0,30})\]")
 URL_IN = re.compile(r"(?:https?://|git@)\S+")
 # --from: a link to a repo's front page on a well-known git host (not a file, release or
-# user page in it), and the fields of a JSON file that name a repo
+# user page in it), and the fields of a JSON file that name a repo (lowered: repourl is repoUrl)
 REPO_LINK = re.compile(r"https?://(?:www\.)?(github\.com|gitlab\.com|codeberg\.org|bitbucket\.org)/"
                        r"([A-Za-z0-9][A-Za-z0-9._-]*)/([A-Za-z0-9._-]+?)(?:\.git)?/?(?=$|[\s\"'<>)\]},#?])")
 NOT_OWNERS = {"orgs", "sponsors", "topics", "features", "settings", "marketplace", "apps", "collections", "users",
               "about", "pricing", "login", "search", "notifications", "explore", "trending", "site", "security",
               "enterprise", "solutions", "resources", "readme", "events", "codespaces", "issues", "pulls", "dashboard"}
-REPO_KEYS = {"repo", "repository", "full_name", "repo_url", "repository_url", "html_url", "clone_url", "git", "repos"}
+REPO_KEYS = {"repo", "repository", "full_name", "repo_url", "repourl", "repository_url", "html_url", "clone_url", "git", "repos"}
 # Lists a page keeps of repos it rejects or warns about (spam, malware, copies): never taken
 SKIP_KEYS = {"ignored", "ignore", "flagged", "blocked", "blocklist", "denylist", "blacklist", "spam", "malware",
              "excluded", "exclude", "rejected", "banned", "hidden"}
