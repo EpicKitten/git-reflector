@@ -12,7 +12,9 @@
 # visitor (one busy visitor slows down everyone who shares that Cloudflare address). With
 # BEHIND_CLOUDFLARE=1, /etc/nginx/conf.d/gitreflector-cloudflare.conf has nginx take the
 # visitor's address from the CF-Connecting-IP header, only for requests that really come
-# from Cloudflare's addresses (anyone else could write that header).
+# from Cloudflare's addresses (anyone else could write that header). If nginx's config
+# already has a "real_ip_header CF-Connecting-IP" of the operator's own, that line is used
+# and the file only adds the addresses: nginx takes the header line only once.
 #
 # The firewall: the catch-all default server already hides the site from scans of the IP
 # address, but someone who guesses the address can still ask it for the domain by name.
@@ -78,9 +80,17 @@ print("\n".join(str(n) for n in v4 + v6))' > "$tmp" 2>/dev/null; then
     cat "$CACHE"
 }
 
+# Every real_ip_header in nginx's config, as "<file> <header>" lines. The config must be
+# valid, or nginx prints nothing.
+realip_headers() {
+    nginx -T 2>/dev/null | awk '
+        /^# configuration file / { file = $4; sub(/:$/, "", file) }
+        /^[[:space:]]*real_ip_header[[:space:]]/ { h = $2; gsub(/[;"\047]/, "", h); print file, h }' || true
+}
+
 # nginx: visitors' own addresses from CF-Connecting-IP, for requests from Cloudflare
 nginx_realip() {
-    local list=$1 new
+    local list=$1 new err own="" short
     new=$(
         echo "# $NGINX_CONF (written by git-reflector's tools/cloudflare.sh refresh,"
         echo "# because BEHIND_CLOUDFLARE=1; update.sh rewrites it)"
@@ -89,7 +99,7 @@ nginx_realip() {
         while read -r n; do [ -n "$n" ] && echo "set_real_ip_from $n;"; done <<<"$list"
         echo "real_ip_header CF-Connecting-IP;"
     )
-    if [ -f "$NGINX_CONF" ] && [ "$(cat "$NGINX_CONF")" = "$new" ]; then
+    if [ -f "$NGINX_CONF" ] && [ "$(cat "$NGINX_CONF")" = "$new" ] && nginx -t -q 2>/dev/null; then
         echo "    nginx: visitors' own addresses (up to date)"
         return 0
     fi
@@ -99,16 +109,44 @@ nginx_realip() {
     if [ -f "$NGINX_CONF" ]; then had=1; cp -p "$NGINX_CONF" "$NGINX_CONF.bak-$stamp"; fi
     printf '%s\n' "$new" > "$NGINX_CONF"; chmod 644 "$NGINX_CONF"
     if command -v selinuxenabled >/dev/null && selinuxenabled; then restorecon "$NGINX_CONF" 2>/dev/null || true; fi
-    if nginx -t -q 2>/dev/null; then
+    if err=$(nginx -t 2>&1); then
         rm -f "$NGINX_CONF.bak-$stamp"
         systemctl reload nginx 2>/dev/null || true
         echo "    nginx: logs and rate limits see visitors' own addresses, not Cloudflare's"
-    else
-        echo "!!  nginx rejected $NGINX_CONF (a real_ip_header of your own elsewhere?); taken out again:"
-        nginx -t 2>&1 | sed 's/^/    /' | head -3
-        if [ "$had" = 1 ]; then mv "$NGINX_CONF.bak-$stamp" "$NGINX_CONF"; else rm -f "$NGINX_CONF"; fi
-        return 1
+        return 0
     fi
+    # A real_ip_header of the operator's own: when it is the same one, only add the addresses
+    if [[ "$err" == *'"real_ip_header" directive is duplicate'* ]]; then
+        rm -f "$NGINX_CONF"
+        own=$(realip_headers)
+        if [ -n "$own" ] && ! grep -qiv ' CF-Connecting-IP$' <<<"$own"; then
+            short=$(grep -v '^real_ip_header ' <<<"$new"
+                    echo "# real_ip_header CF-Connecting-IP is already set in ${own%% *}")
+            printf '%s\n' "$short" > "$NGINX_CONF"; chmod 644 "$NGINX_CONF"
+            if command -v selinuxenabled >/dev/null && selinuxenabled; then restorecon "$NGINX_CONF" 2>/dev/null || true; fi
+            if err=$(nginx -t 2>&1); then
+                if [ "$had" = 1 ] && cmp -s "$NGINX_CONF" "$NGINX_CONF.bak-$stamp"; then
+                    echo "    nginx: visitors' own addresses (up to date; real_ip_header is in ${own%% *})"
+                else
+                    systemctl reload nginx 2>/dev/null || true
+                    echo "    nginx: logs and rate limits see visitors' own addresses, not Cloudflare's"
+                    echo "    (with the real_ip_header already in ${own%% *})"
+                fi
+                rm -f "$NGINX_CONF.bak-$stamp"
+                return 0
+            fi
+        fi
+    fi
+    echo "!!  nginx rejected $NGINX_CONF; put back as it was:"
+    sed 's/^/    /' <<<"$err" | head -3
+    if [ -n "$own" ]; then
+        echo "    nginx's config already has a real_ip_header:"
+        sed 's/^/      /' <<<"$own"
+        echo "    Behind Cloudflare it should be CF-Connecting-IP. Change or remove it, then run"
+        echo "    sudo tools/cloudflare.sh refresh"
+    fi
+    if [ "$had" = 1 ]; then mv "$NGINX_CONF.bak-$stamp" "$NGINX_CONF"; else rm -f "$NGINX_CONF"; fi
+    return 1
 }
 
 nginx_realip_off() {
