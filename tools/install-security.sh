@@ -188,9 +188,12 @@ works() {
         cgit_host=${cgit_host:-$domain} cgit_path=/
     fi
     port=443; [ "$scheme" = http ] && port=80
-    # No TLS yet (before certbot): try plain HTTP
-    if [ "$scheme" = https ] && ! curl -sk -o /dev/null --max-time 5 --resolve "$domain:443:127.0.0.1" "https://$domain/" 2>/dev/null; then
-        scheme=http port=80
+    # No TLS yet (before certbot): try plain HTTP. Not when https is only slow to answer
+    # (curl's 28: a sync keeps the server busy): port 80 then has just the redirect to it.
+    if [ "$scheme" = https ]; then
+        local rc=0
+        curl -sk -o /dev/null --max-time 5 --resolve "$domain:443:127.0.0.1" "https://$domain/" 2>/dev/null || rc=$?
+        if [ "$rc" != 0 ] && [ "$rc" != 28 ]; then scheme=http port=80; fi
     fi
     code1=$(curl -sk -o /dev/null -w '%{http_code}' --max-time 20 --resolve "$cgit_host:$port:127.0.0.1" "$scheme://$cgit_host$cgit_path" 2>/dev/null)
     # A real mirror's refs (git-http-backend runs git upload-pack), else one that isn't there

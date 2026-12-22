@@ -341,19 +341,30 @@ if [ -f /etc/nginx/gitreflector-common.inc ] && [ -f /etc/nginx/conf.d/gitreflec
     [ -n "$g" ] && host=$g path=/
 fi
 [ "$web" = http ] && port=80
-if [ "$web" = https ] && ! curl -sk -o /dev/null --max-time 5 --resolve "$host:443:127.0.0.1" "https://$host/" 2>/dev/null; then
-    web=http port=80
+# Plain http only if https isn't served on this machine (a proxy in front does it). An
+# answer that is only slow (curl's 28: a sync keeps the server busy) still means https: on
+# port 80 there is just the redirect to it. Anubis answers this one, so cgit isn't waited for.
+if [ "$web" = https ]; then
+    rc=0
+    curl -sk -o /dev/null --max-time 10 --resolve "$host:443:127.0.0.1" \
+        "https://$host/.within.website/x/cmd/anubis/api/check" 2>/dev/null || rc=$?
+    if [ "$rc" != 0 ] && [ "$rc" != 28 ]; then web=http port=80; fi
 fi
-sleep 1
-browser=$(curl -sk -o /dev/null -w '%{http_code} %{redirect_url}' --max-time 20 \
-    -A 'Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0' \
-    --resolve "$host:$port:127.0.0.1" "$web://$host$path" 2>/dev/null || true)
-git=$(curl -sk -o /dev/null -w '%{http_code}' --max-time 30 -A 'git/2.47.0' \
-    --resolve "$host:$port:127.0.0.1" "$web://$host$path" 2>/dev/null || true)
-if [[ "$browser" == 307\ *"/.within.website/"* ]] && [[ "$git" == 2?? ]]; then
+# A busy server can be slow to answer, or still finishing the reload: three tries
+works=0
+for try in 1 2 3; do
+    sleep "$try"
+    browser=$(curl -sk -o /dev/null -w '%{http_code} %{redirect_url}' --max-time 20 \
+        -A 'Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0' \
+        --resolve "$host:$port:127.0.0.1" "$web://$host$path" 2>/dev/null || true)
+    git=$(curl -sk -o /dev/null -w '%{http_code}' --max-time 30 -A 'git/2.47.0' \
+        --resolve "$host:$port:127.0.0.1" "$web://$host$path" 2>/dev/null || true)
+    if [[ "$browser" == 307\ *"/.within.website/"* ]] && [[ "$git" == 2?? ]]; then works=1; break; fi
+done
+if [ "$works" = 1 ]; then
     echo "    Anubis: in front of cgit (browsers solve a challenge first; git and curl go straight through)"
 else
-    echo "!!  with Anubis, a browser got '${browser:-no answer}' and git got '${git:-no answer}' from $host$path"
+    echo "!!  with Anubis, a browser got '${browser:-no answer}' and git got '${git:-no answer}' from $web://$host$path"
     if [ "$selinux" = 1 ]; then
         echo "    SELinux may be stopping nginx from reaching Anubis on port $ANUBIS_PORT:"
         echo "    sudo setsebool -P httpd_can_network_connect 1, then run this again"
