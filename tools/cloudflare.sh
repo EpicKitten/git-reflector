@@ -246,6 +246,10 @@ case "$cmd" in
                 echo "    addresses are checked daily (gitreflector-cloudflare.timer)"
                 echo "==> nginx"
                 nginx_realip "$list" || true
+                # Anubis, if it is on, must no longer see the headers Cloudflare adds
+                if grep -qs '^location' /etc/nginx/gitreflector-anubis-server.inc; then
+                    tools/install-anubis.sh || true   # (it says what is wrong)
+                fi
                 ;;
             off)
                 if [ -f "$UNIT" ] || [ -f "$TIMER" ]; then

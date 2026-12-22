@@ -156,7 +156,10 @@ anything you set yourself (and takes back whatever nginx rejects):
   `install-anubis.sh` says so and stops, and so does an update by hand
   (`sudo ./update.sh --ignore-anubis` goes on). An automatic update does the rest and
   then fails. Anubis is never turned off for you, so cgit's pages may give errors until it
-  is fixed; `ANUBIS=0` turns it off. On SELinux, nginx
+  is fixed; `ANUBIS=0` turns it off. Behind Cloudflare, set `BEHIND_CLOUDFLARE=1`:
+  Anubis is suspicious of the headers Cloudflare adds to every request, and would give
+  every visitor a much harder challenge, which takes phones seconds. With the setting on,
+  nginx doesn't pass those headers to Anubis. On SELinux, nginx
   may need `setsebool -P httpd_can_network_connect 1` to reach it. The Docker image
   doesn't include it.
 - **HTTP to HTTPS:** `certbot --nginx --redirect` (what `onboard.sh` uses). Behind
@@ -433,7 +436,7 @@ already there, even an empty or commented-out one, and leaves `DOMAIN` and `SCHE
 | `STATE_DIR` | `/var/lib/gitreflector` | events, gone markers, caches, author emails (never published) |
 | **Security** | | |
 | `HSTS_MAX_AGE` | `0` | with `SCHEME=https`, seconds browsers come back over HTTPS only (`0` = no HSTS) |
-| `BEHIND_CLOUDFLARE` | `0` | `1` = take visitors' own addresses from Cloudflare; see [Security](#security) for the firewall |
+| `BEHIND_CLOUDFLARE` | `0` | `1` = take visitors' own addresses from Cloudflare, and keep Anubis's challenge easy for them; see [Security](#security) for the firewall |
 | `BLOCK_CRAWLERS` | `0` | `1` = every known crawler gets 403: search engines, SEO tools, web archives and AI crawlers |
 | `BLOCK_AI_CRAWLERS` | `0` | `1` = crawlers that gather pages for AI companies get 403; search engines still get in |
 | `ALLOW_ARCHIVE_CRAWLERS` | `0` | `1` = with `BLOCK_CRAWLERS=1`, web archives' crawlers (archive.org and others) still get in |

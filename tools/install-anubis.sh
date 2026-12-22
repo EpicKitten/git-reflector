@@ -22,6 +22,8 @@
 #  - writes /etc/nginx/gitreflector-anubis-server.inc and gitreflector-anubis.inc, and
 #    includes them in the server blocks and locations that serve cgit
 #    (tools/nginx-anubis.py)
+#  - with BEHIND_CLOUDFLARE=1, keeps the headers Cloudflare adds to every request from
+#    Anubis, which would otherwise suspect every visitor and give them a harder challenge
 #  - checks that a browser is sent to the challenge and git still gets cgit's pages;
 #    if not, it says so
 # When something is wrong it warns and exits with an error, and never turns Anubis off by
@@ -37,6 +39,7 @@ set +u
 [ -f "$CONFIG" ] && . "$CONFIG"
 set -u
 ANUBIS=${ANUBIS:-0} ANUBIS_PORT=${ANUBIS_PORT:-8923} SCHEME=${SCHEME:-https}
+BEHIND_CLOUDFLARE=${BEHIND_CLOUDFLARE:-0}
 ANUBIS_ALLOW_ARCHIVES=${ANUBIS_ALLOW_ARCHIVES:-1} ANUBIS_ARCHIVES_FIRST=${ANUBIS_ARCHIVES_FIRST:-1}
 
 SRV_INC=/etc/nginx/gitreflector-anubis-server.inc
@@ -239,6 +242,20 @@ if [ "$up" = 0 ]; then
 fi
 
 # --- nginx ----------------------------------------------------------------------------
+# Anubis's own rules add suspicion to requests with Cloudflare's headers, to catch bots
+# that run on Cloudflare. Behind Cloudflare every visitor has these three, and everyone
+# would get a challenge that takes phones seconds. An empty value means nginx doesn't
+# send the header. Cf-Worker and Cf-Ew-Via still go to Anubis: only programs running on
+# Cloudflare have those.
+cf_headers=""
+if [ "$BEHIND_CLOUDFLARE" = 1 ]; then
+    cf_headers='
+    # BEHIND_CLOUDFLARE=1: Cloudflare adds these to every request, so they say nothing
+    # about the visitor, but Anubis would give everyone a harder challenge for them
+    proxy_set_header Cf-Ray "";
+    proxy_set_header Cf-Visitor "";
+    proxy_set_header Cdn-Loop "";'
+fi
 cat > "$SRV_INC.new" <<EOF
 # $SRV_INC (written by tools/install-anubis.sh: ANUBIS=1). Included in each server block
 # that serves cgit. Anubis answers here: its challenge page, its scripts, and the check
@@ -248,7 +265,7 @@ location ^~ /.within.website/ {
     proxy_pass http://127.0.0.1:$ANUBIS_PORT;
     proxy_set_header Host \$http_host;
     proxy_set_header X-Real-IP \$remote_addr;
-    proxy_set_header X-Forwarded-For \$remote_addr;
+    proxy_set_header X-Forwarded-For \$remote_addr;$cf_headers
     proxy_pass_request_body off;
     proxy_set_header Content-Length "";
     # The challenge page needs inline scripts and web workers, which the site's own
