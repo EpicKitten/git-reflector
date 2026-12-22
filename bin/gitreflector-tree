@@ -75,7 +75,7 @@ ASSETS = ("app.js", "common.js", "static.js", "tree.js", "contributors.js", "tim
 # git-reflector's look for cgit (cgit.css, cgit.js): cgit puts this file in each page's
 # <head> (head-include in /etc/cgitrc). Hidden from listings by its dot.
 CGIT_HEAD = ".cgit-head.html"
-# What the mirrors have from their extra sources, for the list cgit.js puts on cgit's pages.
+# What the mirrors have from their extra sources, for the sources tab cgit.js adds to cgit's pages.
 # Beside data/, not in it: a build replaces that folder, and this is written every hour.
 CGIT_SOURCES = "cgit-sources.json"
 SOURCE_REF = re.compile(r"refs/sources/([^/]+/[^/]+/.+?)/(heads|tags|pull|archive)/(.+)")

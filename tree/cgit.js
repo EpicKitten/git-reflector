@@ -7,8 +7,8 @@
 //   - lines picked from a file's line numbers: click one, shift-click another for a range;
 //     the address (#n10-n20) can be shared
 //   - copy buttons beside clone addresses and a commit's hash
-//   - what a repo's extra sources have (refs/sources/), on its summary and refs pages: cgit
-//     lists only the repo's own branches and tags
+//   - a sources tab on every repo: where it is mirrored from, and what its extra sources
+//     have (refs/sources/), as cgit lists only the repo's own branches and tags
 "use strict";
 (() => {
   const here = document.currentScript?.src;   // cgit may have a cgit.js of its own on the page
@@ -178,7 +178,7 @@
   const sha = root.querySelector("table.commit-info td.sha1 a, table.commit-info td.oid a");  // oid: cgit 1.3
   if (sha && /^[0-9a-f]{40,64}$/.test(sha.textContent.trim())) addCopy(sha, sha.textContent.trim(), "Copy the commit hash");
 
-  // --- Other sources ----------------------------------------------------------------
+  // --- Sources ----------------------------------------------------------------------
   // A repo can be fetched from more addresses than its main one. Their branches and tags are
   // in the mirror under refs/sources/, and gitreflector-tree lists them every hour in a file
   // beside this script. cgit opens any ref that is named in full.
@@ -189,28 +189,68 @@
     const menu = root.querySelector("table#header select[name='h']");
     if (menu) menu.prepend(new Option(now.slice(SOURCES.length), now, true, true));
   }
+  // The sources tab, on every page of every repo. cgit has no page for it: it is the refs page
+  // with ?view=sources, which cgit ignores, and this puts the sources in place of the refs.
   const tabs = [...root.querySelectorAll("table.tabs a")];
-  const active = tabs.find((a) => a.classList.contains("active"))?.textContent;
   const refs = tabs.find((a) => a.textContent === "refs");
   const content = root.querySelector("div.content");
-  if (refs && content && here && (active === "summary" || active === "refs")) {
-    const base = new URL(refs.href).pathname.replace(/refs\/.*$/, "");   // .../owner/repo/
-    const repo = decodeURIComponent(base).split("/").slice(-3, -1).join("/");
-    fetch(new URL("cgit-sources.json", here)).then((r) => (r.ok ? r.json() : {})).then((all) => {
-      const list = Object.hasOwn(all, repo) ? all[repo] : [];
-      if (list.length) content.append(sourceList(list, base));
-    }).catch(() => {});   // no file yet, or no answer: the page is as cgit made it
+  if (refs && content) {
+    const home = tabs.find((a) => a.textContent === "homepage");   // where the repo is mirrored from
+    const tab = document.createElement("a");
+    const to = new URL(refs.href);
+    const base = to.pathname.replace(/refs\/.*$/, "");   // .../owner/repo/
+    to.pathname = `${base}refs/`;
+    to.searchParams.set("view", "sources");
+    tab.setAttribute("href", to.pathname + to.search);   // cgit.css marks a full address as another site's
+    tab.textContent = "sources";
+    if (home) home.before(tab); else tabs.at(-1).after(tab);
+    if (refs.classList.contains("active") && new URLSearchParams(location.search).get("view") === "sources") {
+      refs.classList.remove("active");
+      tab.classList.add("active");
+      // Picking a branch in the menu stays on this tab
+      const form = root.querySelector("table#header select[name='h']")?.form;
+      if (form) {
+        const view = document.createElement("input");
+        view.type = "hidden";
+        view.name = "view";
+        view.value = "sources";
+        form.append(view);
+      }
+      showSources(base, home?.href);
+    }
   }
-  function sourceList(list, base) {
+  async function showSources(base, home) {
+    content.replaceChildren();
+    const repo = decodeURIComponent(base).split("/").slice(-3, -1).join("/");
+    let list = null;
+    try {
+      const r = await fetch(new URL("cgit-sources.json", here));
+      // No file yet (404): no repo has extra sources that are known of
+      const all = r.ok ? await r.json() : r.status === 404 ? {} : null;
+      if (all) list = Object.hasOwn(all, repo) ? all[repo] : [];
+    } catch { /* no answer: said on the page */ }
+    content.append(sourceList(list, base, home));
+  }
+  // list: the repo's extra sources, or null when they could not be read
+  function sourceList(list, base, home) {
     const el = (tag, cls, ...inside) => {
       const e = document.createElement(tag);
       if (cls) e.className = cls;
       e.append(...inside);
       return e;
     };
-    const box = el("section", "gr-sources", el("h3", "", "Other sources"),
-      el("p", "", "This repo is, or was, also fetched from these addresses. Their work is kept apart from the branches above, and may be older or different."));
-    for (const s of list) {
+    const box = el("section", "gr-sources", el("h3", "", "Main source"));
+    if (home) {
+      const a = el("a", "", home);
+      a.href = home;
+      box.append(el("p", "gr-from", a), el("p", "", "This repo's own branches and tags come from here."));
+    } else {
+      box.append(el("p", "", "No web address is listed for this repo."));
+    }
+    box.append(el("h3", "", "Other sources"), el("p", "", !list ? "The list of other sources could not be loaded. Reload the page to try again."
+      : list.length ? "This repo is, or was, also fetched from these addresses. Their work is kept apart from the repo's own branches, and may be older or different."
+        : "None: nothing has been fetched for this repo from another address."));
+    for (const s of list || []) {
       box.append(el("h4", "", s.from));
       for (const [kind, label, count] of [["heads", "Branches", s.n[0]], ["tags", "Tags", s.n[1]]]) {
         if (!count) continue;

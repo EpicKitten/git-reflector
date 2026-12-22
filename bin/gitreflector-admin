@@ -2874,7 +2874,7 @@ def trim_sources(cfg, apply):
     if not apply:
         print(f"\n{plural(len(pairs), 'mirror', 'mirrors')} to combine, {plural(len(again), 'retired copy', 'retired copies')} "
               "to fetch again. Run again with --apply to do it. The tree view then shows only the kept repo's own branches; "
-              "cgit lists what the others have under Other sources.")
+              "cgit lists what the others have on the repo's sources tab.")
         return 0
     stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     urls_of = {name: urls for name, _, urls in pairs}
