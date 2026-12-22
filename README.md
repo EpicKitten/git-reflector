@@ -633,7 +633,8 @@ one. Write such a line yourself to date repos you add by hand.
   the host first, and take `--now` and `-n`. See [Several sources](#several-sources).
 - **`--from URL`** takes the repos a web page or JSON file names: `owner/repo` in a
   `repo`, `repository` or `full_name` field, and links to a repo's front page on GitHub,
-  GitLab, Codeberg or Bitbucket. Lists named like `ignored`, `flagged`, `blocked`, `spam`
+  GitLab, Codeberg or Bitbucket. A link to any git host counts in those fields and in
+  `repo_url` or `repoUrl`. Lists named like `ignored`, `flagged`, `blocked`, `spam`
   or `malware` are never taken, and neither is a repo those lists name anywhere else in the
   file, or an entry whose reason says off-topic, thin, no real README, empty, placeholder,
   no code, spam, lure, fake or malware. `--ignored` (or `SOURCE_IGNORED=1`) also takes
