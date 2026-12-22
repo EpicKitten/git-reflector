@@ -261,7 +261,8 @@ sync_sources() {
         fi
         before=$(source_refs "$dir" "$ns")
         tips_before=$(tips "$dir" "$ns")
-        if lsr=$(timeout -k 10 "${CHECK_TIMEOUT:-60}" git ls-remote "$url" 2>&1); then
+        if lsr=$(timeout -k 10 "${CHECK_TIMEOUT:-60}" git ls-remote "$url" 2>&1) ||
+           { without_token "$lsr" && lsr=$(timeout -k 10 "${CHECK_TIMEOUT:-60}" git ls-remote "$url" 2>&1); }; then
             remote=$(awk -v w="$want" '$2 ~ w {print $1, $2}' <<<"$lsr" | LC_ALL=C sort)
             here=$(git --git-dir="$dir" for-each-ref --format='%(objectname) %(refname)' "$ns" |
                 awk -v n="${#ns}" -v w="$want" '{r = "refs" substr($2, n + 1); if (r ~ w) print $1, r}' | LC_ALL=C sort)
@@ -399,6 +400,56 @@ tally() {
 stop_failed=0
 running() { jobs -rp | wc -l; }
 
+# Tokens for Forgejo and Gitea sites (FORGE_TOKEN_FILE: a "host token" line each), sent with
+# every request git makes to that site and to no other. Git sends a stored password only
+# when it is asked to log in, which a public repo never does, so it goes in as a header. The
+# settings are passed in the environment (git 2.31 or newer), where other users can't see them.
+# A site answers a wrong or expired token with "log in", even for public repos, which would
+# look like every repo there was deleted: so each token is tried first, and left out of this
+# run when the site refuses it.
+declare -A FORGE_TOKENS=()   # https://host -> token
+git_setting() {
+    local n=${GIT_CONFIG_COUNT:-0}
+    export GIT_CONFIG_COUNT=$((n + 1)) "GIT_CONFIG_KEY_$n=$1" "GIT_CONFIG_VALUE_$n=$2"
+}
+# Git would hand the header on to wherever a site redirects, so redirects are off where a
+# token is sent. A renamed repo does redirect: without_token <git's error> is true when that
+# is why git failed, and takes the tokens away from what this repo's job asks after it.
+NO_TOKEN_COUNT=${GIT_CONFIG_COUNT:-0}
+without_token() {
+    [ "${GIT_CONFIG_COUNT:-0}" -gt "$NO_TOKEN_COUNT" ] && [[ $1 == *"returned error: 30"* ]] || return 1
+    export GIT_CONFIG_COUNT=$NO_TOKEN_COUNT
+}
+load_forge_tokens() {
+    local file=${FORGE_TOKEN_FILE:-/etc/gitreflector/forge-tokens} line site token more code
+    [ -e "$file" ] || return 0
+    [ -r "$file" ] || { log "WARN can't read $file, so no tokens are used (chown root:gitreflector, chmod 640)"; return 0; }
+    while IFS= read -r line || [ -n "$line" ]; do
+        read -r site token more <<<"$(tr -d '\r' <<<"${line%%#*}")"
+        [ -n "$site" ] || continue
+        [[ $site == *://* ]] || site="https://$site"
+        site=${site%/}; site=${site,,}
+        if [[ ! $site =~ ^https?://[a-z0-9.-]+(:[0-9]+)?$ ]] || [[ ! $token =~ ^[A-Za-z0-9._~+/=-]+$ ]] || [ -n "$more" ]; then
+            log "WARN $file has a line that isn't \"host token\"; skipped"; continue   # never print it: it may hold a token
+        fi
+        FORGE_TOKENS[$site]=$token
+    done < "$file"
+    for site in "${!FORGE_TOKENS[@]}"; do
+        token=${FORGE_TOKENS[$site]}
+        code=$(printf 'Authorization: token %s\n' "$token" |
+            curl -s -o /dev/null -w '%{http_code}' --max-time 20 -H @- "$site/api/v1/repos/search?limit=1" 2>/dev/null || true)
+        case "$code" in 401|403)
+            log "WARN ${site#*://} refused its token in $file (HTTP $code: expired, wrong, or without read:repository); going on without it"
+            unset "FORGE_TOKENS[$site]"; continue ;;
+        esac
+        # The empty value first drops a header set for this site in a gitconfig, so two are never sent
+        git_setting "http.$site/.followRedirects" false
+        git_setting "http.$site/.extraHeader" ""
+        git_setting "http.$site/.extraHeader" "Authorization: Basic $(printf 'git-reflector:%s' "$token" | base64 | tr -d '\n')"
+    done
+}
+load_forge_tokens
+
 # sync_repo <url> <owner> <repo> <url without .git>: fetch one repo, record what changed,
 # and add one line (ok, gone or failed) to $RESULTS. Runs in the background, up to
 # SYNC_JOBS at once, so it only changes files, never the main script's variables.
@@ -515,7 +566,8 @@ sync_repo() {
     old_pulls=$(pulls_of "$work")
     tips_before=$(tips "$work")
     bytes_before=$(pack_bytes "$work")
-    if err=$(timeout -k 30 "${FETCH_TIMEOUT:-1800}" git --git-dir="$work" fetch --quiet --prune origin 2>&1); then
+    if err=$(timeout -k 30 "${FETCH_TIMEOUT:-1800}" git --git-dir="$work" fetch --quiet --prune origin 2>&1) ||
+       { without_token "$err" && err=$(timeout -k 30 "${FETCH_TIMEOUT:-1800}" git --git-dir="$work" fetch --quiet --prune origin 2>&1); }; then
         [ "$new" = 1 ] && mv "$work" "$dir"
         note_source "$owner" "$repo" "$url" main ok "$([ "$(tips "$dir")" = "$tips_before" ] || echo changed)"
         # What this fetch downloaded, for the summary: measured before any repack
@@ -580,7 +632,12 @@ sync_repo() {
         # exists publicly. The web page status (404/451) is a second signal.
         why=""
         case "$err" in
-            *"could not read Username"*|*"Repository not found"*|*"repository"*"not found"*) why="needs login: deleted or made private" ;;
+            # Where a token is sent, being asked to log in can also mean that the token stopped
+            # working: there only the web page, asked without the token, tells
+            *"could not read Username"*)
+                site=${url%%://*}://$(sed -E 's|^[^:]*://([^/@]*@)?([^/]*).*|\2|' <<<"$url")
+                [ -n "${FORGE_TOKENS[${site,,}]:-}" ] || why="needs login: deleted or made private" ;;
+            *"Repository not found"*|*"repository"*"not found"*) why="needs login: deleted or made private" ;;
             *"DMCA"*|*"unavailable due to"*|*"access to this repository has been disabled"*) why="taken down" ;;
         esac
         if [ -z "$why" ]; then

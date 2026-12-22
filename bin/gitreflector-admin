@@ -1489,12 +1489,11 @@ def cmd_check(cfg, args):
     if online:
         urls = [(n, u) for n, u, r in active if r] + [(n, u) for n, u in extras if "://" in u]
         print(f"asking the hosts about {len(urls)} repos ...", file=sys.stderr)
-        env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+        ask_git = load_add().ask_git   # with the token of a site in FORGE_TOKEN_FILE
 
         def ask(item):
             try:
-                ok = subprocess.run(["git", "ls-remote", "--heads", item[1]], capture_output=True,
-                                    timeout=60, env=env).returncode == 0
+                ok = ask_git(["git", "ls-remote", "--heads", item[1]], item[1], timeout=60).returncode == 0
             except subprocess.TimeoutExpired:
                 ok = False
             return item, ok

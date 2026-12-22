@@ -96,6 +96,32 @@ sudo install -m 640 -o root -g gitreflector /dev/null /etc/gitreflector/github-t
 sudo nano /etc/gitreflector/github-token     # paste the token, save
 ```
 
+### Forgejo and Gitea tokens (optional)
+
+Forgejo and Gitea sites need no token, but some limit how much can be read without one and
+answer 429 (too many requests). Make a token on the site (Settings → Applications) with
+`read:repository` and `read:issue`, limited to public repositories: whatever a token can
+read is mirrored in public. Then give each site a line of its own:
+
+```sh
+sudo install -m 640 -o root -g gitreflector /dev/null /etc/gitreflector/forge-tokens
+sudo nano /etc/gitreflector/forge-tokens
+```
+
+```
+# host            token
+git.example.org   0123456789abcdef
+codeberg.org      fedcba9876543210
+```
+
+The sync, the repo archive and `gitreflector-add` send each token to its own site only, over
+HTTPS (write `http://host` for a site without it). Each is tried first: when a site refuses
+one, the log says so and the run goes on without it. `gitreflector-doctor` tries them too.
+Release files and renamed repos (whose old
+address redirects) are fetched without a token. A site that limits by address rather than by
+account answers 429 all the same; a lower `SYNC_JOBS` helps there. Fetching with a token
+needs git 2.31 or newer.
+
 ### Security
 
 Setup and every update run `tools/install-security.sh`, which adds this without touching
@@ -259,7 +285,8 @@ docker run -d --name gitreflector --restart unless-stopped -p 80:80 \
   `-doctor`), without `sudo`. `docker exec gitreflector gitreflector-run` runs the hourly
   steps now; `--now` asks the timer to.
 - **GitHub token:** `github-token` in the config volume, or a Docker secret with
-  `GITHUB_TOKEN_FILE=/run/secrets/github_token` (see the compose file).
+  `GITHUB_TOKEN_FILE=/run/secrets/github_token` (see the compose file). Forgejo and Gitea
+  tokens work the same way: `forge-tokens`, or `FORGE_TOKEN_FILE`.
 - **TLS:** the container serves plain HTTP on port 80. Put a TLS proxy in front and set
   `SCHEME=https`.
 - **Seeding:** `SEED_WITH_TRANSMISSION=1`, and publish port 51413 TCP and UDP.
@@ -498,6 +525,7 @@ already there, even an empty or commented-out one, and leaves `DOMAIN` and `SCHE
 | **Repo archive** | | |
 | `SAVE_RELEASES`, `SAVE_ISSUES`, `SAVE_FORKS` | `1` | what the repo archive saves |
 | `ARCHIVE_FORGEJO` | `1` | also archive repos on Forgejo and Gitea sites; `0` = GitHub only |
+| `FORGE_TOKEN_FILE` | `/etc/gitreflector/forge-tokens` | file holding tokens for Forgejo and Gitea sites, a `host token` line each (optional), for the sync, the repo archive and `gitreflector-add` |
 | `RELEASE_MAX_MB` | `2048` | release files bigger than this are listed, not saved |
 | `GITHUB_DOWNLOAD_JOBS` | `4` | release files downloaded at once |
 | `GITHUB_TOKEN_FILE` | `/etc/gitreflector/github-token` | file holding a GitHub token |
@@ -705,7 +733,7 @@ This rule is not the scout's. The scout's score is tuned to its own topic, and o
 own it turns away real projects with short READMEs.
 
 The repo's host is asked through its API: GitHub (with `GITHUB_TOKEN_FILE`), GitLab
-(`GITLAB_HOSTS`, `GITLAB_TOKEN_FILE`), Gitea and Forgejo. Repos on other hosts pass as they
+(`GITLAB_HOSTS`, `GITLAB_TOKEN_FILE`), Gitea and Forgejo (`FORGE_TOKEN_FILE`). Repos on other hosts pass as they
 are. At most 200 repos are looked up in a run; the rest, and any left when an API limit
 runs out, are screened next run. Repos turned away go in `$STATE_DIR/screened.json` and are
 looked at again after a week, then only if they were pushed since.
@@ -908,7 +936,7 @@ permissions, disk space and leftovers (counting folder sizes, with live progress
 terminal; it gives up after 60 seconds in a terminal and 10 seconds elsewhere, and
 `DOCTOR_DU_SECONDS=600` waits longer), the services and their last
 runs, the last sync and torrent, the lists and the blocklist (by category, and whether
-`/blocklist.txt` is current), the GitHub token, nginx, cgit (including whether it can
+`/blocklist.txt` is current), the GitHub, Forgejo and Gitea tokens, nginx, cgit (including whether it can
 show SHA-256 repos, and per-domain settings on a split-domains server), the main pages
 and certificates, the homepage on every domain and through Cloudflare, the security
 headers, sandboxes and firewall, the warrant canary, and SELinux denials. With several
@@ -1092,7 +1120,7 @@ download would block). Files that aren't saved yet are left out. From 512 MB on,
 Edge ask where to save it and write straight to disk (this needs HTTPS); other browsers hold
 the whole zip until it is done.
 
-Forgejo and Gitea sites are recognized by their API, which needs no token. All hosts share
+Forgejo and Gitea sites are recognized by their API, which needs no token (`FORGE_TOKEN_FILE` can hold one per site). All hosts share
 the time limit, and one that is down or has had enough requests doesn't hold up the others.
 A big repo's first pass reads its issues and comments in pieces, over several runs if it has
 to. Not saved: files attached to issues and comments, code review comments (GitHub's
