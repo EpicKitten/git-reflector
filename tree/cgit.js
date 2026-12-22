@@ -57,6 +57,8 @@
         el.textContent = parts(date, local).day;
       }
     }
+    // The sources tab's own times
+    for (const el of root.querySelectorAll(".gr-sources time")) el.textContent = full(new Date(el.dateTime), local);
     // Commit, tag and footer times written as text
     for (const box of root.querySelectorAll("table.commit-info td, div.footer")) {
       const walker = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
@@ -222,22 +224,42 @@
   async function showSources(base, home) {
     content.replaceChildren();
     const repo = decodeURIComponent(base).split("/").slice(-3, -1).join("/");
-    let list = null;
+    let list = null, times = null;
     try {
       const r = await fetch(new URL("cgit-sources.json", here));
       // No file yet (404): no repo has extra sources that are known of
       const all = r.ok ? await r.json() : r.status === 404 ? {} : null;
-      if (all) list = Object.hasOwn(all, repo) ? all[repo] : [];
+      if (all) {
+        list = Object.hasOwn(all, repo) ? all[repo] : [];
+        if (all.main && Object.hasOwn(all.main, repo)) times = all.main[repo];
+      }
     } catch { /* no answer: said on the page */ }
-    content.append(sourceList(list, base, home));
+    content.append(sourceList(list, times, base, home));
+    showTimes();
   }
-  // list: the repo's extra sources, or null when they could not be read
-  function sourceList(list, base, home) {
+  // list: the repo's extra sources, or null when they could not be read. times: when its main
+  // one was last checked and updated, or null when that is not known
+  function sourceList(list, times, base, home) {
     const el = (tag, cls, ...inside) => {
       const e = document.createElement(tag);
       if (cls) e.className = cls;
       e.append(...inside);
       return e;
+    };
+    // [checked, updated (0: not known), "gone" or "failed" when the last check didn't work]
+    const timesOf = (t) => {
+      const at = (sec) => {
+        if (!sec) return "not known yet";
+        const e = el("time");
+        e.dateTime = new Date(sec * 1000).toISOString();   // showTimes writes the text
+        return e;
+      };
+      const checked = el("span", "", "Last checked: ", at(t[0]));
+      if (t[2] === "gone") checked.append(" (it was gone: deleted, made private or taken down)");
+      if (t[2] === "failed") checked.append(" (it could not be fetched)");
+      const updated = el("span", "", "Last updated: ", at(t[1]));
+      updated.title = "When this mirror last found something new there";
+      return el("p", "gr-times", checked, updated);
     };
     const box = el("section", "gr-sources", el("h3", "", "Main source"));
     if (home) {
@@ -247,11 +269,13 @@
     } else {
       box.append(el("p", "", "No web address is listed for this repo."));
     }
+    if (times) box.append(timesOf(times));
     box.append(el("h3", "", "Other sources"), el("p", "", !list ? "The list of other sources could not be loaded. Reload the page to try again."
       : list.length ? "This repo is, or was, also fetched from these addresses. Their work is kept apart from the repo's own branches, and may be older or different."
         : "None: nothing has been fetched for this repo from another address."));
     for (const s of list || []) {
       box.append(el("h4", "", s.from));
+      if (s.t) box.append(timesOf(s.t));   // none: not followed any more
       for (const [kind, label, count] of [["heads", "Branches", s.n[0]], ["tags", "Tags", s.n[1]]]) {
         if (!count) continue;
         const row = el("p", "gr-refs", el("span", "", `${label}: `));

@@ -433,7 +433,7 @@ already there, even an empty or commented-out one, and leaves `DOMAIN` and `SCHE
 | `TORRENT_ROOT` | `/srv/www/torrents` | torrents, feeds, `stats.json` and `status.json` |
 | `TREE_ROOT` | `/srv/www/tree` | the tree view and stats page |
 | `ARCHIVE_ROOT` | `/srv/archive` | the repo archive |
-| `STATE_DIR` | `/var/lib/gitreflector` | events, gone markers, caches, author emails (never published) |
+| `STATE_DIR` | `/var/lib/gitreflector` | events, gone markers, when each source was last checked, caches, author emails (never published) |
 | **Security** | | |
 | `HSTS_MAX_AGE` | `0` | with `SCHEME=https`, seconds browsers come back over HTTPS only (`0` = no HSTS) |
 | `BEHIND_CLOUDFLARE` | `0` | `1` = take visitors' own addresses from Cloudflare, and keep Anubis's challenge easy for them; see [Security](#security) for the firewall |
@@ -1031,7 +1031,8 @@ https://git.example.org/owner/repo also=https://github.com/owner/repo
   `refs/sources/<host>/<owner>/<repo>/`. An outdated or changed copy never overwrites the
   main one's branches, and commits only it has are kept. The tree view and cgit's own branch
   lists show only the main one's; the "sources" tab on a repo's pages in cgit
-  links to each extra one's branches and newest tags (written every hour). Branches and tags it rewrites or deletes are kept
+  links to each extra one's branches and newest tags (written every hour), and says when each source
+  was last checked and last had something new. Branches and tags it rewrites or deletes are kept
   under `archive/<UTC time>/` there. One that doesn't answer is logged and asked again
   every `GONE_RECHECK_HOURS`. Delete its `also=` to stop; what was fetched stays.
 - **When the main source goes away** the extra ones are still fetched, but none takes its
