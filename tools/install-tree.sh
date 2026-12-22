@@ -549,6 +549,9 @@ elif [ -f "$TREE_ROOT/data/meta.json" ]; then
     sudo -u gitreflector /usr/local/bin/gitreflector-tree --pages || true
     echo
     echo "Done."
+elif [ "${TREE:-1}" = 0 ]; then
+    echo
+    echo "Done. The tree view is off (TREE=0 in config.env)."
 elif [ "${NO_BUILD:-0}" = 1 ]; then
     echo
     echo "Done. The tree view is built after the next sync (the pages say so until then)."

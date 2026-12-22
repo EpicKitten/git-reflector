@@ -586,7 +586,9 @@ elif [ -r "$stats" ]; then
     warn "no $status yet, so the homepage's sync panel is empty" "the next sync writes it"
 fi
 meta="$TREE_ROOT/data/meta.json"
-if [ -r "$meta" ]; then
+if [ "${TREE:-1}" = 0 ]; then
+    ok "tree view off (TREE=0)"
+elif [ -r "$meta" ]; then
     ok "tree view built ($(ago "$(age_of "$meta")") ago; rebuilt only when something changes)"
     # Repos whose main branch is the same as, or contained in, another's (copied commits count as
     # the same commit). Only a note: whether to keep them in repos.txt is up to you.
