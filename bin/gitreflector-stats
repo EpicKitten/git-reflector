@@ -15,7 +15,8 @@ $STATE_DIR/stats/, with each branch tip's commit date (heads.json), so a run onl
 the commits that are new since the last one. Repos in blocklist.txt never show as added or removed.
 
 Each run also adds a line to $STATE_DIR/stats/history.tsv (repos, size, how the last sync
-went, new commits backed up since the run before), which the page's charts are drawn from.
+went, new commits backed up since the run before), which the page's charts are drawn from,
+and one to $STATE_DIR/stats/blocked.tsv (how many repos, owners and git hosts are blocked).
 """
 import fnmatch
 import json
@@ -193,10 +194,17 @@ def host_of(url):
     return (urlsplit(url).netloc.lower() if "://" in url else "") or "local"
 
 
-def block_rules(path):
-    """(host or None, owner, repo) with * wildcards for each blocklist.txt entry (fields, or an
-    older line that is only an entry), as gitreflector-admin reads them; entries it can't read
-    are left out."""
+def block_time(text):
+    """When a repo was blocked (unix), from a blocklist.txt time (to the minute, as
+    gitreflector-admin writes it, or a date or a full time), or None."""
+    m = re.match(r"(\d{4}-\d\d-\d\d)(?:[T ](\d\d:\d\d)(:\d\d)?)?", text.strip())
+    return unix(f"{m[1]}T{m[2] or '00:00'}{m[3] or ':00'}Z") if m else None
+
+
+def block_entries(path):
+    """[(rule, time or None)] for blocklist.txt. A rule is (host or None, owner, repo) with *
+    wildcards for an entry (fields, or an older line that is only an entry), as
+    gitreflector-admin reads them; entries it can't read are left out."""
     rules = []
     try:
         lines = path.read_text("utf-8", "replace").splitlines()
@@ -206,10 +214,13 @@ def block_rules(path):
         if line.lstrip().startswith("#"):
             continue
         if line.count("|") >= 2:   # site | owner | repo | address | category | time | comment
-            f = [x.strip().lower() for x in line.split("|", 3)[:3]]
+            f = [x.strip() for x in line.split("|", 6)]
+            when = block_time(f[5]) if len(f) > 5 else None
+            f = [x.lower() for x in f[:3]]
             if f[1] and f[2]:
-                rules.append((None if f[0] in ("", "*", "-") else f[0], f[1], f[2].removesuffix(".git")))
+                rules.append(((None if f[0] in ("", "*", "-") else f[0], f[1], f[2].removesuffix(".git")), when))
             continue
+        noted = re.search(r"#.*blocked (\d{4}-\d\d-\d\d)", line)
         t = line.split("#", 1)[0].strip().strip("<>\"'").lower()
         if not t:
             continue
@@ -232,8 +243,20 @@ def block_rules(path):
                 break
         parts = parts[-2:] if len(parts) > 2 else parts + ["*"] * (2 - len(parts))
         parts[1] = parts[1][:-4] if parts[1].endswith(".git") else parts[1]
-        rules.append((host, parts[0], parts[1]))
+        rules.append(((host, parts[0], parts[1]), block_time(noted[1]) if noted else None))
     return rules
+
+
+def block_kinds(rules):
+    """How many blocklist entries block a whole git host ("hosts": owner and repo are both *),
+    a whole owner ("owners": the repo is *), or single repos ("repos": everything else)."""
+    kinds = Counter()
+    for _, owner, name in rules:
+        if name.strip("*"):
+            kinds["repos"] += 1
+        else:
+            kinds["owners" if owner.strip("*") else "hosts"] += 1
+    return kinds
 
 
 def blocked(rules, repo, url=""):
@@ -392,6 +415,50 @@ def track_history(cfg, log_rows, now, repos, size, run):
     }
 
 
+def track_blocked(cfg, entries, now):
+    """Adds this run's line to blocked.tsv (time, then how many repos, owners and git hosts
+    are blocked) and returns the chart's points, [[time, repos, owners]].
+
+    The first run fills in the days before it from the times in blocklist.txt, a line for
+    each midnight since the oldest one. What was unblocked by then isn't known, so it isn't
+    counted. Kept and shown for as many days as history.tsv; a file of its own, so a
+    server put back to an older version still reads its history.tsv."""
+    path = cfg["work"] / "blocked.tsv"
+
+    def line(t):
+        kinds = block_kinds([rule for rule, when in entries if when is None or when <= t])
+        return [t, kinds["repos"], kinds["owners"], kinds["hosts"]]
+
+    lines = []
+    try:
+        for text in path.read_text("utf-8", "replace").splitlines():
+            p = text.split("\t")
+            if len(p) == 4 and unix(p[0]) and all(v.isdigit() for v in p[1:]):
+                lines.append([unix(p[0]), *map(int, p[1:])])
+    except OSError:
+        pass
+    oldest = now - (cfg["days"] + 1) * 86400
+    times = [when for _, when in entries if when is not None and when <= now]
+    if not lines and times:
+        first = -(-max(min(times), oldest) // 86400) * 86400   # the first midnight from there on
+        lines = [line(t) for t in range(first, now, 86400)]
+    kinds = block_kinds([rule for rule, _ in entries])
+    lines.append([now, kinds["repos"], kinds["owners"], kinds["hosts"]])
+    lines = [p for p in lines if p[0] >= oldest][-(cfg["days"] + 1) * 48:]
+    try:
+        tmp = path.with_name(".blocked.tsv.tmp")
+        tmp.write_text("".join("\t".join([iso(p[0]), *map(str, p[1:])]) + "\n" for p in lines), "utf-8", newline="\n")
+        os.replace(tmp, path)
+    except OSError as e:
+        log(f"WARN could not save {path}: {e}")
+    points = {}
+    for t, repos, owners, _ in lines:
+        if t >= now - min(cfg["chart_days"], cfg["days"]) * 86400:
+            recent = t >= now - GROWTH_HOURLY_DAYS * 86400
+            points[t if recent else t // 86400 * 86400] = [t, repos, owners]   # else the day's last line
+    return [points[k] for k in sorted(points)]
+
+
 def group(values, limits):
     """How many values fall in each group: [(label, count)], a group below its upper limit."""
     counts = [0] * len(limits)
@@ -525,7 +592,9 @@ def build(cfg):
     now = int(time.time())
     mirrors, wikis = find_mirrors(cfg["mirrors"])
     now_list = listed(cfg["repos"])
-    rules = block_rules(cfg["blocklist"])
+    entries = block_entries(cfg["blocklist"])
+    rules = [rule for rule, _ in entries]
+    kinds = block_kinds(rules)
     changes = track_list(cfg, now_list, now)
     log_rows = events(cfg["events"])
     retired = moved(cfg["moved"])
@@ -624,6 +693,7 @@ def build(cfg):
                "failed": max(failed - skipped, 0), "skipped": skipped}
     code = num(sync, "size_bytes")
     history = track_history(cfg, log_rows, now, len(mirrors), code + rel_bytes if code is not None else None, run)
+    history["blocked"] = track_blocked(cfg, entries, now)
 
     return {
         "version": 1,
@@ -634,8 +704,9 @@ def build(cfg):
             "owners": len({r.split("/")[0] for r in mirrors}), "branches": totals["branches"], "tags": totals["tags"],
             "pulls": totals["pulls"], "kept": totals["kept"], "gone": len(lost),
             "preserved": sum(1 for d in lost if d["kept"]),
-            # Entries in blocklist.txt; one with a * can cover many repos (a whole owner)
-            "blocked": len(rules), "blocked_wild": sum(1 for _, o, n in rules if "*" in o or "*" in n),
+            # Entries in blocklist.txt: all of them, and by what they block
+            "blocked": len(rules), "blocked_repos": kinds["repos"], "blocked_owners": kinds["owners"],
+            "blocked_hosts": kinds["hosts"],
             "hosts": len(hosts),   # git hosts the listed repos come from
         },
         "size": {"code": code, "attic": num(sync, "attic_bytes"),

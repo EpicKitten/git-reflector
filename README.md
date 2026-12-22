@@ -16,9 +16,9 @@ A minimal, read-only mirror of public repositories from any git host.
   tree, a timeline and a contributors table, with forks and merges between projects
 - **Repo archive** (`/archive/`): release files, issues, pull request discussions and
   forks, kept after the host loses them (from GitHub, Forgejo and Gitea, Codeberg included)
-- **Stats page** (`/stats/`): repo counts, sizes, blocked repos and git hosts, the latest commit, repos added and
+- **Stats page** (`/stats/`): repo counts, sizes, blocked repos, owners and git hosts, the latest commit, repos added and
   removed most recently, the last sync and the busiest repos, with charts of new commits
-  per day, failed repos per sync, repo count and size over the last 7 days (`STATS_CHART_DAYS`), how recent each
+  per day, failed repos per sync, repo count, size, and blocked repos and owners over the last 7 days (`STATS_CHART_DAYS`), how recent each
   repo's newest commit is and how big the repos are
 
 There is no database and no build step. Only nginx runs all the time; everything else
@@ -1137,9 +1137,11 @@ The stats page's data comes from `bin/gitreflector-stats` after the tree build. 
 `SYNC_JOBS` mirrors at once, takes only ref names from each (no objects), and keeps each
 branch tip's commit date in `$STATE_DIR/stats/heads.json`, so only new tips are read again.
 Each run adds a line to `$STATE_DIR/stats/history.tsv` (repos, size, the last sync's
-result, new commits since the run before), kept for `STATS_HISTORY_DAYS` days (365 unless
+result, new commits since the run before) and one to `blocked.tsv` beside it (blocked
+repos, owners and git hosts), kept for `STATS_HISTORY_DAYS` days (365 unless
 set; older lines are dropped), which the page's charts are drawn from. The first run fills in
-that many days of new commits from the sync's event log, as far back as it goes; the other
+that many days of new commits from the sync's event log, as far back as it goes, and
+the blocked counts from the times in `blocklist.txt` (without what was unblocked since); the other
 charts fill in hour by hour from then on. The charts show the last `STATS_CHART_DAYS` days
 (7 unless set, and no more than `STATS_HISTORY_DAYS`), and only those days go into
 data.json.
