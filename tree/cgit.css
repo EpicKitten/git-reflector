@@ -171,6 +171,7 @@ div#cgit .gr-sources p + h3 { margin-top: 1.5em; }
 div#cgit .gr-sources .gr-from { overflow-wrap: anywhere; }
 div#cgit .gr-sources h4 { font-size: 13px; margin: 1em 0 .3em; overflow-wrap: anywhere; }
 div#cgit .gr-sources p { color: var(--dim); margin: .3em 0; max-width: 60em; }
+div#cgit .gr-times span { display: inline-block; margin-right: 1.5em; }
 div#cgit .gr-refs { line-height: 1.9; }
 div#cgit .gr-refs a { display: inline-block; max-width: 100%; box-sizing: border-box; overflow-wrap: anywhere; line-height: 1.45;
   margin: 0; text-decoration: none; }

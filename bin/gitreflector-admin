@@ -2534,7 +2534,8 @@ def retire_files(cfg, old, new, stamp):
         if kept != cats.lines:
             cats.lines = kept
             cats.save()
-    (cfg["gone"] / f"{owner}@{name}").unlink(missing_ok=True)
+    for d in ("gone", "source-times"):
+        (cfg["gone"].parent / d / f"{owner}@{name}").unlink(missing_ok=True)
 
     # The folder to the attic: hidden, so cgit, the tree view and the torrent skip it
     attic = cfg["mirrors"] / ".attic" / owner / f"{name}.git"
@@ -3271,7 +3272,7 @@ def remove_repos(cfg, repos, holders, stamp):
                 (cfg["archive"] / owner).rmdir()
             except OSError:
                 pass
-        for d in ("gone", "no-wiki"):
+        for d in ("gone", "no-wiki", "source-times"):
             (cfg["state"] / d / f"{owner}@{name}").unlink(missing_ok=True)
         drop_json_key(cfg["state"] / "github" / "state.json", key)
         drop_json_key(cfg["state"] / "tree" / "styles.json", key)

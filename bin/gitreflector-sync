@@ -157,6 +157,29 @@ source_ns() {
     s=${s%/}; s=${s%.git}; s=${s#*://}; s=${s##*@}
     printf 'refs/sources/%s\n' "$(printf '%s' "$s" | sed -E 's/[^a-z0-9._/-]/_/g; s/\.\.+/_/g; s#/+#/#g; s#^/##; s#(^|/)\.#\1_#g; s#\.(/|$)#_\1#g; s#\.lock(/|$)#_lock\1#g')"
 }
+# note_source <owner> <repo> <url> <main|also> <ok|gone|failed> [changed]: when a source was
+# last asked, how that went, and when it last had something new, for cgit's sources tab
+# (gitreflector-tree --cgit reads these). One file per repo, one line per source:
+# <host>/<owner>/<repo> <checked> <updated, 0: not known> <main|also> <ok|gone|failed>.
+# Only one job at a time writes a repo's file: whoever calls this holds the repo's lock.
+SOURCE_TIMES="${STATE_DIR:-/var/lib/gitreflector}/source-times"
+note_source() {
+    local f="$SOURCE_TIMES/$1@$2" key
+    key=$(source_ns "$3"); key=${key#refs/sources/}
+    mkdir -p "$SOURCE_TIMES" && [ -f "$f" ] || : > "$f"
+    # There is one main source: the one before it, if another, is an extra one now
+    awk -v k="$key" -v role="$4" -v how="$5" -v new="${6:+1}" -v now="$(date +%s)" '
+        $1 == k { was = $3; next }
+        NF == 5 { if (role == "main") $4 = "also"; print }
+        END { print k, now, (new ? now : was + 0), role, how }' "$f" > "$f.tmp" && mv "$f.tmp" "$f" ||
+        log "WARN $1/$2: could not note when $3 was checked"
+}
+# tips <dir> [namespace]: one line that changes when a source's branches, tags or pull
+# requests here do
+tips() {
+    local p=${2:-refs}
+    git --git-dir="$1" for-each-ref --format='%(objectname) %(refname)' "$p/heads" "$p/tags" "$p/pull" 2>/dev/null | cksum
+}
 # source_refs <dir> <namespace>: an extra source's branches and tags here
 source_refs() { git --git-dir="$1" for-each-ref --format='%(objectname) %(refname)' "$2/heads" "$2/tags" 2>/dev/null; }
 # merge_packs <dir>: merge small packs geometrically instead of a full gc: the big main
@@ -218,7 +241,7 @@ switch_main() {
 # GONE_RECHECK_HOURS; it doesn't count as a failed repo.
 DOWN_DIR="${STATE_DIR:-/var/lib/gitreflector}/source-down"
 sync_sources() {
-    local owner=$1 repo=$2 main=$3 dir="$MIRROR_ROOT/$1/$2.git" url ns down want lsr remote here before err only archived specs
+    local owner=$1 repo=$2 main=$3 dir="$MIRROR_ROOT/$1/$2.git" url ns down want lsr remote here before err only archived specs tips_before
     shift 3
     is_repo "$dir" || return 0   # the main source makes the mirror
     if [ -n "$LOCK_DIR" ]; then
@@ -237,11 +260,14 @@ sync_sources() {
             want='^refs/(heads/|tags/[^^]*$|pull/[0-9]+/head$)'
         fi
         before=$(source_refs "$dir" "$ns")
+        tips_before=$(tips "$dir" "$ns")
         if lsr=$(timeout -k 10 "${CHECK_TIMEOUT:-60}" git ls-remote "$url" 2>&1); then
             remote=$(awk -v w="$want" '$2 ~ w {print $1, $2}' <<<"$lsr" | LC_ALL=C sort)
             here=$(git --git-dir="$dir" for-each-ref --format='%(objectname) %(refname)' "$ns" |
                 awk -v n="${#ns}" -v w="$want" '{r = "refs" substr($2, n + 1); if (r ~ w) print $1, r}' | LC_ALL=C sort)
-            if [ "$remote" = "$here" ]; then rm -f "$down"; continue; fi
+            if [ "$remote" = "$here" ]; then
+                rm -f "$down"; note_source "$owner" "$repo" "$url" also ok; continue
+            fi
             err=$(timeout -k 30 "${FETCH_TIMEOUT:-1800}" git --git-dir="$dir" fetch --quiet --prune --no-tags "$url" "${specs[@]}" 2>&1)
         else
             err=${lsr:-no answer}; false
@@ -250,9 +276,11 @@ sync_sources() {
         if [ $? -ne 0 ]; then
             [ -f "$down" ] || log "WARN $owner/$repo: could not fetch its extra source $url, asked again in ${GONE_RECHECK_HOURS:-24}h: $(printf '%s' "$err" | tail -n 2 | tr '\n' ' ')"
             mkdir -p "$DOWN_DIR"; touch "$down"
+            note_source "$owner" "$repo" "$url" also failed
             continue
         fi
         rm -f "$down"
+        note_source "$owner" "$repo" "$url" also ok "$([ "$(tips "$dir" "$ns")" = "$tips_before" ] || echo changed)"
         [ "${KEEP_REWRITTEN:-1}" = 1 ] &&
             keep_lost "$dir" "$owner/$repo" "$before" "$(source_refs "$dir" "$ns")" "$ns/" "$ns/archive/$(date -u +%Y%m%dT%H%M%SZ)"
         merge_packs "$dir"
@@ -474,6 +502,7 @@ sync_repo() {
     if [ "$new" = 0 ] && [ ! -f "$marker" ] && [ "${CHECK_FIRST:-1}" = 1 ]; then
         if lsr=$(timeout -k 10 "${CHECK_TIMEOUT:-60}" git --git-dir="$dir" ls-remote --symref origin 2>/dev/null); then
             if unchanged "$dir" "$lsr"; then
+                note_source "$owner" "$repo" "$url" main ok
                 [ "${SAVE_WIKIS:-1}" = 1 ] && sync_wiki "$owner" "$repo" "$u"
                 result "ok unchanged"; return
             fi
@@ -484,9 +513,11 @@ sync_repo() {
 
     old_refs=$(refs_of "$work")
     old_pulls=$(pulls_of "$work")
+    tips_before=$(tips "$work")
     bytes_before=$(pack_bytes "$work")
     if err=$(timeout -k 30 "${FETCH_TIMEOUT:-1800}" git --git-dir="$work" fetch --quiet --prune origin 2>&1); then
         [ "$new" = 1 ] && mv "$work" "$dir"
+        note_source "$owner" "$repo" "$url" main ok "$([ "$(tips "$dir")" = "$tips_before" ] || echo changed)"
         # What this fetch downloaded, for the summary: measured before any repack
         got=$(( $(pack_bytes "$dir") - bytes_before ))
         [ "$got" -ge 0 ] || got=0
@@ -564,7 +595,9 @@ sync_repo() {
                 [ -d "$dir" ] && describe "$dir" "$url" 1
             fi
             touch "$marker"; result gone
+            [ -d "$dir" ] && note_source "$owner" "$repo" "$url" main gone
         else
+            [ -d "$dir" ] && note_source "$owner" "$repo" "$url" main failed
             log "FAIL $owner/$repo ($url): $(printf '%s' "$err" | tail -n 2 | tr '\n' ' ')"; result failed
         fi
     fi

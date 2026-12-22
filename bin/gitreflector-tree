@@ -230,6 +230,7 @@ def config():
         "work": state / "tree",
         "gone": state / "gone",
         "events": state / "events.tsv",
+        "source_times": state / "source-times",
         "out": Path(c.get("TREE_ROOT") or "/srv/www/tree"),
         "assets": Path(c.get("TREE_ASSETS") or "/usr/local/share/gitreflector/tree"),
         "cgit": site_cgit(c.get("CGIT_URL") or "/repos/", c.get("DOMAIN", "")),
@@ -665,13 +666,50 @@ def cgit_only(cfg):
     return 0
 
 
+def source_times(cfg, mirrors):
+    """When gitreflector-sync last asked each source, and when it last had something new:
+    ({repo: times} of the main ones, {repo: {host/owner/repo: times}} of the extra ones).
+    times: [checked, updated (0: not known)], then "gone" or "failed" when the last check
+    didn't work. The sync writes one small file per repo (note_source there)."""
+    # Before the sync noted these, its event log had when a main source had something new
+    seen = {}
+    try:
+        for line in cfg["events"].read_text("utf-8", "replace").splitlines():
+            parts = line.split("\t")
+            if len(parts) == 5 and parts[1] in ("new", "updated"):
+                seen[parts[2]] = unix(parts[0]) or 0
+    except OSError:
+        pass
+    mains, extras = {}, {}
+    for repo in mirrors:
+        try:
+            lines = (cfg["source_times"] / repo.replace("/", "@", 1)).read_text("utf-8", "replace").splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            f = line.split()
+            if len(f) != 5 or not (f[1].isdigit() and f[2].isdigit()):
+                continue
+            times = [int(f[1]), int(f[2])] + ([f[4]] if f[4] in ("gone", "failed") else [])
+            if f[3] == "main":
+                mains[repo] = times
+            else:
+                extras.setdefault(repo, {})[f[0]] = times
+        # The log doesn't say which address it was: with more than one, it may be another's
+        if repo in mains and repo not in extras:
+            mains[repo][1] = mains[repo][1] or seen.get(repo, 0)
+    return mains, extras
+
+
 def cgit_sources(cfg, mirrors):
-    """Writes CGIT_SOURCES: {owner/repo: [{from, heads, tags, and how many of each}]} for the
-    mirrors with extra sources (refs/sources/, fetched by gitreflector-sync), newest work
-    first. cgit itself lists only a repo's own branches and tags."""
+    """Writes CGIT_SOURCES: {owner/repo: [{from, heads, tags, how many of each, and t, its
+    times}]} for the mirrors with extra sources (refs/sources/, fetched by gitreflector-sync),
+    newest work first, and under "main" the times of each repo's main source. cgit itself
+    lists only a repo's own branches and tags."""
     if not cfg["out"].is_dir():
         return   # the first build makes it
     out = {}
+    mains, extras = source_times(cfg, mirrors)
     for repo, folder in mirrors.items():
         for name, path in ((repo, folder), (f"{repo}.wiki", folder.parent / f"{folder.name[:-4]}.wiki.git")):
             try:   # most have none: seen without running git
@@ -689,6 +727,15 @@ def cgit_sources(cfg, mirrors):
             if found:
                 out[name] = [{"from": src, "heads": r["heads"][:SOURCE_LIST], "tags": r["tags"][:SOURCE_LIST],
                               "n": [len(r["heads"]), len(r["tags"])]} for src, r in sorted(found.items())]
+    # Extra sources that were asked but have given nothing yet are listed too
+    for repo, times in extras.items():
+        have = {s["from"]: s for s in out.get(repo, [])}
+        for src, t in times.items():
+            have.setdefault(src, {"from": src, "heads": [], "tags": [], "n": [0, 0]})["t"] = t
+        out[repo] = [have[src] for src in sorted(have)]
+    listed = len(out)
+    if mains:
+        out["main"] = mains   # no repo has this name: theirs are owner/repo
     f = cfg["out"] / CGIT_SOURCES
     text = json.dumps(out, ensure_ascii=False, separators=(",", ":"), sort_keys=True) + "\n"
     if f.is_file() and f.read_text("utf-8") == text:
@@ -697,7 +744,7 @@ def cgit_sources(cfg, mirrors):
     tmp.write_text(text, "utf-8", newline="\n")
     os.chmod(tmp, 0o644)
     os.replace(tmp, f)
-    log(f"cgit: extra sources of {len(out)} {'repo' if len(out) == 1 else 'repos'} listed")
+    log(f"cgit: extra sources of {listed} {'repo' if listed == 1 else 'repos'} listed, and when each source was checked")
 
 
 def cgit_ages(mirrors):
