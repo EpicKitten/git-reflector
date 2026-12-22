@@ -2,12 +2,12 @@
    Content-Security-Policy, so every style lives here and none in the page. */
 :root {
   --bg: #f7f7f5; --fg: #1d1d1b; --muted: #6b6b66; --card: #ffffff;
-  --line: #e2e2dc; --accent: #2f6f4f; --accent-fg: #ffffff; --code: #efefea; --warn: #b3261e; --caution: #8a5a00;
+  --line: #e2e2dc; --accent: #2f6f4f; --accent-fg: #ffffff; --code: #efefea; --warn: #b3261e; --caution: #8a5a00; --second: #2a78d6;
 }
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #141413; --fg: #ebebe6; --muted: #9a9a93; --card: #1d1d1b;
-    --line: #2e2e2b; --accent: #5fb88a; --accent-fg: #0d1f15; --code: #262624; --warn: #f2b8b5; --caution: #e3b341;
+    --line: #2e2e2b; --accent: #5fb88a; --accent-fg: #0d1f15; --code: #262624; --warn: #f2b8b5; --caution: #e3b341; --second: #3987e5;
   }
 }
 * { box-sizing: border-box; }
@@ -78,6 +78,7 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fo
 /* Charts: SVG drawn by stats.js, coloured from here so dark mode follows */
 .bar-cards { margin: 0 0 16px; }
 .charts { margin: 0 0 16px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr)); }
+.charts .wide { grid-column: 1 / -1; }
 .plot { position: relative; min-height: 170px; }
 .plot svg { display: block; width: 100%; height: 170px; overflow: visible; }
 .plot svg:focus { outline: none; }
@@ -92,9 +93,15 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fo
 .mark { pointer-events: none; }
 .mark.on { filter: brightness(1.25); }
 .trend { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.trend.second { stroke: var(--second); }
 .wash { fill: var(--accent); fill-opacity: 0.1; }
 .cross { stroke: var(--muted); stroke-width: 1; }
 .dot { fill: var(--accent); stroke: var(--card); stroke-width: 2; }
+.dot.second { fill: var(--second); }
+/* Which line is which, with the newest number, over a chart with more than one */
+.legend { display: flex; flex-wrap: wrap; gap: 2px 18px; margin: 0 0 8px; font-size: 0.85rem; }
+.legend span::before { content: ""; display: inline-block; width: 14px; height: 2px; margin-right: 6px; vertical-align: middle; background: var(--accent); }
+.legend .second::before { background: var(--second); }
 .tip { position: fixed; z-index: 30; pointer-events: none; padding: 6px 10px; border-radius: 7px; font-size: 0.82rem;
   background: var(--card); color: var(--fg); border: 1px solid var(--line); box-shadow: 0 4px 14px #0002; white-space: nowrap; }
 .tip b { display: block; font-size: 0.95rem; font-variant-numeric: tabular-nums; }
@@ -105,7 +112,7 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fo
 .numbers .scroll { max-height: 220px; overflow: auto; margin-top: 6px; }
 .numbers table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
 .numbers td, .numbers th { text-align: left; padding: 2px 8px 2px 0; border-top: 1px solid var(--line); font-weight: normal; }
-.numbers td:last-child, .numbers th:last-child { text-align: right; }
+.numbers td:not(:first-child), .numbers th:not(:first-child) { text-align: right; }
 
 /* The time setting at the very end of the page, as on the homepage */
 .page-end { display: flex; justify-content: flex-end; margin-top: 24px; font-size: 0.85rem; color: var(--muted); }

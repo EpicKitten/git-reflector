@@ -171,9 +171,14 @@ function interact(root, n, at, pick, clear) {
 
 // The numbers under a chart, as a table
 function table(box, head, rows) {
-  var t = el("table", null, el("thead", null, el("tr", null, el("th", { text: head[0] }), el("th", { text: head[1] }))));
+  function row(tag, cells) {
+    var tr = el("tr");
+    cells.forEach(function (c) { tr.append(el(tag, { text: c })); });
+    return tr;
+  }
+  var t = el("table", null, el("thead", null, row("th", head)));
   var body = el("tbody");
-  rows.slice().reverse().forEach(function (r) { body.append(el("tr", null, el("td", { text: r[0] }), el("td", { text: r[1] }))); });
+  rows.slice().reverse().forEach(function (r) { body.append(row("td", r)); });
   t.append(body);
   box.append(el("details", { class: "numbers" }, el("summary", { text: "Show the numbers" }), el("div", { class: "scroll" }, t)));
 }
@@ -225,12 +230,13 @@ function columns(box, name, points, opts) {
   table(box, opts.head, points.map(function (p) { return [p[2], opts.value(p)]; }));
 }
 
-// A line over time: points are [Date, value]
+// A line over time: points are [Date, value], or [Date, value, value] for two lines on one
+// scale. opts.lines then names them, and opts.value(value, n) is told which line it is for.
 function trend(box, name, points, opts) {
   box.textContent = "";
   if (points.length < 2) { noChart(box, "Not enough history yet: a point is added after every hourly sync."); return; }
   var lo = Infinity, hi = -Infinity;
-  points.forEach(function (p) { lo = Math.min(lo, p[1]); hi = Math.max(hi, p[1]); });
+  points.forEach(function (p) { p.slice(1).forEach(function (v) { lo = Math.min(lo, v); hi = Math.max(hi, v); }); });
   var pad = (hi - lo) * 0.1 || Math.max(1, hi * 0.05), w0 = Math.max(240, box.clientWidth);
   var t0 = points[0][0].getTime(), t1 = points[points.length - 1][0].getTime();
   var xs = function (t) { return PAD.left + (t - t0) / (t1 - t0) * (w0 - PAD.left - PAD.right); };
@@ -241,25 +247,44 @@ function trend(box, name, points, opts) {
   var yt = ticks(Math.max(0, lo - pad), hi + pad, opts.bytes);
   var f = frame(box, name, yt, opts.bytes ? sizeAxis(yt) : opts.axis,
     [[PAD.left, at(points[0][0]), "start"], [w0 - PAD.right, at(points[points.length - 1][0]), "end"]]);
-  var xy = points.map(function (p) { return [xs(p[0].getTime()), f.y(p[1])]; });
-  var line = xy.map(function (q, i) { return (i ? "L" : "M") + q[0].toFixed(1) + "," + q[1].toFixed(1); }).join("");
-  f.root.append(svg("path", { class: "wash", d: line + "L" + xy[xy.length - 1][0] + "," + f.base + "L" + xy[0][0] + "," + f.base + "Z" }));
+  var lines = points[0].slice(1).map(function (_, n) {
+    return points.map(function (p) { return [xs(p[0].getTime()), f.y(p[n + 1])]; });
+  });
+  var xy = lines[0], newest = points[points.length - 1];
+  var paths = lines.map(function (l) {
+    return l.map(function (q, i) { return (i ? "L" : "M") + q[0].toFixed(1) + "," + q[1].toFixed(1); }).join("");
+  });
+  if (lines.length === 1)
+    f.root.append(svg("path", { class: "wash", d: paths[0] + "L" + xy[xy.length - 1][0] + "," + f.base + "L" + xy[0][0] + "," + f.base + "Z" }));
   var cross = svg("line", { class: "cross", y1: PAD.top, y2: f.base, visibility: "hidden" });
-  f.root.append(cross, svg("path", { class: "trend", d: line }));
-  var end = svg("circle", { class: "dot", r: 4, cx: xy[xy.length - 1][0], cy: xy[xy.length - 1][1] });
-  var dot = svg("circle", { class: "dot", r: 4, visibility: "hidden" });
-  f.root.append(end, dot);
+  f.root.append(cross);
+  var second = function (n) { return n ? " second" : ""; };
+  paths.forEach(function (d, n) { f.root.append(svg("path", { class: "trend" + second(n), d: d })); });
+  lines.forEach(function (l, n) {
+    f.root.append(svg("circle", { class: "dot" + second(n), r: 4, cx: l[l.length - 1][0], cy: l[l.length - 1][1] }));
+  });
+  var dots = lines.map(function (l, n) { return svg("circle", { class: "dot" + second(n), r: 4, visibility: "hidden" }); });
+  dots.forEach(function (d) { f.root.append(d); });
+  if (opts.lines) {
+    var legend = el("p", { class: "legend" });
+    opts.lines.forEach(function (l, n) { legend.append(el("span", { class: second(n).trim() || null, text: l + ": " + num(newest[n + 1]) })); });
+    box.append(legend);
+  }
   interact(f.root, points.length, function (x) {
     var px = x / box.clientWidth * f.w, best = 0;
     xy.forEach(function (q, i) { if (Math.abs(q[0] - px) < Math.abs(xy[best][0] - px)) best = i; });
     return best;
   }, function (i) {
     cross.setAttribute("x1", xy[i][0]); cross.setAttribute("x2", xy[i][0]); cross.setAttribute("visibility", "visible");
-    dot.setAttribute("cx", xy[i][0]); dot.setAttribute("cy", xy[i][1]); dot.setAttribute("visibility", "visible");
-    return [dot, opts.value(points[i][1]), at(points[i][0]) + " " + zone(points[i][0])];
-  }, function () { cross.setAttribute("visibility", "hidden"); dot.setAttribute("visibility", "hidden"); });
+    dots.forEach(function (d, n) {
+      d.setAttribute("cx", lines[n][i][0]); d.setAttribute("cy", lines[n][i][1]); d.setAttribute("visibility", "visible");
+    });
+    return [dots[0], points[i].slice(1).map(opts.value).join(" · "), at(points[i][0]) + " " + zone(points[i][0])];
+  }, function () { cross.setAttribute("visibility", "hidden"); dots.forEach(function (d) { d.setAttribute("visibility", "hidden"); }); });
   box.append(f.root);
-  table(box, ["Day", opts.head], points.map(function (p) { return [at(p[0]), opts.value(p[1])]; }));
+  table(box, ["Day"].concat(opts.lines || opts.head), points.map(function (p) {
+    return [at(p[0])].concat(p.slice(1).map(opts.lines ? num : opts.value));
+  }));
 }
 
 // Bars like the git hosts list: a label, a number and a bar for each
@@ -283,7 +308,7 @@ function lastDays() { return DAYS === 1 ? "the last 24 hours" : "the last " + DA
 function charts() {
   var h = data.history || {}, now = new Date(date(data.generated).getTime());
   var from = now.getTime() - DAYS * 86400000;
-  ["repos-hint", "size-hint"].forEach(function (id) {
+  ["repos-hint", "size-hint", "blocked-hint"].forEach(function (id) {
     var p = document.getElementById(id);
     p.textContent = p.textContent.replace(/, over .*$/, ", over " + lastDays() + ".");
   });
@@ -348,6 +373,12 @@ function charts() {
   trend(document.getElementById("size-chart"), "Size mirrored", growth.filter(function (g) { return g[2] != null; })
     .map(function (g) { return [g[0], g[2]]; }), { bytes: true, axis: size, head: "Size", value: size });
 
+  trend(document.getElementById("blocked-chart"), "Blocked repos and owners", (h.blocked || [])
+    .filter(function (b) { return b[0] * 1000 >= from; }).map(function (b) { return [date(b[0]), b[1], b[2]]; }), {
+    axis: compact, lines: ["Blocked repos", "Blocked owners"],
+    value: function (v, n) { return n ? count(v, "owner", "owners") : count(v, "repo", "repos"); }
+  });
+
   bars("ages", data.ages, function (a) { return a.label; }, function (a) { return a.repos; }, "Nothing yet.");
   bars("sizes", data.sizes, function (a) { return a.label; }, function (a) { return a.repos; }, "No sizes yet: the sync measures each repo.");
 }
@@ -371,7 +402,7 @@ function show() {
   up.title = "Made " + stamp(gen) + ", after each hourly sync";
 
   // Tiles
-  var run = d.sync && d.sync.run;
+  var run = d.sync && d.sync.run, why = " (the list and the reasons are at /blocklist.txt)";
   var tiles = [
     [num(c.repos), "repositories", c.listed != null && c.listed !== c.repos ? num(c.listed) + " listed to mirror" : null],
     [size(s.code != null ? s.code + (s.releases || 0) : null), s.releases ? "mirrored, code + releases" : "mirrored",
@@ -380,8 +411,10 @@ function show() {
     [d.sync && d.sync.last ? ago(date(d.sync.last)) : "–", "last sync", d.sync && d.sync.last ? stamp(date(d.sync.last)) : null],
     [run ? num(run.failed) : "–", "failed in the last sync", "Repos the last sync could not update. Many git hosts are often down for a while; they are tried again every hour.", run && run.failed ? "bad" : null],
     [num(c.gone), "inaccessible on their git host", num(c.preserved) + " of them were backed up before that and are still here"],
-    c.blocked != null ? [num(c.blocked), "blocked", "Repos this mirror refuses to mirror (the list and the reasons are at /blocklist.txt)" +
-      (c.blocked_wild ? ". " + count(c.blocked_wild, "entry covers", "entries cover") + " many repos at once (a * in the name)" : "")] : null,
+    // Not in data.json written before these were counted: shown after the next hourly run
+    c.blocked_repos != null ? [num(c.blocked_repos), "blocked repos", "Repos blocked by name, never mirrored here" + why] : null,
+    c.blocked_owners != null ? [num(c.blocked_owners), "blocked owners", "Users and organizations whose repos are all blocked" + why] : null,
+    c.blocked_hosts != null ? [num(c.blocked_hosts), "blocked git hosts", "Git hosts whose repos are all blocked" + why] : null,
     [num(c.owners), "owners"],
     [num(c.hosts != null ? c.hosts : (d.hosts || []).length), "git hosts watched", "Hosts the listed repos come from"],
     [num(c.branches), "branches"],
