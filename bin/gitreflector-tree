@@ -4,6 +4,8 @@
   gitreflector-tree            # run by gitreflector-publish.service after the sync
   gitreflector-tree --force    # rebuild every file, even when nothing changed
                                # (also when $STATE_DIR/tree/force exists: update.sh --refresh)
+                               # What a run has read is saved as it goes: one that is stopped,
+                               # or has read for 4 hours, is carried on by the next
   gitreflector-tree --pages    # only refresh the pages and scripts (after an update)
   gitreflector-tree --sections # only regroup cgit by categories.txt (gitreflector-admin
                                # categories import runs it); the tree view follows at the
@@ -53,13 +55,21 @@ import time
 import urllib.error
 import urllib.request
 from collections import Counter
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
 ENV = {**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0", "GIT_NO_LAZY_FETCH": "1",
        "GIT_CONFIG_NOSYSTEM": "1", "LC_ALL": "C"}
-MAX_FILES, MAX_BODY, BATCH = 300, 20_000, 4000
+MAX_FILES, MAX_BODY = 300, 20_000
+# Reading what commits changed: commits per git log (saved after each), how many run at once
+# (TREE_JOBS), seconds git may spend on one commit, and seconds one run reads for: less than
+# the publish service may take (TimeoutStartSec), so the stats after it are still written
+BATCH, JOBS, STALL, READ_FOR = 200, 2, 600, 4 * 3600
+# Files over this size are counted as binary (no line counts), so a huge data file can't
+# take all the memory, TREE_JOBS times over
+BIG_FILE = "50m"
 EMAIL = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)*\.[A-Za-z]{2,}")
 IN_BRACKETS = re.compile(r"[ \t]*<\s*" + EMAIL.pattern + r"\s*>")
 CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
@@ -146,7 +156,7 @@ def dur(s):
 # A build can take hours on a big site: each step logs how long it took when it ends, and
 # a "still ..." line every minute while it runs, so the log shows where the time goes.
 # Steps that know how much there is to do also say how far they are (see progress).
-STEP = {"name": None, "since": 0.0, "at": None}
+STEP = {"name": None, "since": 0.0, "at": None, "busy": {}}   # busy: {first commit of a batch being read: its mirror}
 
 
 def phase(name):
@@ -173,7 +183,8 @@ def how_far(at, before):
     if done >= len(items):
         return text
     if before and before[1] is items and before[0] == done:
-        return f"{text}, none since the last line, busy with {items[done]}"
+        now = [f"{p.parent.name}/{p.name} from {h[:12]}" for h, p in list(STEP["busy"].items())]
+        return f"{text}, none since the last line, busy with {', '.join(now) or items[done]}"
     if done:
         text += f", about {dur((time.time() - began) / done * (len(items) - done))} left at this pace"
     return text
@@ -218,7 +229,7 @@ def config():
     path = os.environ.get("GITREFLECTOR_CONFIG", "/etc/gitreflector/config.env")
     names = ["MIRROR_ROOT", "STATE_DIR", "TREE_ROOT", "TREE_ASSETS", "CGIT_URL", "TORRENT_ROOT",
              "CATEGORIES", "MILESTONES", "NEWS", "DOMAIN", "SCHEME", "ARCHIVE_ROOT",
-             "GITHUB_API", "GITHUB_TOKEN_FILE"]
+             "GITHUB_API", "GITHUB_TOKEN_FILE", "TREE", "TREE_JOBS"]
     script = 'set -a; . "$1" >/dev/null; shift; for n; do printf "%s=%s\\0" "$n" "${!n}"; done'
     bash = shutil.which("bash") or "bash"  # by PATH: on Windows, System32 would otherwise win
     out = subprocess.run([bash, "-c", script, "config", path, *names], capture_output=True, check=True).stdout
@@ -227,6 +238,8 @@ def config():
     state = Path(c.get("STATE_DIR") or "/var/lib/gitreflector")
     return {
         "mirrors": Path(c.get("MIRROR_ROOT") or "/srv/git/mirrors"),
+        "on": (c.get("TREE") or "1").strip() != "0",
+        "jobs": max(1, int(c["TREE_JOBS"])) if (c.get("TREE_JOBS") or "").strip().isdigit() else JOBS,
         "work": state / "tree",
         "gone": state / "gone",
         "events": state / "events.tsv",
@@ -299,41 +312,6 @@ class Git:
         if check and p.returncode:
             raise RuntimeError(f"git {args[0]}: {p.stderr.decode('utf-8', 'replace').strip()[-300:]}")
         return p.stdout.decode("utf-8", "replace")
-
-    def per_commit(self, *args, oids):
-        """The output of a git log that reads the commits in `oids` from stdin and starts
-        each with \\x01, one batch at a time. Git writes a commit out as soon as it is done
-        with it, so counting them as they arrive tells the log how far it is."""
-        for i in range(0, len(oids), BATCH):
-            progress(i, oids, "commits")
-            batch, seen, out = oids[i:i + BATCH], 0, []
-            with tempfile.TemporaryFile() as asked, tempfile.TemporaryFile() as err:
-                asked.write(("\n".join(batch) + "\n").encode())
-                asked.seek(0)
-                cmd = ["git", "--git-dir", str(self.path), "-c", "core.quotePath=false", "-c", "gc.auto=0",
-                       "-c", "core.longpaths=true", *args]
-                with subprocess.Popen(cmd, env=ENV, stdin=asked, stdout=subprocess.PIPE, stderr=err) as p:
-                    late = threading.Event()
-                    timer = threading.Timer(3600, lambda: (late.set(), p.kill()))
-                    timer.daemon = True
-                    timer.start()
-                    try:
-                        while chunk := p.stdout.read1(1 << 16):
-                            out.append(chunk)
-                            seen += chunk.count(b"\x01")
-                            progress(i + min(seen, len(batch)), oids, "commits")
-                    except BaseException:
-                        p.kill()
-                        raise
-                    finally:
-                        timer.cancel()
-                if late.is_set():
-                    raise RuntimeError(f"git {args[0]}: gave up after an hour on one batch of {len(batch)} commits")
-                if p.returncode:
-                    err.seek(0)
-                    raise RuntimeError(f"git {args[0]}: {err.read().decode('utf-8', 'replace').strip()[-300:]}")
-            yield b"".join(out).decode("utf-8", "replace")
-        progress(len(oids), oids, "commits")
 
     def ok(self, *args):
         return subprocess.run(["git", "--git-dir", str(self.path), "-c", "core.longpaths=true", *args], env=ENV, capture_output=True).returncode == 0
@@ -1020,67 +998,315 @@ def read_commits(git, tips):
     return out
 
 
-def read_files(git, oids):
-    """{commit: [count, added, deleted, first files]}, against the first parent."""
+# --- Reading what each commit changed --------------------------------------------
+# On a big site this takes many hours, longer than one publish run may. So commits are read
+# a few at a time, each batch is saved as soon as it is read, and the next run carries on.
+
+class Paused(Exception):
+    """This run has read for long enough. What it read is saved."""
+
+
+class Stalled(Exception):
+    """Git wrote nothing for STALL seconds. args[0]: what it wrote before that."""
+
+
+def saved(path):
+    """What an unfinished build saved: {commit: details}."""
     out = {}
-    for raw in git.per_commit("log", "--no-walk=unsorted", "-z", "--numstat", "--diff-merges=first-parent", "--no-renames",
-                              "--no-ext-diff", "--no-textconv", "--no-show-signature", "--stdin",
-                              "--format=tformat:%x01%H", oids=oids):
-        cur = None
-        for token in raw.split("\0"):
-            token = token.lstrip("\n")
-            if token.startswith("\x01"):
-                cur = out.setdefault(token[1:41], [0, 0, 0, []])
-                token = token[41:].lstrip("\n")
-            if not token or cur is None:
-                continue
-            add, rem, path = token.split("\t", 2)
-            add, rem = (None if n == "-" else int(n) for n in (add, rem))
-            cur[0] += 1
-            cur[1] += add or 0
-            cur[2] += rem or 0
-            if len(cur[3]) < MAX_FILES:
-                cur[3].append([clean(path), add, rem])
+    try:
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                try:
+                    h, d = json.loads(line)
+                    out[h] = d
+                except (ValueError, TypeError):
+                    pass   # half written when the run was stopped
+    except OSError:
+        pass
     return out
 
 
-def line_counts(git, work, oids):
+def save(path, rows):
+    """Adds {commit: details} to the file saved() reads."""
+    with open(path, "a", encoding="utf-8", newline="\n") as f:
+        # The line break comes first too, so a line cut short earlier can't spoil this one
+        f.write("\n" + "".join(json.dumps(r, ensure_ascii=False, separators=(",", ":")) + "\n" for r in rows.items()))
+
+
+def homes(mirrors, tips, commits, at):
+    """{commit: the mirror to read it from}. Git is much faster in one mirror than in the
+    hub, where it may have to look for each object in every mirror's packs."""
+    out = {}
+    for r, stack in tips.items():
+        if r not in mirrors:
+            continue
+        stack = [h for h in stack if h in at]
+        while stack:
+            h = stack.pop()
+            if h not in out:
+                out[h] = mirrors[r]
+                stack.extend(p for p in commits[at[h]]["p"] if p in at)
+    return out
+
+
+def ask_git(path, args, oids):
+    """The output of a git log that reads the commits in `oids` from stdin, in that order.
+    Git writes a commit out as soon as it is done with it, so a long silence means one
+    commit is taking that long: then git is stopped (Stalled)."""
+    cmd = ["git", "--no-replace-objects", "--git-dir", str(path), "-c", "core.quotePath=false", "-c", "gc.auto=0",
+           "-c", "core.longpaths=true", "-c", "attr.tree=refs/none", "-c", f"core.bigFileThreshold={BIG_FILE}", *args]
+    out = []
+    with tempfile.TemporaryFile() as asked, tempfile.TemporaryFile() as err:
+        asked.write(("\n".join(oids) + "\n").encode())
+        asked.seek(0)
+        with subprocess.Popen(cmd, env=ENV, stdin=asked, stdout=subprocess.PIPE, stderr=err) as p:
+            heard, over, late = [time.monotonic()], threading.Event(), threading.Event()
+
+            def watch():
+                while not over.wait(min(STALL / 4, 15)):
+                    if time.monotonic() - heard[0] > STALL:
+                        late.set()
+                        p.kill()
+                        return
+
+            threading.Thread(target=watch, daemon=True).start()
+            try:
+                while chunk := p.stdout.read1(1 << 16):
+                    out.append(chunk)
+                    heard[0] = time.monotonic()
+            except BaseException:
+                p.kill()
+                raise
+            finally:
+                over.set()
+        raw = b"".join(out).decode("utf-8", "replace")
+        if late.is_set():
+            raise Stalled(raw)
+        if p.returncode:
+            err.seek(0)
+            raise RuntimeError(f"git {args[0]}: {err.read().decode('utf-8', 'replace').strip()[-300:]}")
+    return raw
+
+
+def read_all(hub, home, args, parse, oids, keep, since):
+    """Reads `oids` with git log, TREE_JOBS batches at once, and hands what parse() makes of
+    each batch to keep(), {commit: details}. A commit git spends over STALL seconds on is
+    put aside and tried once more at the end, alone, in case the server was just busy.
+    Returns the commits that failed both times. Raises Paused READ_FOR seconds after `since`."""
+    by_home = {}
+    for h in oids:
+        by_home.setdefault(home.get(h, hub), []).append(h)
+    batches = [(p, v[i:i + BATCH]) for p, v in by_home.items() for i in range(0, len(v), BATCH)]
+    aside, done = [], 0
+
+    def one(path, batch):
+        """(what was read, the commit git stalled on or None, the ones after it)"""
+        STEP["busy"][batch[0]] = path
+        try:
+            try:
+                raw = ask_git(path, args, batch)
+            except RuntimeError:
+                if path == hub:
+                    raise
+                # The mirror was moved or repacked meanwhile: the hub may find it in another one
+                raw = ask_git(hub, args, batch)
+            return parse(raw), None, []
+        except Stalled as e:
+            raw = e.args[0]
+            if not raw.endswith("\0"):   # stopped in the middle of a commit
+                raw = raw[:max(raw.rfind("\x01"), 0)]
+            got = parse(raw)
+            stuck = next((i for i, h in enumerate(batch) if h not in got), None)
+            return (got, None, []) if stuck is None else (got, batch[stuck], batch[stuck + 1:])
+        finally:
+            STEP["busy"].pop(batch[0], None)
+
+    def rounds(todo, on_stall):
+        nonlocal done
+        with ThreadPoolExecutor(JOBS) as pool:
+            going = {}
+            try:
+                while todo or going:
+                    late = time.time() - since > READ_FOR
+                    while todo and len(going) < JOBS and not late:
+                        path, batch = todo.pop()
+                        going[pool.submit(one, path, batch)] = path
+                    if not going:
+                        raise Paused
+                    for f in wait(going, return_when=FIRST_COMPLETED)[0]:
+                        path = going.pop(f)
+                        got, stuck, rest = f.result()
+                        if got:
+                            keep(got)
+                        done += len(got)
+                        progress(done, oids, "commits")
+                        if stuck:
+                            on_stall(path, stuck)
+                        if rest:
+                            todo.append((path, rest))
+            except BaseException:
+                pool.shutdown(wait=False, cancel_futures=True)
+                raise
+
+    def put_aside(path, h):
+        log(f"commit {h} ({path.parent.name}/{path.name}): git took over {dur(STALL)}, trying it again at the end")
+        aside.append((path, [h]))
+
+    progress(0, oids, "commits")
+    rounds(batches[::-1], put_aside)
+    failed = []
+    rounds(aside[:], lambda path, h: failed.append(h))
+    return failed
+
+
+def parse_files(raw):
+    """{commit: ([count, added, deleted, first files], author name, email, could have a
+    rename)}, against the first parent."""
+    out, cur, head, gone, new = {}, None, None, False, False
+
+    def close():
+        if cur is not None:
+            out[head[0]] = (cur, head[1], head[2], gone and new)
+
+    for token in raw.split("\0"):
+        token = token.lstrip("\n")
+        if token.startswith("\x01"):
+            close()
+            text, _, token = token[1:].rpartition("\x02")
+            head = (text.split("\x02") + ["", ""])[:3]
+            cur, gone, new = [0, 0, 0, []], False, False
+            token = token.lstrip("\n")
+        if not token or cur is None:
+            continue
+        add, rem, path = token.split("\t", 2)
+        add, rem = (None if n == "-" else int(n) for n in (add, rem))
+        cur[0] += 1
+        cur[1] += add or 0
+        cur[2] += rem or 0
+        # A rename shows here as one file that only lost lines and one that only gained some
+        gone |= bool(rem and not add)
+        new |= bool(add and not rem)
+        if len(cur[3]) < MAX_FILES:
+            cur[3].append([clean(path), add, rem])
+    close()
+    return out
+
+
+def parse_lines(raw):
+    """{commit: [added, removed, author name, author email]}"""
+    out, cur, tokens = {}, None, iter(raw.split("\0"))
+    for t in tokens:
+        t = t.lstrip("\n")
+        if t.startswith("\x01"):
+            head, _, t = t[1:].rpartition("\x02")
+            h, name, mail = (head.split("\x02") + ["", ""])[:3]
+            cur = out[h] = [0, 0, name, mail]
+            t = t.lstrip("\n")
+        if not t or cur is None:
+            continue
+        add, rem, path = t.split("\t", 2)
+        cur[0] += 0 if add == "-" else int(add)
+        cur[1] += 0 if rem == "-" else int(rem)
+        if not path:  # a rename: the old and new names follow
+            next(tokens, None)
+            next(tokens, None)
+    return out
+
+
+LOG = ("log", "--no-walk=unsorted", "--stdin", "-z", "--numstat", "--root", "--no-ext-diff", "--no-textconv",
+       "--no-show-signature", "--format=tformat:%x01%H%x02%an%x02%ae%x02")
+
+
+def skip(work, failed):
+    """Notes commits whose changes can't be read in time: they count as empty, and only a
+    build with --force tries them again."""
+    if failed:
+        log(f"WARN {len(failed)} {'commit takes' if len(failed) == 1 else 'commits take'} too long to read, shown without "
+            f"files or line counts: {', '.join(failed[:5])}{', ...' if len(failed) > 5 else ''}")
+        with open(work / "skipped", "a", encoding="utf-8", newline="\n") as f:
+            f.writelines(h + "\n" for h in failed)
+
+
+def read_files(git, work, home, commits, oids, since):
+    """{commit: [count, added, deleted, first files]}, against the first parent. Saves the
+    line counts of these commits too, where they can be told from the same output."""
+    out = saved(work / "files.partial")
+    need = [o for o in oids if o not in out]
+    if len(need) < len(oids):
+        log(f"{len(oids) - len(need)} commits were read by an earlier run, {len(need)} to go")
+    merges = {c["h"] for c in commits if len(c["p"]) > 1}
+
+    def keep(got):
+        # Lines first: a commit whose files are saved is not read here again
+        save(work / "lines.partial", {h: [0, 0, name, mail] if h in merges else [d[1], d[2], name, mail]
+                                      for h, (d, name, mail, renamed) in got.items() if h in merges or not renamed})
+        rows = {h: g[0] for h, g in got.items()}
+        save(work / "files.partial", rows)
+        out.update(rows)
+
+    failed = read_all(git.path, home, (*LOG, "--diff-merges=first-parent", "--no-renames"), parse_files, need, keep, since)
+    empty = {h: [0, 0, 0, []] for h in failed}
+    if failed:
+        # Nor is it worth waiting for them again to count lines
+        names = {c["h"]: c["an"] for c in commits}
+        save(work / "lines.partial", {h: [0, 0, names[h], ""] for h in failed})
+        save(work / "files.partial", empty)
+        skip(work, failed)
+    return {**{o: out[o] for o in oids if o in out}, **empty}
+
+
+def line_counts(git, work, home, oids, since):
     """{commit: (added, removed, author name, author email)}, cached in work/linestats.json.
     Merges count as 0: their lines belong to the merged commits. Moves count only changed lines."""
-    f = work / "linestats.json"
+    f, partial = work / "linestats.json", work / "lines.partial"
     try:
         d = json.loads(f.read_text("utf-8"))
         stats = {h: (a, r, d["names"][n], d["mails"][m]) for h, (a, r, n, m) in d["commits"].items()} if d["v"] == 1 else {}
     except (OSError, ValueError, KeyError, IndexError):
         stats = {}
+    old = sum(o in stats for o in oids)
+    fresh = saved(partial)
+    stats.update(fresh)
     need = [o for o in oids if o not in stats]
-    for raw in git.per_commit("log", "--no-walk=unsorted", "--stdin", "-z", "--numstat", "-M", "--no-ext-diff",
-                              "--no-textconv", "--no-show-signature", "--format=tformat:%x01%H%x02%an%x02%ae%x02",
-                              oids=need):
-        cur, tokens = None, iter(raw.split("\0"))
-        for t in tokens:
-            t = t.lstrip("\n")
-            if t.startswith("\x01"):
-                head, _, t = t[1:].rpartition("\x02")
-                h, name, mail = (head.split("\x02") + ["", ""])[:3]
-                cur = stats[h] = [0, 0, name, mail]
-                t = t.lstrip("\n")
-            if not t or cur is None:
-                continue
-            add, rem, path = t.split("\t", 2)
-            cur[0] += 0 if add == "-" else int(add)
-            cur[1] += 0 if rem == "-" else int(rem)
-            if not path:  # a rename: the old and new names follow
-                next(tokens, None)
-                next(tokens, None)
-    for o in need:  # git gave nothing back for it (should not happen): count it as empty
+
+    def keep(got):
+        save(partial, got)
+        stats.update(got)
+
+    failed = read_all(git.path, home, (*LOG, "-M"), parse_lines, need, keep, since)
+    skip(work, failed)
+    for o in need:  # given up on, or git gave nothing back for it: count it as empty
         stats.setdefault(o, (0, 0, "", ""))
-    if need:
+    if need or fresh:
         names, mails = {}, {}
         packed = {h: [a, r, names.setdefault(n, len(names)), mails.setdefault(m, len(mails))]
                   for h, (a, r, n, m) in stats.items()}
         write_json(f, {"v": 1, "names": list(names), "mails": list(mails), "commits": packed})
-    return stats, len(need)
+        partial.unlink(missing_ok=True)
+    return stats, len(oids) - old
+
+
+def forget_skipped(work, cached):
+    """--force: commits given up on before are read again."""
+    f = work / "skipped"
+    try:
+        again = set(f.read_text("utf-8").split())
+    except OSError:
+        return
+    for h in again:
+        cached.pop(h, None)
+    try:
+        d = json.loads((work / "linestats.json").read_text("utf-8"))
+        d["commits"] = {h: v for h, v in d["commits"].items() if h not in again}
+        write_json(work / "linestats.json", d)
+    except (OSError, ValueError, KeyError):
+        pass
+    for name in ("files.partial", "lines.partial"):
+        have = saved(work / name)
+        if again & have.keys():
+            (work / name).unlink()
+            save(work / name, {h: v for h, v in have.items() if h not in again})
+    f.unlink()
 
 
 def assistant(name, mail):
@@ -1381,11 +1607,15 @@ def build(cfg, force=False):
     oids = [c["h"] for c in commits]
     phase(f"loading the last build's details of {len(commits)} commits")
     cached = old_shards(cfg["out"])
+    if force:
+        forget_skipped(cfg["work"], cached)
+    home = homes(mirrors, {r: [e["oid"] for e in branches[r] + archived[r]] for r in names}, commits, at)
+    reading = time.time()
     new_oids = [h for h in oids if h not in cached]
     phase(f"reading the files of {len(new_oids)} new {'commit' if len(new_oids) == 1 else 'commits'}")
-    files = read_files(git, new_oids)
+    files = read_files(git, cfg["work"], home, commits, new_oids, reading)
     phase("counting lines")
-    stats, new_lines = line_counts(git, cfg["work"], oids)
+    stats, new_lines = line_counts(git, cfg["work"], home, oids, reading)
     phase("grouping commits by person")
     who, folks, bots = people(stats, oids)
     write_json(cfg["work"] / "bots.json", bots)
@@ -1526,6 +1756,7 @@ def build(cfg, force=False):
             os.replace(p, dest)
     new.rmdir()
     stamp.write_text(fp + "\n")
+    (cfg["work"] / "files.partial").unlink(missing_ok=True)   # all in data/d/ now
     (cfg["work"] / "pages").write_text(page_hash(cfg) + "\n")
     size = sum(f.stat().st_size for f in out.rglob("*") if f.is_file())
     phase(None)
@@ -1549,6 +1780,11 @@ def main():
             return regroup(cfg)
         if "--cgit" in sys.argv[1:]:
             return cgit_only(cfg)
+        if not cfg["on"] and not force:
+            log("off (TREE=0 in config.env): the pages stay as they are; --force builds them once anyway")
+            return 0
+        global JOBS
+        JOBS = cfg["jobs"]
         # "update.sh --refresh" asks the next build to redo everything, once
         flag = cfg["work"] / "force"
         if flag.exists():
@@ -1563,6 +1799,11 @@ def main():
         if code == 0:
             flag.unlink(missing_ok=True)
         return code
+    except Paused:
+        done, items = STEP["at"][:2]
+        log(f"stopped {STEP['name']} after {dur(READ_FOR)}, {len(items) - done} left: what was read is saved, "
+            "and the next run carries on from there (the pages stay as they are until then)")
+        return 0
     except (RuntimeError, OSError, subprocess.SubprocessError, ValueError) as e:
         step = f" while {STEP['name']}" if STEP["name"] else ""
         log(f"FAILED{step}: {e}")

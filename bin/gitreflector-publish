@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The publish run (gitreflector-publish.service, started when each hourly sync ends):
 #   1. gitreflector-github   save releases, issues and repo info from the git hosts (the repo archive)
-#   2. gitreflector-tree     build the tree view, timeline and contributors pages
+#   2. gitreflector-tree     build the tree view, timeline and contributors pages (not with TREE=0)
 #   3. gitreflector-stats    write the stats page's data
 # in that order. Each step logs a line as it starts and as it ends (how long it took, and
 # its own last line), and a PUBLISH DONE banner with every step's result comes last, so
@@ -37,6 +37,9 @@ esac
 # The torrent is a step here only where it has no service of its own (Docker)
 TORRENT_UNIT=gitreflector-torrent.service
 steps=(github tree stats)
+CONFIG=${GITREFLECTOR_CONFIG:-/etc/gitreflector/config.env}
+# TREE=0: no tree view
+[ "$( (. "$CONFIG" >/dev/null 2>&1; printf '%s' "${TREE:-1}") )" != 0 ] || steps=(github stats)
 [ "$(systemctl show -p LoadState --value "$TORRENT_UNIT" 2>/dev/null)" = loaded ] || steps+=(torrent)
 declare -A what=(
     [github]="saving GitHub releases, issues and repo info"
@@ -51,7 +54,6 @@ trap 'rm -f "$out"' EXIT
 trap 'log "stopped during the ${cur:-?} step after $(dur $((SECONDS - started)))"; exit 143' TERM INT HUP
 
 # STATE_DIR from config.env, for the two files below
-CONFIG=${GITREFLECTOR_CONFIG:-/etc/gitreflector/config.env}
 STATE_DIR=$( (. "$CONFIG" >/dev/null 2>&1; printf '%s' "${STATE_DIR:-}") ) || STATE_DIR=""
 STATE_DIR=${STATE_DIR:-/var/lib/gitreflector}
 
