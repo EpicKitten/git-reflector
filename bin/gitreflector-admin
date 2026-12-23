@@ -120,7 +120,8 @@
   sudo gitreflector-admin log [-n N] [--since WHEN] [--no-follow]
                                                         more lines, or from a time ("today",
                                                         "1 hour ago", "2026-12-08 09:00"), or
-                                                        print them and stop
+                                                        print them and stop. In a terminal it is
+                                                        in colour: failures red, warnings yellow
 
 Categories show in the tree view and cgit after the next hourly build (or run
 sudo -u gitreflector gitreflector-tree). categories import regroups cgit straight away;
@@ -223,6 +224,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -3672,6 +3674,82 @@ LOG_UNITS = {"update": ["gitreflector-update"], "sync": ["gitreflector"], "publi
              "cloudflare": ["gitreflector-cloudflare"]}
 LOG_USAGE = "usage: gitreflector-admin log [sync|publish|torrent|update|firewall|cloudflare] [-n N] [--since WHEN] [--no-follow]"
 
+# The colours are added here, as the log is read, and never by the jobs, so what is stored
+# stays plain text for grep, docker logs and gitreflector-doctor, which reads it too.
+LOG_LINE = re.compile(r"(\S+ \S+ )([^\s:\[]+)((?:\[\d+\])?: )(.*)")   # time and host, program, pid, message
+LOG_HEAD = re.compile(r"(\d{4}-\d\d-\d\dT[\d:]+Z )?((?:tree|github|stats|publish|trim): )?(.*)")
+LOG_PROGRAMS = {"gitreflector-sync": "36", "gitreflector-tree": "35", "gitreflector-publish": "34",
+                "gitreflector-github": "94", "gitreflector-stats": "96", "gitreflector-torrent": "95",
+                "gitreflector-admin": "33", "gitreflector-add": "33", "update.sh": "32"}
+LOG_WORDS = {"FAIL": "1;31", "FAILED": "1;31", "BROKEN": "1;31", "STOP": "1;31", "WARN": "33", "GONE": "33",
+             "NEW": "32", "BACK": "32", "KEPT": "36", "MAIN": "36", "ALSO": "36", "SKIP": "2", "EMPTY": "2"}
+LOG_BAD = re.compile(r"Traceback \(|(\w+\.)*\w*(Error|Exception)\b|ERROR\b|(fatal|error): |✗"
+                     r"|(\[\d+/\d+\] )?[\w-]+:? +FAILED\b|\S+: (Failed with result|Main process exited)|Failed to start ")
+LOG_GOOD = re.compile(r"(sync|publish) done in |\[\d+/\d+\] [\w-]+: done in |published |updated to |✓")
+
+
+def log_colour(line):
+    """One line of journalctl -o short-iso, with colours."""
+    def paint(code, text):
+        return f"\033[{code}m{text}\033[0m" if code and text else text
+
+    m = LOG_LINE.fullmatch(line)
+    if not m:   # "-- Boot ... --", or the rest of a message of several lines
+        return paint("2", line) if line.startswith("-- ") else line
+    when, program, pid, message = m.groups()
+    stamp, step, text = LOG_HEAD.fullmatch(message).groups()
+    word = re.match(r"[A-Z]+(?= )", text)
+    code = LOG_WORDS.get(word[0]) if word else None
+    bare = text.lstrip()
+    if code in ("1;31", "2"):   # the whole line: one to see, or one to pass over
+        text = paint(code, text)
+    elif code:
+        text = paint(code, word[0]) + text[word.end():]
+    elif LOG_BAD.match(bare):
+        text = paint("1;31", text)
+    elif LOG_GOOD.match(bare):
+        text = paint("32", text)
+    elif bare.startswith("! "):
+        text = paint("33", text)
+    elif bare.startswith("==>"):
+        text = paint("1", text)
+    return (paint("2", when) + paint(LOG_PROGRAMS.get(program), program) + paint("2", pid + (stamp or ""))
+            + paint("2", step or "") + text)
+
+
+def log_in_colour(cmd, follow):
+    """Runs journalctl and prints its lines in colour, in less when they don't keep coming (as
+    journalctl does itself)."""
+    pager = None
+    if not follow:
+        signal.signal(signal.SIGINT, signal.SIG_IGN)   # Ctrl-C is less's to handle
+        if shutil.which("less"):
+            # LESSSECURE: no shell from less, which may be running as root
+            pager = subprocess.Popen(["less", "-FRSXMK"], stdin=subprocess.PIPE,
+                                     env={**os.environ, "LESSSECURE": "1", "LESSCHARSET": "utf-8"})
+    out = pager.stdin if pager else sys.stdout.buffer
+    journal = subprocess.Popen(cmd, stdout=subprocess.PIPE)
+    try:
+        for raw in journal.stdout:
+            out.write(log_colour(raw.decode("utf-8", "replace").rstrip("\n")).encode() + b"\n")
+            if follow:
+                out.flush()
+        out.flush()
+    except KeyboardInterrupt:
+        journal.terminate()
+        journal.wait()
+        return 130
+    except BrokenPipeError:   # less was closed before the end
+        journal.terminate()
+    if pager:
+        try:
+            pager.stdin.close()
+        except BrokenPipeError:
+            pass
+        pager.wait()
+    code = journal.wait()
+    return max(code, 0)   # below 0: stopped just above
+
 
 def cmd_log(_cfg, args):
     if not shutil.which("journalctl"):
@@ -3703,7 +3781,9 @@ def cmd_log(_cfg, args):
         cmd.append("-f")
     if os.geteuid() != 0:
         print("(not root: if this shows nothing, run it with sudo)", file=sys.stderr)
-    os.execvp(cmd[0], cmd)
+    if sys.stdout.isatty() and os.environ.get("TERM", "dumb") != "dumb" and not os.environ.get("NO_COLOR"):
+        return log_in_colour(cmd, follow)
+    os.execvp(cmd[0], cmd)   # to a file or a pipe: as journalctl writes it
 
 
 # --- kill: stop the sync now ----------------------------------------------------
