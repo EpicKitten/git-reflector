@@ -612,6 +612,14 @@ def fetch_source(url):
     return fetch(url)[0]
 
 
+def forge_public(r):
+    """Whether anyone can see this repo from a Forgejo or Gitea API. A token also sees private
+    and internal ones, and those of owners only logged-in users can see (visibility "limited"),
+    which the repo itself doesn't say. The mirror is public, so they are left out."""
+    owner = r.get("owner") if isinstance(r.get("owner"), dict) else {}
+    return not r.get("private") and not r.get("internal") and (owner.get("visibility") or "public") == "public"
+
+
 def forge_repos(address):
     """The public repos a Gitea or Forgejo page lists, read from the site's API so every page
     of the list counts: the whole site for its front page or /explore/repos (with its ?q=
@@ -651,8 +659,7 @@ def forge_repos(address):
         if not isinstance(batch, list) or not batch:
             break
         for r in batch:
-            # Public ones only: a token can see private and internal repos too, and the mirror is public
-            if isinstance(r, dict) and not r.get("private") and not r.get("internal") and isinstance(r.get("html_url"), str):
+            if isinstance(r, dict) and forge_public(r) and isinstance(r.get("html_url"), str):
                 found.append(r["html_url"])
         total = headers.get("X-Total-Count", "")
         if (total.isdigit() and len(found) >= int(total)) or len(found) >= cap:

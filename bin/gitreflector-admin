@@ -4482,7 +4482,10 @@ def cmd_screen(cfg, args):
 
 def token_site(text):
     """https://host for a host name or any address on it (http:// is kept), or None."""
-    u = urlsplit(text if "://" in text else "https://" + text)
+    try:
+        u = urlsplit(text if "://" in text else "https://" + text)
+    except ValueError:   # such as http://[x
+        return None
     host = u.netloc.rpartition("@")[2].lower()
     return f"{u.scheme}://{host}" if u.scheme in ("http", "https") and re.fullmatch(r"[a-z0-9.-]+(:[0-9]+)?", host) else None
 
