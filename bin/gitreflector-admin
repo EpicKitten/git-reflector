@@ -90,6 +90,15 @@
                                                         --yes doesn't)
   sudo gitreflector-admin unpack OWNER/REPO --block-source [--map FILE] [--apply] [--yes] [--wait]
                                                         the same, and block it too
+  sudo gitreflector-admin token                         the Forgejo and Gitea sites that have a
+                                                        token, and the ones in REPO_SOURCES without
+  sudo gitreflector-admin token HOST [--force]          add a site's token, or replace it: asks for
+                                                        it (or reads stdin), and tries it before
+                                                        saving (--force saves it anyway). HOST can
+                                                        be any address on the site
+  sudo gitreflector-admin token --sources               the same for each site in REPO_SOURCES
+                                                        that has none
+  sudo gitreflector-admin token HOST --remove           forget a site's token
   gitreflector-admin config                             every setting in config.env
   gitreflector-admin config KEY                         one setting: what it does and its value
   sudo gitreflector-admin config KEY on|off|toggle      turn a setting on or off (1 or 0)
@@ -204,8 +213,10 @@ are changed by running setup again, not here.
 import atexit
 import fcntl
 import fnmatch
+import getpass
 import gzip
 import hashlib
+import http.client
 import ipaddress
 import json
 import os
@@ -218,7 +229,9 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+import urllib.error
 import urllib.parse
+import urllib.request
 from urllib.parse import urlsplit
 
 SECTION = re.compile(r"\[([a-z][a-z0-9-]{0,30})\]\s*([^|]{1,40}?)\s*(?:\|\s*(\S{1,8}))?")
@@ -4467,9 +4480,156 @@ def cmd_screen(cfg, args):
     return cmd_block(cfg, ["-n"] if dry else [], given=chosen)
 
 
+def token_site(text):
+    """https://host for a host name or any address on it (http:// is kept), or None."""
+    try:
+        u = urlsplit(text if "://" in text else "https://" + text)
+    except ValueError:   # such as http://[x
+        return None
+    host = u.netloc.rpartition("@")[2].lower()
+    return f"{u.scheme}://{host}" if u.scheme in ("http", "https") and re.fullmatch(r"[a-z0-9.-]+(:[0-9]+)?", host) else None
+
+
+def try_token(site, token):
+    """(whether the site takes the token, what to say about it)."""
+    host = site.partition("://")[2]
+    for path, scope in (("repos/search", "read:repository"), ("repos/issues/search", "read:issue")):
+        req = urllib.request.Request(f"{site}/api/v1/{path}?limit=1", headers={"User-Agent": "git-reflector"})
+        req.add_unredirected_header("Authorization", f"token {token}")
+        try:
+            urllib.request.urlopen(req, timeout=20).close()
+        except urllib.error.HTTPError as e:
+            if e.code == 401:
+                return False, f"{host} refuses this token (expired or wrong)"
+            if e.code == 403 and scope == "read:issue":
+                return True, f"{host} takes it, but it lacks {scope}: the repo archive goes on without it"
+            if e.code == 403:
+                return False, f"{host} refuses this token: it needs {scope}"
+            if e.code == 429:
+                return True, f"{host} answers 429 (too many requests) for now, so it couldn't be tried"
+            return False, f"{host} answers HTTP {e.code}: is it a Forgejo or Gitea site?"
+        except (OSError, http.client.HTTPException) as e:
+            return False, f"{host} doesn't answer ({getattr(e, 'reason', None) or e})"
+    return True, f"{host} takes it"
+
+
+def save_token(cfg, path, parse, site, token):
+    """Puts the site's line in FORGE_TOKEN_FILE, or takes it out (token None). Other lines and
+    comments stay. A new file can be read by root and the service only."""
+    path = path.resolve()
+    lines = path.read_text("utf-8").splitlines() if path.exists() else ["# Tokens for Forgejo and Gitea sites, one \"host token\" line each"]
+    out, done = [], token is None
+    for line in lines:
+        if (parse(line) or ("",))[0] != site:
+            out.append(line)
+        elif not done:
+            out.append(f"{site.removeprefix('https://')} {token}")
+            done = True
+    if not done:
+        out.append(f"{site.removeprefix('https://')} {token}")
+    old = path.stat() if path.exists() else None
+    tmp = path.with_name(f".{path.name}.tmp")
+    tmp.unlink(missing_ok=True)
+    with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8", newline="\n") as f:
+        f.write("\n".join(out) + "\n")
+    if os.geteuid() == 0:
+        os.chown(tmp, old.st_uid if old else 0, old.st_gid if old else cfg["state"].stat().st_gid)
+    os.chmod(tmp, old.st_mode & 0o777 if old else 0o640)
+    os.replace(tmp, path)
+
+
+def cmd_token(cfg, args):
+    usage = "usage: gitreflector-admin token [HOST [--force | --remove] | --sources [--force]]"
+    flags, names = {a for a in args if a.startswith("-")}, [a for a in args if not a.startswith("-")]
+    if len(names) > 1:
+        die("don't put the token on the command line, where the shell's history keeps it: give only the host, and "
+            "paste the token when asked (or send it on stdin)\n" + usage, 2)
+    if flags - {"--force", "--remove", "--sources"} or "--sources" in flags and (names or "--remove" in flags) \
+            or "--sources" not in flags and flags and not names or {"--force", "--remove"} <= flags:
+        die(usage, 2)
+    add = load_add()
+    path = add.forge_token_file()
+    if path.exists() and not os.access(path, os.R_OK):
+        die(f"cannot read {path}: run it with sudo")
+    have = add.read_forge_tokens()
+    own = {"github.com", "www.github.com", add.github_settings()[1]}   # these have files of their own
+    gitlab = add.gitlab_settings()[1]
+    wanted = []   # sites in REPO_SOURCES that could be Forgejo or Gitea, and have no token
+    for src in cfg["sources"]:
+        site = token_site(src)
+        host = site and site.partition("://")[2]
+        if site and site not in have and site not in wanted and host not in own | gitlab | {"bitbucket.org", "raw.githubusercontent.com"}:
+            wanted.append(site)
+
+    if not args:
+        for site in sorted(have):
+            print(f"{site.removeprefix('https://')}  has a token")
+        for site in wanted:
+            print(f"{site.removeprefix('https://')}  in REPO_SOURCES, no token (only Forgejo and Gitea sites can use one)")
+        if not have and not wanted:
+            print(f"no tokens in {path}")
+        print("Add or replace one: sudo gitreflector-admin token HOST")
+        return 0
+
+    if "--sources" in flags:
+        sites = wanted
+        if not sites:
+            print("every site in REPO_SOURCES that could use one has a token")
+            return 0
+    else:
+        site = token_site(names[0])
+        if not site:
+            die(f"{names[0]} isn't a host name or an address (git.example.org)", 2)
+        host = site.partition("://")[2]
+        if "--remove" in flags:
+            if site not in have:
+                die(f"no token for {host} in {path}")
+            save_token(cfg, path, add.forge_token_line, site, None)
+            print(f"{host}: token removed. It still works on the site itself until it is deleted there")
+            return 0
+        if host in own:
+            die(f"{host}'s token goes in GITHUB_TOKEN_FILE, not here (see the README)")
+        if host in gitlab:
+            die(f"{host} is a GitLab site: its token goes in GITLAB_TOKEN_FILE, not here (see the README)")
+        sites = [site]
+
+    if not sys.stdin.isatty() and len(sites) > 1:
+        die("--sources asks for each token, so it needs a terminal")
+    failed = 0
+    for site in sites:
+        host = site.partition("://")[2]
+        if sys.stdin.isatty():
+            print(f"{host}: make a token under {site}/user/settings/applications with read:repository and read:issue,\n"
+                  "limited to public repos: whatever it can read is mirrored in public.")
+            try:
+                token = getpass.getpass(f"Token for {host} (not shown; Enter {'skips' if '--sources' in flags else 'stops'}): ").strip()
+            except (EOFError, KeyboardInterrupt):
+                print()
+                return 130
+        else:
+            token = sys.stdin.readline().strip()
+        if not token:
+            print(f"{host}: nothing changed")
+            failed += "--sources" not in flags
+            continue
+        if not re.fullmatch(r"[A-Za-z0-9._~+/=-]+", token):
+            print(f"{host}: that isn't a token (letters, digits and . _ ~ + / = - only); nothing changed", file=sys.stderr)
+            failed += 1
+            continue
+        good, why = try_token(site, token)
+        if not good and "--force" not in flags:
+            print(f"{why}. Nothing changed (--force saves it anyway)", file=sys.stderr)
+            failed += 1
+            continue
+        save_token(cfg, path, add.forge_token_line, site, token)
+        print(f"{why}. {'Replaced' if site in have else 'Saved'} in {path}; used from the next run on")
+    return 1 if failed else 0
+
+
 COMMANDS = {"categories": cmd_categories, "move": cmd_move, "unsorted": cmd_unsorted, "check": cmd_check, "banner": cmd_banner,
             "trim": cmd_trim, "attic": cmd_attic, "config": cmd_config, "block": cmd_block, "unblock": cmd_unblock,
-            "log": cmd_log, "kill": cmd_kill, "unpack": cmd_unpack, "screen": cmd_screen}
+            "log": cmd_log, "kill": cmd_kill, "unpack": cmd_unpack, "screen": cmd_screen,
+            "token": cmd_token}
 
 
 def main(argv):

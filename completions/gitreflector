@@ -141,6 +141,7 @@ _gr_admin() {
         _gr_add unblock "allow blocked repos again"
         _gr_add screen "run Repo Screening's rules over the repos already here"
         _gr_add unpack "split a mirror that bundles several projects into their own mirrors"
+        _gr_add token "add, replace or remove the token for a Forgejo or Gitea site"
         _gr_add config "show or change the settings in config.env"
         _gr_add kill "stop the hourly sync, publish run or torrent now"
         _gr_add log "one log of everything git-reflector runs"
@@ -248,6 +249,15 @@ _gr_admin() {
                 _gr_add --yes "don't ask before deleting the archive"
             fi
             if _gr_has --apply; then _gr_wait; fi ;;
+        token)
+            if [ "$COMP_CWORD" -eq 2 ]; then
+                _gr_add --sources "ask for a token for each site in REPO_SOURCES without one"
+            elif _gr_has --sources; then
+                _gr_add --force "save it even if the site doesn't take it"
+            elif [ "$COMP_CWORD" -eq 3 ]; then
+                _gr_add --remove "forget this site's token"
+                _gr_add --force "save it even if the site doesn't take it"
+            fi ;;
         config)
             if [ "$COMP_CWORD" -eq 2 ]; then
                 _gr_add --fill "add every setting config.env lacks, at its default"
