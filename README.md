@@ -620,7 +620,10 @@ issue lists and fork fetches, so a quiet log means it really is stuck.
 publish, torrent, firewall and Cloudflare jobs, in time order, each line marked with the program
 that wrote it. It shows the last 50 lines and follows; `-n N` shows more, `--since WHEN`
 starts from a time ("today", "1 hour ago"), `--no-follow` prints and stops, and `sync`,
-`publish`, `torrent` or `update` shows only that service. It reads the systemd journal (as root, or
+`publish`, `torrent` or `update` shows only that service. In a terminal it is in colour:
+failures red, warnings yellow, new repos and finished steps green, skipped repos dim, and each
+program's name in its own colour. Piped or saved to a file it is plain text, as it is with
+`sudo NO_COLOR=1 gitreflector-admin log`. It reads the systemd journal (as root, or
 a member of the `systemd-journal` group); in Docker use `docker logs -f` instead.
 
 To run the parts that usually skip:
