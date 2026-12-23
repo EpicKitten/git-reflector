@@ -28,6 +28,7 @@
 # - answers requests for names it doesn't serve (such as the bare IP address) with
 #   nothing, and keeps that up to date with the ports nginx listens on
 #   (tools/install-default-server.sh)
+# - installs gitreflector-backup and its service: the restic backup, off unless BACKUP=1
 # - security headers and HSTS on every page, Cloudflare's addresses (BEHIND_CLOUDFLARE),
 #   and systemd sandboxing for the hourly job and fcgiwrap (tools/install-security.sh)
 # - git-reflector's look for cgit (phone layout, dark mode, times, line links, copy
@@ -41,7 +42,7 @@ cd "$(dirname "$0")/.."   # repo root
 for f in systemd/gitreflector-update.service tools/install-security.sh tools/crawlers-inc.sh tools/install-anubis.sh tools/nginx-anubis.py nginx/security.inc bin/gitreflector-tree bin/gitreflector-github nginx/tree.inc nginx/download.inc tools/nginx-well-known.py tools/install-default-server.sh tools/cgit-sites.sh cgit/header.html nginx/home.inc archive/index.html stats/index.html stats/stats.js stats/stats.css tools/install-page.sh tools/progress.sh bin/gitreflector-stats bin/gitreflector-publish web/index.html tools/render-homepage.sh; do
     [ -f "$f" ] || { echo "ERROR: $f missing (run from the repo)"; exit 1; }
 done
-for f in systemd/gitreflector-publish.service systemd/gitreflector-torrent.service; do
+for f in systemd/gitreflector-publish.service systemd/gitreflector-torrent.service systemd/gitreflector-backup.service bin/gitreflector-backup; do
     [ -f "$f" ] || { echo "ERROR: $f missing (run from the repo)"; exit 1; }
 done
 CONFIG=/etc/gitreflector/config.env
@@ -104,7 +105,7 @@ for mode in "" --tools; do
         break
     fi
 done
-install -m 755 bin/gitreflector-sync bin/gitreflector-github bin/gitreflector-torrent bin/gitreflector-tree bin/gitreflector-stats bin/gitreflector-publish bin/gitreflector-doctor bin/gitreflector-add bin/gitreflector-admin bin/gitreflector-links /usr/local/bin/
+install -m 755 bin/gitreflector-sync bin/gitreflector-github bin/gitreflector-torrent bin/gitreflector-tree bin/gitreflector-stats bin/gitreflector-publish bin/gitreflector-backup bin/gitreflector-doctor bin/gitreflector-add bin/gitreflector-admin bin/gitreflector-links /usr/local/bin/
 # Tab completion for the commands above, with help text. Nothing needs it to work, so a
 # failure doesn't stop the update.
 tools/install-completion.sh || echo "!!  could not install tab completion (above); updating anyway"
@@ -492,6 +493,8 @@ sed "s|^ReadWritePaths=.*|ReadWritePaths=$rw|" systemd/gitreflector-publish.serv
 [ -f /etc/systemd/system/gitreflector-torrent.service ] ||
     echo "    the torrent now has a service of its own (gitreflector-torrent.service): the tree view and stats no longer wait for it"
 sed "s|^ReadWritePaths=.*|ReadWritePaths=$rw|" systemd/gitreflector-torrent.service > /etc/systemd/system/gitreflector-torrent.service
+# The restic backup, which the sync starts only with BACKUP=1 (off by default)
+install -m 644 systemd/gitreflector-backup.service /etc/systemd/system/gitreflector-backup.service
 systemctl daemon-reload
 
 # Headers on every page, HSTS, Cloudflare's addresses, and systemd sandboxing

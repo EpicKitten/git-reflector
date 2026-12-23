@@ -16,6 +16,8 @@ A minimal, read-only mirror of public repositories from any git host.
   tree, a timeline and a contributors table, with forks and merges between projects
 - **Repo archive** (`/archive/`): release files, issues, pull request discussions and
   forks, kept after the host loses them (from GitHub, Forgejo and Gitea, Codeberg included)
+- **Backups** (optional, off by default): the mirrors, repo archive and settings to a
+  [restic](https://restic.net/) repository every few hours
 - **Stats page** (`/stats/`): repo counts, sizes, blocked repos, owners and git hosts, the latest commit, repos added and
   removed most recently, the last sync and the busiest repos, with charts of new commits
   per day, failed repos per sync, repo count, size, and blocked repos and owners over the last 7 days (`STATS_CHART_DAYS`), how recent each
@@ -25,7 +27,7 @@ There is no database and no build step. Only nginx runs all the time; everything
 is systemd oneshots: the hourly sync (`gitreflector.service`), then the repo archive,
 tree view and stats (`gitreflector-publish.service`), and once a day the torrent
 (`gitreflector-torrent.service`). The last two run beside the next sync instead of
-holding it up.
+holding it up, and so does the optional backup (`gitreflector-backup.service`).
 
 > **100% vibecoded.** Every line of git-reflector, its code, pages and docs, was written
 > by an AI (Claude) from plain-language requests. Read it before you trust it with
@@ -540,6 +542,13 @@ already there, even an empty or commented-out one, and leaves `DOMAIN` and `SCHE
 | **Stats page** | | |
 | `STATS_HISTORY_DAYS` | `365` | days of history the stats page keeps (1 to 3650); lowering it deletes the older history |
 | `STATS_CHART_DAYS` | `7` | days the stats page's charts show (1 to 365, no more than `STATS_HISTORY_DAYS`); over 7, failed repos are shown per day |
+| **Backups** | | |
+| `BACKUP` | `0` | `1` = back up this server with restic after a sync (see [Backups](#backups)) |
+| `BACKUP_EVERY_HOURS` | `6` | hours between backups, from midnight UTC |
+| `BACKUP_PATHS` | empty | what to back up (space-separated); empty = `/etc/gitreflector`, the mirrors, the repo archive and `STATE_DIR`; `/` = the whole server |
+| `BACKUP_EXCLUDES` | empty | more paths or patterns to leave out (space-separated) |
+| `BACKUP_PRUNE` | `1` | forget and prune old snapshots after each backup; `0` for a repository this server may only add to |
+| `BACKUP_KEEP_HOURLY`, `BACKUP_KEEP_DAILY`, `BACKUP_KEEP_WEEKLY`, `BACKUP_KEEP_MONTHLY` | `24`, `14`, `8`, `12` | how many hourly, daily, weekly and monthly snapshots to keep |
 | **Updates** | | |
 | `AUTO_UPDATE` | `1` | update git-reflector from its repository before every sync |
 | `DOCTOR_BEFORE_UPDATE` | `1` | run `gitreflector-doctor --quick` before each update and log what it finds (never stops the update) |
@@ -555,7 +564,8 @@ $ sudo gitreflector-admin kill <Tab><Tab>
 sync     the hourly sync (the default)
 publish  the publish run: archive, tree view, stats
 torrent  the snapshot torrent
-all      all three
+backup   the restic backup
+all      all of them
 --force  even while trim --auto is moving or deleting mirrors
 ```
 
@@ -571,7 +581,7 @@ sudo systemctl start --no-block gitreflector.service       # the hourly run, now
 sudo gitreflector-admin log                                # follow it: every service in one log
 sudo gitreflector-admin log publish --since today          # one service, from a time, then follow
 sudo gitreflector-admin kill                               # stop the sync now, and all it started
-sudo gitreflector-admin kill all                           # ... and the publish run and torrent
+sudo gitreflector-admin kill all                           # ... and the publish run, torrent and backup
 systemctl list-timers gitreflector.timer                   # next run
 sudo gitreflector-doctor                                   # what is wrong, and how to fix it
 sudo gitreflector-doctor --quick                           # only: are the basic files in place?
@@ -591,7 +601,7 @@ time, and Ctrl+C stops following the log, not the run.
 
 `gitreflector-admin kill` stops the sync and every process it started: it asks them to stop,
 and kills what is left after 2 seconds. Nothing already mirrored is lost, and the next sync
-fetches what this one didn't. `kill publish`, `kill torrent` and `kill all` do the same for
+fetches what this one didn't. `kill publish`, `kill torrent`, `kill backup` and `kill all` do the same for
 the other jobs. It refuses while `trim --auto` is moving or deleting mirrors after the
 fetching, unless you add `--force`, and never kills the self-update. The next hourly run
 still starts; `sudo systemctl stop gitreflector.timer` prevents that until you start the
@@ -617,10 +627,10 @@ when it resets, minutes used of `GITHUB_MAX_MINUTES`), with lines for big downlo
 issue lists and fork fetches, so a quiet log means it really is stuck.
 
 `gitreflector-admin log` is the one log of everything: the self-update, sync, trim,
-publish, torrent, firewall and Cloudflare jobs, in time order, each line marked with the program
+publish, torrent, backup, firewall and Cloudflare jobs, in time order, each line marked with the program
 that wrote it. It shows the last 50 lines and follows; `-n N` shows more, `--since WHEN`
 starts from a time ("today", "1 hour ago"), `--no-follow` prints and stops, and `sync`,
-`publish`, `torrent` or `update` shows only that service. In a terminal it is in colour:
+`publish`, `torrent`, `backup` or `update` shows only that service. In a terminal it is in colour:
 failures red, warnings yellow, new repos and finished steps green, skipped repos dim, and each
 program's name in its own colour. Piped or saved to a file it is plain text, as it is with
 `sudo NO_COLOR=1 gitreflector-admin log`. It reads the systemd journal (as root, or
@@ -1101,6 +1111,62 @@ downloads only what changed. Each torrent's web seed points at its own snapshot,
 nginx alone can serve it; with several domains every domain is a web seed (`DOMAIN`
 first), so it still downloads when one stops answering.
 
+### Backups
+
+Off by default. With `BACKUP=1`, `bin/gitreflector-backup` backs the server up to a
+[restic](https://restic.net/) repository once every `BACKUP_EVERY_HOURS` (6 by default),
+in its own service (`gitreflector-backup.service`, as root, at the lowest priority),
+which the sync starts when it ends. restic encrypts the backup and stores only what
+changed, so a run after the first takes minutes.
+
+By default it backs up `/etc/gitreflector` (settings, lists, tokens), the mirrors, the
+repo archive and `STATE_DIR`. `BACKUP_PATHS=/` backs up the whole server instead, without
+`/proc`, `/tmp`, caches and the like. The tree view and the torrent snapshots are left
+out either way: both are made again from the mirrors.
+
+To set it up, install restic (`apt install restic`, `dnf install restic`; setup.sh
+doesn't), then say where the backup goes and the password that encrypts it, in a file
+only root can read:
+
+```sh
+sudo install -m 600 /dev/null /etc/gitreflector/restic.env
+sudoedit /etc/gitreflector/restic.env
+```
+
+```sh
+RESTIC_REPOSITORY="rest:http://USER:PASS@192.168.1.10:8000/USER/myserver"
+RESTIC_PASSWORD="a-long-random-password"
+```
+
+Any place restic can write to works (`rest:`, `sftp:`, `s3:`, `b2:`, a folder), with the
+variables restic wants for it. **Keep a copy of the password somewhere else:** without
+it nothing can be restored, and `restic.env` itself is not in the backup. Then:
+
+```sh
+sudo gitreflector-backup --init                        # create the repository, once
+sudo gitreflector-admin config BACKUP 1                # turn backups on
+sudo systemctl start --no-block gitreflector-backup    # the first one now (it can take long)
+sudo gitreflector-admin log backup                     # follow it
+```
+
+Each run clears stale locks, backs up, forgets and prunes old snapshots (`BACKUP_PRUNE`,
+`BACKUP_KEEP_*`), checks the repository and says how big it is. Its snapshots have the
+tag `gitreflector`, and only those are ever forgotten, so the repository can hold other
+backups too. A run that fails is tried again after the next sync, and
+`gitreflector-doctor` reports it.
+
+`gitreflector-backup restic ...` runs any restic command on the repository:
+
+```sh
+sudo gitreflector-backup restic snapshots
+sudo gitreflector-backup restic restore latest --target /restore
+```
+
+A backup runs beside the hourly sync. A repo that is being fetched while restic reads it
+may be incomplete in that snapshot; the next one has it whole. After a restore,
+`git fsck` in a mirror says whether it is. There is no backup job in the Docker image (it
+has no restic): back up its volumes from the host.
+
 ### Repo archive
 
 For repos on GitHub and on Forgejo and Gitea sites (Codeberg and self-hosted ones),
@@ -1236,6 +1302,7 @@ bin/gitreflector-github   publish run: the repo archive (GitHub, Forgejo and Git
 bin/gitreflector-tree     publish run: the tree view's pages and data; --cgit, after each sync: cgit's groups and Idle dates
 bin/gitreflector-stats    publish run: the stats page's data (TREE_ROOT/stats/data.json)
 bin/gitreflector-torrent  its own service, every 24h: snapshot, torrent, magnet link, torrent feed
+bin/gitreflector-backup   its own service, with BACKUP=1: the restic backup
 bin/gitreflector-add      add repos to the list
 bin/gitreflector-admin    categories, list check, banner, trim, blocklist, settings, log, kill
 bin/gitreflector-doctor   health check with a fix for each problem
@@ -1249,7 +1316,7 @@ cgit/                     cgitrc template, header, and filters: gitreflector-hig
 tree/cgit.css, cgit.js    git-reflector's look for cgit's pages (installed with the tree view)
 nginx/                    site config, multi-domain include, tree view, security and homepage headers
 systemd/                  gitreflector.service + .timer (sync), gitreflector-publish.service,
-                          gitreflector-torrent.service, gitreflector-update.service, sandbox drop-ins, Cloudflare firewall units
+                          gitreflector-torrent.service, gitreflector-backup.service, gitreflector-update.service, sandbox drop-ins, Cloudflare firewall units
 docker/                   Dockerfile, start script, hourly runner, nginx.conf, health check, compose file
 tools/render-homepage.sh  writes the homepage with the site's address, title and donations
 tools/split-domains.sh    homepage on <domain>, cgit on git.<domain>, for several domains

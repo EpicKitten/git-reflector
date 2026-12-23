@@ -1,0 +1,231 @@
+#!/usr/bin/env bash
+# Back up this server to a restic repository, every BACKUP_EVERY_HOURS (default 6).
+# Off unless BACKUP=1 in config.env. restic is not installed by setup.sh: install it with
+# your package manager (apt install restic, dnf install restic).
+#
+# What is backed up (BACKUP_PATHS; empty means these four):
+#   /etc/gitreflector   settings, lists and tokens
+#   MIRROR_ROOT         the mirrors
+#   ARCHIVE_ROOT        the repo archive (releases, issues, forks)
+#   STATE_DIR           what the jobs remember between runs
+# BACKUP_PATHS=/ backs up the whole server instead. The tree view and the torrent
+# snapshots are left out either way: both are made again from the mirrors.
+#
+# Where it goes, and the password that encrypts it, are in /etc/gitreflector/restic.env
+# (root only, never in config.env), in restic's own variables:
+#
+#   sudo install -m 600 /dev/null /etc/gitreflector/restic.env
+#   sudo tee /etc/gitreflector/restic.env >/dev/null <<'EOF'
+#   RESTIC_REPOSITORY="rest:http://USER:PASS@192.168.1.10:8000/USER/myserver"
+#   RESTIC_PASSWORD="a-long-random-password"
+#   EOF
+#
+# Keep a copy of RESTIC_PASSWORD somewhere else: without it nothing can be restored, and
+# restic.env itself is not in the backup. Any place restic can write to works (rest:,
+# sftp:, s3:, b2:, a local folder), with the variables restic wants for it.
+#
+# Each run: clear stale locks, back up (tag "gitreflector"), forget and prune old
+# snapshots (BACKUP_PRUNE, BACKUP_KEEP_*), check the repository, and say how big it is.
+# Only snapshots with the tag "gitreflector" are ever forgotten, so the repository can
+# hold other backups too.
+#
+# A backup runs beside the hourly sync. A repo that is fetched while restic reads it may
+# be incomplete in that snapshot; the next one has it whole. After a restore, git fsck
+# in a mirror says whether it is.
+#
+# Run by gitreflector-backup.service, as root, which the hourly sync starts once per
+# BACKUP_EVERY_HOURS window. By hand:
+#
+#   sudo gitreflector-backup --init                       create the repository, once
+#   gitreflector-backup --due                             is a backup due? changes nothing
+#   sudo systemctl start --no-block gitreflector-backup   back up now
+#   sudo gitreflector-admin log backup                    follow it
+#   sudo gitreflector-backup restic snapshots             any restic command, on this
+#   sudo gitreflector-backup restic restore latest --target /restore     repository
+set -euo pipefail
+
+case "${1:-}" in
+    -h|--help) sed -n '2,/^set /p' "$0" | sed -e '$d' -e 's/^# \{0,1\}//'; exit 0 ;;
+    ""|--due|--init|restic) ;;
+    *) echo "usage: gitreflector-backup [--due | --init | restic ARGS...]   (see --help)" >&2; exit 2 ;;
+esac
+
+CONFIG=${GITREFLECTOR_CONFIG:-/etc/gitreflector/config.env}
+ENV_FILE=${GITREFLECTOR_RESTIC_ENV:-$(dirname "$CONFIG")/restic.env}
+# shellcheck source=/dev/null
+. "$CONFIG"
+STATE_DIR=${STATE_DIR:-/var/lib/gitreflector}
+
+log() { printf '%s backup: %s\n' "$(date -u +%FT%TZ)" "$*"; }
+dur() {
+    local s=$1
+    if [ "$s" -ge 3600 ]; then printf '%dh%02dm' $((s / 3600)) $((s % 3600 / 60))
+    elif [ "$s" -ge 60 ]; then printf '%dm%02ds' $((s / 60)) $((s % 60))
+    else printf '%ds' "$s"; fi
+}
+
+# --- Once per window ------------------------------------------------------------
+# Windows are counted from midnight UTC, like the torrent's, so backups stay on the same
+# hours each day however long the syncs take. The time of the last good backup is
+# last-backup's mtime: a run that fails leaves it, so the next sync starts another.
+every=${BACKUP_EVERY_HOURS:-6}
+if ! [[ "$every" =~ ^[0-9]+$ ]] || [ "$every" -lt 1 ]; then
+    [ "${1:-}" = --due ] || log "BACKUP_EVERY_HOURS=$every is not a whole number of hours; using 6"
+    every=6
+fi
+STAMP="$STATE_DIR/last-backup"
+# --due: whether a backup is due (exit 0) or not (exit 1), and nothing else.
+# gitreflector-publish --start asks this before it starts gitreflector-backup.service.
+if [ "${1:-}" = --due ]; then
+    if [ "${BACKUP:-0}" != 1 ]; then echo "backups are off (BACKUP=0)"; exit 1; fi
+    last=$(stat -c %Y "$STAMP" 2>/dev/null || echo 0)
+    window=$(( every * 3600 ))
+    if [ $(( last / window )) -ne $(( $(date +%s) / window )) ]; then
+        echo "a new ${every}-hour window has begun since the last backup"; exit 0
+    fi
+    echo "backed up $(date -u -d "@$last" +%FT%TZ); next one after $(date -u -d "@$(( (last / window + 1) * window ))" +%FT%TZ)"
+    exit 1
+fi
+
+# --- restic and its settings ----------------------------------------------------
+command -v restic >/dev/null || { log "ERROR restic is not installed (apt install restic, dnf install restic)"; exit 1; }
+if [ ! -r "$ENV_FILE" ]; then
+    log "ERROR $ENV_FILE not found or not readable$([ "$(id -u)" = 0 ] || echo " (run it with sudo)"); gitreflector-backup --help says what goes in it"
+    exit 1
+fi
+set -a
+# shellcheck source=/dev/null
+. "$ENV_FILE"
+set +a
+if [ -z "${RESTIC_REPOSITORY:-}${RESTIC_REPOSITORY_FILE:-}" ]; then
+    log "ERROR $ENV_FILE sets no RESTIC_REPOSITORY"; exit 1
+fi
+if [ -z "${RESTIC_PASSWORD:-}${RESTIC_PASSWORD_FILE:-}${RESTIC_PASSWORD_COMMAND:-}" ]; then
+    log "ERROR $ENV_FILE sets no RESTIC_PASSWORD"; exit 1
+fi
+# restic's own cache, outside what is backed up (the service has no HOME to put it in)
+export RESTIC_CACHE_DIR=${RESTIC_CACHE_DIR:-/var/cache/gitreflector-restic}
+# The repository without the "user:password@" in its address, for the log
+repo_name=$(printf '%s' "${RESTIC_REPOSITORY:-(named in ${RESTIC_REPOSITORY_FILE:-})}" | sed -E 's#//[^/@]*@#//#')
+
+if [ "${1:-}" = restic ]; then shift; exec restic "$@"; fi
+
+if [ "${1:-}" = --init ]; then
+    if restic cat config >/dev/null 2>&1; then
+        log "the repository at $repo_name is already there, and the password opens it"; exit 0
+    fi
+    log "creating the repository at $repo_name"
+    restic init
+    log "done. Keep a copy of the password somewhere else. Turn backups on with: sudo gitreflector-admin config BACKUP 1"
+    exit 0
+fi
+
+if [ "${BACKUP:-0}" != 1 ]; then
+    log "backups are off (BACKUP=0); turn them on with: sudo gitreflector-admin config BACKUP 1"; exit 1
+fi
+
+# --- One at a time, and not under gitreflector-admin ----------------------------
+exec 9>"$STATE_DIR/backup.lock"
+if ! flock -n 9; then log "SKIP another backup is still running"; exit 0; fi
+# A gitreflector-admin task that moves or deletes mirrors holds this lock while it works:
+# wait for it, up to an hour, rather than read the mirrors under it (see gitreflector-sync)
+ADMIN_LOCK="$STATE_DIR/locks/admin.lock"
+if [ -r "$ADMIN_LOCK" ] && ! flock -s -n "$ADMIN_LOCK" true; then
+    log "waiting for gitreflector-admin ($(head -c 200 "$ADMIN_LOCK" 2>/dev/null)) to finish"
+    if ! flock -s -w 3600 "$ADMIN_LOCK" true; then
+        log "SKIP the gitreflector-admin task still runs after an hour; the next sync starts another backup"
+        exit 0
+    fi
+fi
+
+# --- What to back up, and what to leave out -------------------------------------
+read -r -a want <<< "${BACKUP_PATHS:-}"
+[ "${#want[@]}" -gt 0 ] || want=("$(dirname "$CONFIG")" "${MIRROR_ROOT:-}" "${ARCHIVE_ROOT:-}" "$STATE_DIR")
+paths=()
+for p in "${want[@]}"; do
+    [ -n "$p" ] || continue
+    if [ -e "$p" ]; then paths+=("$p"); else log "WARN $p does not exist: left out"; fi
+done
+[ "${#paths[@]}" -gt 0 ] || { log "ERROR nothing to back up: none of the paths exist"; exit 1; }
+
+# Never worth keeping. Most only matter with BACKUP_PATHS=/; a path that is not under
+# what is backed up does nothing.
+excludes=(
+    /proc /sys /dev /run /tmp /var/tmp /var/cache /mnt /media /lost+found /swapfile /swap.img
+    /var/lib/docker/overlay2          # container layers: made again from their images
+    /root/.cache '/home/*/.cache'
+    "$ENV_FILE"                       # the key to the backup doesn't go in the backup
+    "$STATE_DIR/backup.lock"
+)
+# Made again from the mirrors
+for p in "${SNAPSHOT_ROOT:-}" "${TREE_ROOT:-}"; do [ -z "$p" ] || excludes+=("$p"); done
+read -r -a more <<< "${BACKUP_EXCLUDES:-}"
+[ "${#more[@]}" -eq 0 ] || excludes+=("${more[@]}")
+args=()
+for p in "${excludes[@]}"; do args+=(--exclude "$p"); done
+# More files read at once (restic 0.15 and later)
+if restic backup --help 2>/dev/null | grep -q -- --read-concurrency; then args+=(--read-concurrency 8); fi
+
+# A status line a minute while it runs, for the long first backup (restic prints them
+# at this rate when it isn't writing to a terminal)
+export RESTIC_PROGRESS_FPS=0.016667
+
+started=$SECONDS cur=""
+# Stopped (systemctl stop, shutdown): say so, so the log doesn't just end mid-step
+trap 'log "stopped during ${cur:-the start} after $(dur $((SECONDS - started)))"; exit 143' TERM INT HUP
+
+# step NAME COMMAND...: runs it, and logs how long it took. A failure ends the run.
+# OK_CODES: exit codes, besides 0, that don't.
+step() {
+    local name=$1 t0=$SECONDS rc=0; shift
+    cur=$name
+    log "$name..."
+    "$@" || rc=$?
+    if [ "$rc" = 0 ]; then log "$name: done in $(dur $((SECONDS - t0)))"
+    elif [[ " ${OK_CODES:-} " == *" $rc "* ]]; then
+        log "$name: WARN exit $rc after $(dur $((SECONDS - t0)))"
+    else
+        log "$name: FAILED (exit $rc) after $(dur $((SECONDS - t0)))"
+        log "backup FAILED after $(dur $((SECONDS - started))); the next sync starts another"
+        exit "$rc"
+    fi
+    return "$rc"
+}
+
+log "start: ${paths[*]} to $repo_name ($(restic version 2>/dev/null | head -n 1))"
+
+# Locks a crashed run left behind; restic leaves the ones still in use. This is also the
+# first time the repository is reached: if it can't be, the run ends here.
+step "clearing stale locks" restic unlock
+
+# Exit 3: the snapshot was made, but some files could not be read. Files the sync
+# deletes while restic reads them (git's temporary packs) do that, and it is no failure.
+rc=0
+OK_CODES=3 step "backing up" restic backup "${paths[@]}" "${args[@]}" \
+    --exclude-caches --tag gitreflector --verbose=1 || rc=$?
+[ "$rc" = 0 ] || log "some files could not be read (above): gone or changed while the backup ran; the next one has them"
+touch "$STAMP"
+
+if [ "${BACKUP_PRUNE:-1}" = 1 ]; then
+    keep=()
+    for k in hourly daily weekly monthly; do
+        v=BACKUP_KEEP_${k^^}; v=${!v:-}
+        case "$k:$v" in hourly:) v=24 ;; daily:) v=14 ;; weekly:) v=8 ;; monthly:) v=12 ;; esac
+        [[ "$v" =~ ^[0-9]+$ ]] && [ "$v" -gt 0 ] && keep+=("--keep-$k" "$v")
+    done
+    if [ "${#keep[@]}" -gt 0 ]; then
+        step "forgetting and pruning old snapshots" restic forget --tag gitreflector "${keep[@]}" --prune
+    else
+        log "forgetting and pruning: skipped (every BACKUP_KEEP_* is 0, which would keep nothing)"
+    fi
+else
+    log "forgetting and pruning: skipped (BACKUP_PRUNE=0)"
+fi
+
+# The repository's structure, not every byte of its data
+step "checking the repository" restic check
+
+cur="the summary"
+restic stats --mode raw-data 2>&1 | sed 's/^/    /' || true
+count=$(restic snapshots --json 2>/dev/null | grep -o '"short_id"' | wc -l) || count="?"
+log "backup done in $(dur $((SECONDS - started))): $count snapshot(s) in $repo_name"

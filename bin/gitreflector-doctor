@@ -509,6 +509,34 @@ elif have systemctl; then
             bad "the last torrent run failed ($tresult)" "journalctl -u gitreflector-torrent -n 50"
         fi
     fi
+    # The restic backup, when it is on (BACKUP=1)
+    if [ "${BACKUP:-0}" = 1 ]; then
+        renv="$(dirname "$CONFIG")/restic.env"
+        if ! have restic; then
+            bad "BACKUP=1, but restic is not installed" "install it with your package manager (apt install restic, dnf install restic)"
+        elif [ ! -e "$renv" ]; then
+            bad "BACKUP=1, but $renv is missing" "gitreflector-backup --help shows what goes in it"
+        elif [ -n "$(find "$renv" -perm /044 2>/dev/null)" ]; then
+            bad "$renv, which holds the backup's password, can be read by other users" "sudo chown root:root $renv; sudo chmod 600 $renv"
+        elif [ "$(systemctl show -p LoadState --value gitreflector-backup.service 2>/dev/null)" != loaded ]; then
+            bad "BACKUP=1, but gitreflector-backup.service is not installed" "run update.sh from the git-reflector checkout"
+        else
+            bstate=$(systemctl show -p ActiveState --value gitreflector-backup.service 2>/dev/null)
+            bresult=$(systemctl show -p Result --value gitreflector-backup.service 2>/dev/null)
+            blast=$(stat -c %Y "${STATE_DIR:-/var/lib/gitreflector}/last-backup" 2>/dev/null || echo 0)
+            if [ "$bstate" = activating ]; then
+                ok "a backup is running now (in its own service)"
+            elif [ -n "$bresult" ] && [ "$bresult" != success ]; then
+                bad "the last backup failed ($bresult)" "journalctl -u gitreflector-backup -n 50"
+            elif [ "$blast" = 0 ]; then
+                warn "BACKUP=1, but no backup has been made yet" "sudo gitreflector-backup --init, once; then sudo systemctl start --no-block gitreflector-backup"
+            elif [ $(( $(date +%s) - blast )) -gt $(( (${BACKUP_EVERY_HOURS:-6} + 24) * 3600 )) ]; then
+                bad "the last good backup was $(ago $(( $(date +%s) - blast ))) ago" "journalctl -u gitreflector-backup -n 50"
+            else
+                ok "the last backup was $(ago $(( $(date +%s) - blast ))) ago"
+            fi
+        fi
+    fi
     # The steps marked "-" in the unit may fail without failing the run: their errors are in the log
     if [ "$(id -u)" = 0 ] && have journalctl; then
         step "reading the last day's log…"
