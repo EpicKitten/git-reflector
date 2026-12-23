@@ -101,12 +101,17 @@ sudo nano /etc/gitreflector/github-token     # paste the token, save
 Forgejo and Gitea sites need no token, but some limit how much can be read without one and
 answer 429 (too many requests). Make a token on the site (Settings → Applications) with
 `read:repository` and `read:issue`, limited to public repositories: whatever a token can
-read is mirrored in public. Then give each site a line of its own:
+read is mirrored in public. Then:
 
 ```sh
-sudo install -m 640 -o root -g gitreflector /dev/null /etc/gitreflector/forge-tokens
-sudo nano /etc/gitreflector/forge-tokens
+sudo gitreflector-admin token git.example.org            # add its token, or replace it (asks for it)
+sudo gitreflector-admin token --sources                  # each site in REPO_SOURCES without one
+sudo gitreflector-admin token                            # which sites have one
+sudo gitreflector-admin token git.example.org --remove
 ```
+
+It tries a token before saving it. Scripts can send one on standard input. The tokens are in
+`/etc/gitreflector/forge-tokens`, a line per site, which can be edited by hand too:
 
 ```
 # host            token
@@ -114,7 +119,7 @@ git.example.org   0123456789abcdef
 codeberg.org      fedcba9876543210
 ```
 
-The sync, the repo archive and `gitreflector-add` send each token to its own site only, over
+The sync, the repo archive and `gitreflector-add` (`REPO_SOURCES` too) send each token to its own site only, over
 HTTPS (write `http://host` for a site without it). Each is tried first: when a site refuses
 one, the log says so and the run goes on without it. `gitreflector-doctor` tries them too.
 Release files and renamed repos (whose old

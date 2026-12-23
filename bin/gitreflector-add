@@ -588,6 +588,9 @@ def fetch(url, accept="application/json, text/html;q=0.9, */*;q=0.5"):
     if not re.match(r"https?://", url):
         raise OSError("give the whole address, starting with https://")
     req = urllib.request.Request(url, headers={"User-Agent": "git-reflector (repo list import)", "Accept": accept})
+    token = forge_token(url) if urlsplit(url).path.startswith("/api/v1/") else ""
+    if token:   # a Forgejo or Gitea site with one in FORGE_TOKEN_FILE; not passed on by a redirect
+        req.add_unredirected_header("Authorization", f"token {token}")
     with urllib.request.urlopen(req, timeout=60) as r:
         body = r.read(32 * 1024 * 1024 + 1)
         if len(body) > 32 * 1024 * 1024:
@@ -648,7 +651,8 @@ def forge_repos(address):
         if not isinstance(batch, list) or not batch:
             break
         for r in batch:
-            if isinstance(r, dict) and not r.get("private") and isinstance(r.get("html_url"), str):
+            # Public ones only: a token can see private and internal repos too, and the mirror is public
+            if isinstance(r, dict) and not r.get("private") and not r.get("internal") and isinstance(r.get("html_url"), str):
                 found.append(r["html_url"])
         total = headers.get("X-Total-Count", "")
         if (total.isdigit() and len(found) >= int(total)) or len(found) >= cap:
@@ -707,24 +711,31 @@ def forge_token(url):
         return FORGE_TOKENS[site]
 
 
+def forge_token_file():
+    """FORGE_TOKEN_FILE from config.env."""
+    try:
+        name = config_values("FORGE_TOKEN_FILE").get("FORGE_TOKEN_FILE")
+    except (OSError, subprocess.CalledProcessError):
+        name = ""
+    return Path(name or "/etc/gitreflector/forge-tokens")
+
+
+def forge_token_line(line):
+    """(https://host, token) for a "host token" line of FORGE_TOKEN_FILE, or None."""
+    f = line.split("#", 1)[0].split()
+    if len(f) == 2 and re.fullmatch(r"[A-Za-z0-9._~+/=-]+", f[1]):
+        return (f[0] if "://" in f[0] else "https://" + f[0]).rstrip("/").lower(), f[1]
+    return None
+
+
 def read_forge_tokens():
     """{https://host: token} from FORGE_TOKEN_FILE. Lines that aren't "host token" are left out
     (gitreflector-doctor reports them)."""
-    path = os.environ.get("GITREFLECTOR_CONFIG", "/etc/gitreflector/config.env")
     try:
-        out = subprocess.run([shutil.which("bash") or "bash", "-c", '. "$1" >/dev/null; printf %s "${FORGE_TOKEN_FILE:-}"',
-                              "config", path], capture_output=True, check=True).stdout.decode("utf-8", "replace")
-    except (OSError, subprocess.CalledProcessError):
-        out = ""
-    tokens = {}
-    try:
-        for line in Path(out or "/etc/gitreflector/forge-tokens").read_text("utf-8", "replace").splitlines():
-            f = line.split("#", 1)[0].split()
-            if len(f) == 2 and re.fullmatch(r"[A-Za-z0-9._~+/=-]+", f[1]):
-                tokens[(f[0] if "://" in f[0] else "https://" + f[0]).rstrip("/").lower()] = f[1]
+        lines = forge_token_file().read_text("utf-8", "replace").splitlines()
     except OSError:
-        pass
-    return tokens
+        return {}
+    return dict(filter(None, map(forge_token_line, lines)))
 
 
 def ask_git(cmd, url, **options):
