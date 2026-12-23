@@ -143,7 +143,7 @@ _gr_admin() {
         _gr_add unpack "split a mirror that bundles several projects into their own mirrors"
         _gr_add token "add, replace or remove the token for a Forgejo or Gitea site"
         _gr_add config "show or change the settings in config.env"
-        _gr_add kill "stop the hourly sync, publish run or torrent now"
+        _gr_add kill "stop the hourly sync, publish run, torrent or backup now"
         _gr_add log "one log of everything git-reflector runs"
         _gr_add --help "every command, explained"
         return
@@ -273,11 +273,12 @@ _gr_admin() {
                 _gr_add --force "write it even if it isn't known, or belongs to setup"
             fi ;;
         kill)
-            if ! _gr_has sync publish torrent all; then
+            if ! _gr_has sync publish torrent backup all; then
                 _gr_add sync "the hourly sync (the default)"
                 _gr_add publish "the publish run: archive, tree view, stats"
                 _gr_add torrent "the snapshot torrent"
-                _gr_add all "all three"
+                _gr_add backup "the restic backup"
+                _gr_add all "all of them"
             fi
             _gr_add --force "even while trim --auto is moving or deleting mirrors" ;;
         log)
@@ -288,10 +289,11 @@ _gr_admin() {
                     _gr_add yesterday "since the midnight before"
                     return ;;
             esac
-            if ! _gr_has sync publish torrent update firewall cloudflare; then
+            if ! _gr_has sync publish torrent backup update firewall cloudflare; then
                 _gr_add sync "only the hourly sync, and the trim after it"
                 _gr_add publish "only the publish run: archive, tree view, stats"
                 _gr_add torrent "only the snapshot torrent"
+                _gr_add backup "only the restic backup"
                 _gr_add update "only the self-update"
                 _gr_add firewall "only the Cloudflare-only firewall"
                 _gr_add cloudflare "only the job that refreshes Cloudflare's addresses"
@@ -374,8 +376,14 @@ _gitreflector() {
             [[ $_gr_cur == -* ]] || _gr_repos ;;
         gitreflector-stats) _gr_add --help "what it writes, and where" ;;
         gitreflector-publish)
-            _gr_add --start "start the publish run (and the torrent, if due) in the background"
+            _gr_add --start "start the publish run (and the torrent and backup, if due) in the background"
             _gr_add --help "the steps it runs" ;;
+        gitreflector-backup)
+            if [ "${COMP_WORDS[1]:-}" = restic ] && [ "$COMP_CWORD" -gt 1 ]; then return; fi
+            _gr_add --due "only say whether a backup is due"
+            _gr_add --init "create the restic repository, once"
+            _gr_add restic "run any restic command on the backup's repository"
+            _gr_add --help "what it backs up, and how to set it up" ;;
         gitreflector-torrent)
             _gr_add --due "only say whether a new snapshot is due"
             _gr_add --help "what it builds, and how to start it" ;;
@@ -421,4 +429,5 @@ _gitreflector() {
 
 complete -F _gitreflector gitreflector-admin gitreflector-add gitreflector-doctor gitreflector-links \
     gitreflector-tree gitreflector-github gitreflector-stats gitreflector-publish gitreflector-torrent \
+    gitreflector-backup \
     gitreflector-sync

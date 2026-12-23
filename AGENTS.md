@@ -12,13 +12,15 @@ an hourly systemd oneshot (`gitreflector.service`): `gitreflector-sync` (repos i
 Idle dates, so cgit is current every hour), which then starts a second oneshot
 (`gitreflector-publish.service`, which runs `gitreflector-publish`): `gitreflector-github` → `gitreflector-tree` →
 `gitreflector-stats`, and once per `TORRENT_EVERY_HOURS` a third (`gitreflector-torrent.service`,
-`gitreflector-torrent`; in Docker it is the publish run's last step). Those two run beside
+`gitreflector-torrent`; in Docker it is the publish run's last step). With `BACKUP=1` (off
+by default) it also starts `gitreflector-backup.service` (`gitreflector-backup`, as root:
+a restic backup) once per `BACKUP_EVERY_HOURS`. Those run beside
 the next sync, so anything in them must cope with mirrors changing underneath; the sync and the torrent take
 a per-repo lock (`$STATE_DIR/locks/<owner>@<repo>.lock`, flock) around fetching and linking.
 
 - `bin/`: the hourly jobs, and the admin commands (`gitreflector-add`, `gitreflector-admin`,
   `gitreflector-doctor`, `gitreflector-links`). Bash (`gitreflector-sync`, `gitreflector-torrent`,
-  `gitreflector-publish`, `gitreflector-doctor`, `gitreflector-links`) and
+  `gitreflector-publish`, `gitreflector-backup`, `gitreflector-doctor`, `gitreflector-links`) and
   Python 3 with the standard library only (`gitreflector-tree`, `gitreflector-github`,
   `gitreflector-stats`).
 - `completions/gitreflector`: tab completion in bash for everything in `bin/`, with help text.
@@ -73,7 +75,7 @@ Never commit or push to `main` directly.
   there, plus Pygments and Python-Markdown, which only cgit's filters
   (`cgit/gitreflector-highlight`, `cgit/gitreflector-about`) use; the hourly jobs stay
   standard library only. Anubis (`ANUBIS=1`, `tools/install-anubis.sh`) is optional and
-  the operator installs it. Debian/Ubuntu and Fedora/RHEL must keep working, and nothing
+  the operator installs it; so is restic (`BACKUP=1`), which only `gitreflector-backup` uses. Debian/Ubuntu and Fedora/RHEL must keep working, and nothing
   new may assume one package manager or path: detect it in `setup.sh` or
   `tools/distro.sh`.
 - **Mirrors are never deleted or rewritten.** Work that upstream rewrites or deletes is
@@ -98,7 +100,8 @@ Never commit or push to `main` directly.
   follows it, and labels the time with its zone. The timeline can also pick another
   zone (`tree.zone`). New pages that show times should follow `gitreflector.time` too.
 - **Private data stays private.** Author emails stay in `$STATE_DIR` and never reach
-  published files. Tokens live in files under `/etc/gitreflector/`, never in the repo.
+  published files. Tokens live in files under `/etc/gitreflector/`, never in the repo; the backup's
+  password and address are in `/etc/gitreflector/restic.env`, never in `config.env` or a log.
 - **Docs move with the code.** A new setting goes in `config.env` (commented) and in
   README's settings table; a new file goes in README's Layout list; a new address goes
   in the "What you get" table. A new or changed command or option goes in
@@ -109,7 +112,7 @@ Never commit or push to `main` directly.
 There is no test suite. Before committing:
 
 ```sh
-for f in bin/gitreflector-sync bin/gitreflector-torrent bin/gitreflector-publish bin/gitreflector-doctor bin/gitreflector-links update.sh setup*.sh onboard.sh tools/*.sh completions/gitreflector; do bash -n "$f"; done
+for f in bin/gitreflector-sync bin/gitreflector-torrent bin/gitreflector-publish bin/gitreflector-backup bin/gitreflector-doctor bin/gitreflector-links update.sh setup*.sh onboard.sh tools/*.sh completions/gitreflector; do bash -n "$f"; done
 python3 -B -m py_compile bin/gitreflector-tree bin/gitreflector-github bin/gitreflector-stats bin/gitreflector-add bin/gitreflector-admin tools/nginx-well-known.py cgit/gitreflector-highlight cgit/gitreflector-about cgit/gitreflector-commit
 node --check tree/*.js archive/archive.js stats/stats.js
 ```

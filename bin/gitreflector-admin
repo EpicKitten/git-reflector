@@ -109,14 +109,15 @@
                                                         (update.sh does this for you)
   sudo gitreflector-admin kill [--force]                stop the hourly sync now, with everything
                                                         it started (git fetches too)
-  sudo gitreflector-admin kill publish|torrent|all      ... or the publish run, the torrent, or
-                                                        all three
+  sudo gitreflector-admin kill publish|torrent|backup|all
+                                                        ... or the publish run, the torrent, the
+                                                        backup, or all of them
   sudo gitreflector-admin log                           one log of everything git-reflector runs:
                                                         the self-update, sync, trim, publish
-                                                        (archive, tree, stats), torrent, firewall
+                                                        (archive, tree, stats), torrent, backup, firewall
                                                         and Cloudflare jobs; the last 50 lines,
                                                         then new lines as they come (Ctrl-C ends)
-  sudo gitreflector-admin log sync|publish|torrent|update  only that service
+  sudo gitreflector-admin log sync|publish|torrent|backup|update  only that service
   sudo gitreflector-admin log [-n N] [--since WHEN] [--no-follow]
                                                         more lines, or from a time ("today",
                                                         "1 hour ago", "2026-12-08 09:00"), or
@@ -391,6 +392,7 @@ def publish_detail(cfg, ran):
 
 
 TORRENT_UNIT = "gitreflector-torrent.service"
+BACKUP_UNIT = "gitreflector-backup.service"
 
 
 def torrent_snapshotting(cfg):
@@ -3670,22 +3672,22 @@ def cmd_unblock(cfg, args):
 # Every unit git-reflector installs, so its log is one place: journalctl reads them all
 # at once, in time order, each line marked with the program that wrote it
 LOG_UNITS = {"update": ["gitreflector-update"], "sync": ["gitreflector"], "publish": ["gitreflector-publish"],
-             "torrent": ["gitreflector-torrent"], "firewall": ["gitreflector-firewall"],
+             "torrent": ["gitreflector-torrent"], "backup": ["gitreflector-backup"], "firewall": ["gitreflector-firewall"],
              "cloudflare": ["gitreflector-cloudflare"]}
-LOG_USAGE = "usage: gitreflector-admin log [sync|publish|torrent|update|firewall|cloudflare] [-n N] [--since WHEN] [--no-follow]"
+LOG_USAGE = "usage: gitreflector-admin log [sync|publish|torrent|backup|update|firewall|cloudflare] [-n N] [--since WHEN] [--no-follow]"
 
 # The colours are added here, as the log is read, and never by the jobs, so what is stored
 # stays plain text for grep, docker logs and gitreflector-doctor, which reads it too.
 LOG_LINE = re.compile(r"(\S+ \S+ )([^\s:\[]+)((?:\[\d+\])?: )(.*)")   # time and host, program, pid, message
-LOG_HEAD = re.compile(r"(\d{4}-\d\d-\d\dT[\d:]+Z )?((?:tree|github|stats|publish|trim): )?(.*)")
+LOG_HEAD = re.compile(r"(\d{4}-\d\d-\d\dT[\d:]+Z )?((?:tree|github|stats|publish|trim|backup): )?(.*)")
 LOG_PROGRAMS = {"gitreflector-sync": "36", "gitreflector-tree": "35", "gitreflector-publish": "34",
-                "gitreflector-github": "94", "gitreflector-stats": "96", "gitreflector-torrent": "95",
+                "gitreflector-github": "94", "gitreflector-stats": "96", "gitreflector-torrent": "95", "gitreflector-backup": "92",
                 "gitreflector-admin": "33", "gitreflector-add": "33", "update.sh": "32"}
 LOG_WORDS = {"FAIL": "1;31", "FAILED": "1;31", "BROKEN": "1;31", "STOP": "1;31", "WARN": "33", "GONE": "33",
              "NEW": "32", "BACK": "32", "KEPT": "36", "MAIN": "36", "ALSO": "36", "SKIP": "2", "EMPTY": "2"}
 LOG_BAD = re.compile(r"Traceback \(|(\w+\.)*\w*(Error|Exception)\b|ERROR\b|(fatal|error): |✗"
                      r"|(\[\d+/\d+\] )?[\w-]+:? +FAILED\b|\S+: (Failed with result|Main process exited)|Failed to start ")
-LOG_GOOD = re.compile(r"(sync|publish) done in |\[\d+/\d+\] [\w-]+: done in |published |updated to |✓")
+LOG_GOOD = re.compile(r"(sync|publish|backup) done in |\[\d+/\d+\] [\w-]+: done in |published |updated to |✓")
 
 
 def log_colour(line):
@@ -3788,9 +3790,10 @@ def cmd_log(_cfg, args):
 
 # --- kill: stop the sync now ----------------------------------------------------
 
-KILL_UNITS = {"sync": SYNC_UNIT, "publish": PUBLISH_UNIT, "torrent": TORRENT_UNIT}
-KILL_NAMES = {SYNC_UNIT: "the hourly sync", PUBLISH_UNIT: "the publish run", TORRENT_UNIT: "the torrent"}
-KILL_USAGE = "usage: gitreflector-admin kill [sync|publish|torrent|all] [--force]"
+KILL_UNITS = {"sync": SYNC_UNIT, "publish": PUBLISH_UNIT, "torrent": TORRENT_UNIT, "backup": BACKUP_UNIT}
+KILL_NAMES = {SYNC_UNIT: "the hourly sync", PUBLISH_UNIT: "the publish run", TORRENT_UNIT: "the torrent",
+              BACKUP_UNIT: "the backup"}
+KILL_USAGE = "usage: gitreflector-admin kill [sync|publish|torrent|backup|all] [--force]"
 KILL_GRACE = 2   # seconds to stop cleanly (git removes its lock files) before the kill
 
 

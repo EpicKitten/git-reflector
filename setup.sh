@@ -126,7 +126,7 @@ install -m 644 config.env /etc/gitreflector/config.env
 # Lets the web user (cgit/git-http-backend) read repos owned by the gitreflector user,
 # and allows partial clones (--filter=blob:none only)
 bash tools/www-gitconfig.sh /etc/gitreflector/www-gitconfig
-install -m 755 bin/gitreflector-sync bin/gitreflector-github bin/gitreflector-torrent bin/gitreflector-tree bin/gitreflector-stats bin/gitreflector-publish bin/gitreflector-doctor bin/gitreflector-add bin/gitreflector-admin bin/gitreflector-links /usr/local/bin/
+install -m 755 bin/gitreflector-sync bin/gitreflector-github bin/gitreflector-torrent bin/gitreflector-tree bin/gitreflector-stats bin/gitreflector-publish bin/gitreflector-backup bin/gitreflector-doctor bin/gitreflector-add bin/gitreflector-admin bin/gitreflector-links /usr/local/bin/
 # Tab completion for the commands above, with help text
 tools/install-completion.sh
 # cgit's filters: file pages in colour, READMEs on the about page (/etc/cgitrc names them)
@@ -313,6 +313,8 @@ subst systemd/gitreflector.service | sed "s|@SYSTEMCTL@|$SYSTEMCTL|g" > /etc/sys
 # TORRENT_EVERY_HOURS, each started by it
 subst systemd/gitreflector-publish.service > /etc/systemd/system/gitreflector-publish.service
 subst systemd/gitreflector-torrent.service > /etc/systemd/system/gitreflector-torrent.service
+# The restic backup, which the sync starts only with BACKUP=1 (off by default)
+install -m 644 systemd/gitreflector-backup.service /etc/systemd/system/gitreflector-backup.service
 # Runs before every sync and updates git-reflector from this checkout's repository
 sed "s|@CHECKOUT@|$(pwd)|g" systemd/gitreflector-update.service > /etc/systemd/system/gitreflector-update.service
 install -m 644 systemd/gitreflector.timer /etc/systemd/system/gitreflector.timer
