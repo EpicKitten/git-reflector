@@ -673,6 +673,51 @@ if [ -e "$glf" ]; then
 elif [ "$gl_src" -gt 0 ]; then
     info "$(plural "$gl_src" "GitLab address" "GitLab addresses") in REPO_SOURCES, read without a token ($glf): fine for public groups, but the API's limits are lower"
 fi
+# Forgejo and Gitea sites' tokens (FORGE_TOKEN_FILE, "host token" lines): the sync reads
+# them as the service's user. A site refuses everything asked with a wrong token, so each
+# one is tried (given to curl on its standard input, never as an argument).
+ftf=${FORGE_TOKEN_FILE:-/etc/gitreflector/forge-tokens}
+if [ -e "$ftf" ]; then
+    if [ ! -s "$ftf" ]; then
+        bad "$ftf is empty" "put a \"host token\" line in it for each Forgejo or Gitea site, or delete the file"
+    elif ! as_user test -r "$ftf"; then
+        bad "$USER_ can't read $ftf, so no token in it is used" "chown root:$USER_ $ftf; chmod 640 $ftf"
+    elif [ ! -r "$ftf" ]; then
+        info "$ftf can only be checked as root"
+    else
+        [ "$in_docker" = 0 ] && [[ $(stat -Lc %A "$ftf") == ???????r* ]] &&
+            warn "$ftf can be read by every user on the server" "chown root:$USER_ $ftf; chmod 640 $ftf"
+        gv=$(git version | awk '{print $3}')
+        [ "$(printf '%s\n' 2.31 "$gv" | sort -V | head -n 1)" = 2.31 ] ||
+            warn "git $gv is too old to be given the tokens in $ftf (it takes 2.31): fetches go without them" "the repo archive and gitreflector-add still use them"
+        ln=0
+        while IFS= read -r line || [ -n "$line" ]; do
+            ln=$((ln + 1))
+            read -r site token more <<<"$(tr -d '\r' <<<"${line%%#*}")"
+            [ -n "$site" ] || continue
+            [[ $site == *://* ]] || site="https://$site"
+            site=${site%/}; site=${site,,}
+            if [[ ! $site =~ ^https?://[a-z0-9.-]+(:[0-9]+)?$ ]] || [[ ! $token =~ ^[A-Za-z0-9._~+/=-]+$ ]] || [ -n "$more" ]; then
+                bad "line $ln of $ftf isn't \"host token\", so it is skipped" "write it as: git.example.org TOKEN"
+                continue
+            fi
+            [[ $site == http://* ]] && warn "the token for ${site#*://} is sent unencrypted (http://)" "leave out http:// in $ftf if the site has HTTPS"
+            code=""
+            for api in repos/search repos/issues/search; do
+                code=$(printf 'Authorization: token %s\n' "$token" |
+                    curl -s -o /dev/null -w '%{http_code}' --max-time 15 -H @- "$site/api/v1/$api?limit=1" 2>/dev/null)
+                [ "$code" = 200 ] || break
+            done
+            case "$code" in
+                200) ok "${site#*://} takes its token in $ftf" ;;
+                401) bad "${site#*://} refuses its token in $ftf (expired or wrong), so it is asked without one" "make a new token there" ;;
+                403) bad "${site#*://} refuses its token in $ftf for /$api" "make a token there with read:repository and read:issue" ;;
+                429) warn "${site#*://} answers 429 (too many requests) even with its token" "its limit may be per address: a lower SYNC_JOBS asks less at once" ;;
+                *) warn "couldn't try the token for ${site#*://} (HTTP ${code:-000})" "check the host name in $ftf; only Forgejo and Gitea sites are supported" ;;
+            esac
+        done < "$ftf"
+    fi
+fi
 if [ -r "$etc/blocklist.txt" ]; then
     # Lines with fields (site | owner | repo | address | category | time | comment), by
     # category; older lines that are only an entry count as "no category"

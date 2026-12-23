@@ -34,11 +34,13 @@ GitHub's limit from 60 to 5000 requests an hour. Answers that did not change sin
 the last check (ETag) do not count against it, so after the first pass a daily
 check of every repo costs little.
 
-Forgejo and Gitea sites are recognized by their API (/api/v1/version) and need no token.
+Forgejo and Gitea sites are recognized by their API (/api/v1/version) and need no token;
+one that limits visitors without a token can be given one in FORGE_TOKEN_FILE.
 ARCHIVE_FORGEJO=0 leaves them out. Repos on other hosts (GitLab, ...) are skipped.
 When repos.txt names another host for a repo than last time, what the old host had is
 put aside under <owner>/<repo>/releases/~<old host>/, so the two are never mixed up.
 """
+import base64
 import hashlib
 import http.client
 import json
@@ -103,13 +105,41 @@ def now_iso():
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def forge_tokens(path):
+    """{https://host: token} from FORGE_TOKEN_FILE, a "host token" line for each Forgejo or
+    Gitea site. Lines that are anything else are left out (gitreflector-doctor reports them)."""
+    out = {}
+    try:
+        lines = Path(path).read_text("utf-8", "replace").splitlines()
+    except OSError:
+        return out
+    for line in lines:
+        f = line.split("#", 1)[0].split()
+        if len(f) == 2 and re.fullmatch(r"[A-Za-z0-9._~+/=-]+", f[1]):
+            out[(f[0] if "://" in f[0] else "https://" + f[0]).rstrip("/").lower()] = f[1]
+    return out
+
+
+def git_env(base, token):
+    """ENV, with the site's token sent on git's requests to that site (as gitreflector-sync does).
+    Redirects are off with it: git would hand the token on to wherever they lead."""
+    if not token:
+        return ENV
+    n = int(ENV.get("GIT_CONFIG_COUNT") or 0)
+    key = f"http.{base}/.extraHeader"
+    basic = base64.b64encode(f"git-reflector:{token}".encode()).decode()
+    return {**ENV, "GIT_CONFIG_COUNT": str(n + 3), f"GIT_CONFIG_KEY_{n}": key, f"GIT_CONFIG_VALUE_{n}": "",
+            f"GIT_CONFIG_KEY_{n + 1}": key, f"GIT_CONFIG_VALUE_{n + 1}": f"Authorization: Basic {basic}",
+            f"GIT_CONFIG_KEY_{n + 2}": f"http.{base}/.followRedirects", f"GIT_CONFIG_VALUE_{n + 2}": "false"}
+
+
 def config():
     """Settings from config.env, read the way the shell scripts read it."""
     path = os.environ.get("GITREFLECTOR_CONFIG", "/etc/gitreflector/config.env")
     names = ["MIRROR_ROOT", "STATE_DIR", "REPO_LIST", "ARCHIVE_ROOT", "GITHUB_TOKEN_FILE", "GITHUB_API", "GITHUB_WEB",
              "GITHUB_EVERY_HOURS", "GITHUB_MAX_MINUTES", "SAVE_RELEASES", "SAVE_ISSUES", "SAVE_FORKS",
              "RELEASE_MAX_MB", "GITHUB_DOWNLOAD_JOBS", "MIN_FREE_MB", "MIN_FREE_PERCENT", "FORK_RESCUE", "FETCH_TIMEOUT",
-             "ARCHIVE_FORGEJO"]
+             "ARCHIVE_FORGEJO", "FORGE_TOKEN_FILE"]
     script = 'set -a; . "$1" >/dev/null; shift; for n; do printf "%s=%s\\0" "$n" "${!n}"; done'
     bash = shutil.which("bash") or "bash"
     out = subprocess.run([bash, "-c", script, "config", path, *names], capture_output=True, check=True).stdout
@@ -139,6 +169,7 @@ def config():
         "api": (c.get("GITHUB_API") or "https://api.github.com").rstrip("/"),
         "web": (c.get("GITHUB_WEB") or "https://github.com").rstrip("/"),
         "token": token,
+        "forge_tokens": forge_tokens(c.get("FORGE_TOKEN_FILE") or "/etc/gitreflector/forge-tokens"),
         "forgejo": (c.get("ARCHIVE_FORGEJO") or "1") != "0",
         "every": num("GITHUB_EVERY_HOURS", 24) * 3600,
         "minutes": num("GITHUB_MAX_MINUTES", 15),
@@ -296,8 +327,8 @@ class ForgeApi(Api):
     other names, which clean() puts right; paging and "since" work differently."""
     forge = True
 
-    def __init__(self, base):
-        self.base, self.token = base + "/api/v1", ""
+    def __init__(self, base, token=""):
+        self.base, self.token = base + "/api/v1", token
         self.home, self.web, self.label = base, base, urlsplit(base).netloc
         self.remaining, self.reset, self.calls = None, 0, 0
         self.clock = 0   # the site's own time, from its last answer
@@ -311,6 +342,8 @@ class ForgeApi(Api):
         self.calls += 1
         url = self.base + path
         req = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": "git-reflector"})
+        if self.token:   # not passed on if the site redirects somewhere else
+            req.add_unredirected_header("Authorization", f"token {self.token}")
         try:
             with urllib.request.urlopen(req, timeout=60) as r:
                 body = r.read(FORGE_ANSWER + 1)
@@ -332,8 +365,28 @@ class ForgeApi(Api):
         except (OSError, http.client.HTTPException) as e:   # no connection, a timeout, cut off
             raise HostDown(f"GET {url}: {e}")
 
+    def check_token(self):
+        """Tries the token on the two kinds of lists the archive reads. A site refuses every
+        request with a wrong token, public or not, so a refused one isn't used in this run."""
+        for path in ("/repos/search?limit=1", "/repos/issues/search?limit=1") if self.token else ():
+            self.check_time()
+            self.calls += 1
+            req = urllib.request.Request(self.base + path, headers={"Accept": "application/json", "User-Agent": "git-reflector"})
+            req.add_unredirected_header("Authorization", f"token {self.token}")
+            try:
+                urllib.request.urlopen(req, timeout=60).close()
+            except urllib.error.HTTPError as e:
+                if e.code in (401, 403):
+                    log(f"{self.label} refused its token in FORGE_TOKEN_FILE (HTTP {e.code}: expired, wrong, or without "
+                        "read:repository and read:issue); going on without it")
+                    self.token = ""
+                    return
+            except (OSError, http.client.HTTPException):
+                return   # is_forge finds out whether the site is down
+
     def is_forge(self):
         """Whether the site is Forgejo or Gitea: they answer this with {"version": "..."}."""
+        self.check_token()
         try:
             data = self.fetch("/version")[1]
         except HostDown:
@@ -458,7 +511,7 @@ class Archiver:
         base = self.names.get(name, GITHUB)
         if base in self.apis:
             return self.apis[base]
-        api, was = ForgeApi(base), (self.hosts.get(base) or {}).get("forge")
+        api, was = ForgeApi(base, self.cfg["forge_tokens"].get(base.lower(), "")), (self.hosts.get(base) or {}).get("forge")
         self.apis[base] = None
         try:
             forge = api.is_forge()
@@ -925,7 +978,8 @@ class Archiver:
             try:
                 p = subprocess.run([*git, "fetch", "--quiet", "--no-tags", "--prune", url,
                                     f"+refs/heads/*:refs/forks/{fowner}/heads/*"],
-                                   env=ENV, capture_output=True, timeout=self.cfg["fetch_timeout"])
+                                   env=git_env(self.api.home, self.api.token) if self.api.forge else ENV,
+                                   capture_output=True, timeout=self.cfg["fetch_timeout"])
             except subprocess.TimeoutExpired:
                 continue
             if p.returncode:

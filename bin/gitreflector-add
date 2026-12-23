@@ -114,7 +114,9 @@ repos given by hand are not screened (unless --screen). SOURCE_SCREEN=0 in confi
 the screen off for every source; ?screen=0 on a source's address turns it off for that one
 (?screen=1 on for that one when SOURCE_SCREEN=0); --no-screen and --screen win over both.
 """
+import base64
 import fnmatch
+import http.client
 import ipaddress
 import json
 import os
@@ -125,6 +127,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -210,8 +213,7 @@ def ref_part(name):
 def remote_refs(url):
     """(default branch's commit, {ref: object}) from the host, or None if it doesn't answer."""
     try:
-        p = subprocess.run(["git", "ls-remote", "--symref", url, "HEAD", "refs/heads/*", "refs/tags/*"],
-                           capture_output=True, timeout=60, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+        p = ask_git(["git", "ls-remote", "--symref", url, "HEAD", "refs/heads/*", "refs/tags/*"], url, timeout=60)
     except subprocess.TimeoutExpired:
         return None
     if p.returncode:
@@ -265,8 +267,8 @@ def fold_into(mirrors, keep, url, key, refs):
     owner, name = key.split("/")
     prefix = f"refs/forks/{ref_part(owner)}/{ref_part(name)}/"
     run = [*as_owner(dst), "git", "--git-dir", str(dst)]
-    p = subprocess.run([*run, "fetch", "--quiet", "--no-tags", url, f"+refs/heads/*:{prefix}heads/*", f"+refs/tags/*:{prefix}tags/*"],
-                       capture_output=True, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"}, timeout=3600)
+    p = ask_git([*run, "fetch", "--quiet", "--no-tags", url, f"+refs/heads/*:{prefix}heads/*", f"+refs/tags/*:{prefix}tags/*"],
+                url, timeout=3600)
     if p.returncode:
         return p.stderr.decode("utf-8", "replace").strip()[-300:] or "fetch failed"
     have = subprocess.run([*run, "for-each-ref", "--format=%(refname) %(objectname)", prefix], capture_output=True)
@@ -676,6 +678,83 @@ def github_settings():
     return (c.get("GITHUB_API") or "https://api.github.com").rstrip("/"), web, token
 
 
+FORGE_CHECK = threading.Lock()
+FORGE_TOKENS = {}   # {https://host: its token, or "" when it has none or refused it}
+
+
+def forge_token(url):
+    """The token for the Forgejo or Gitea site a url is on, from FORGE_TOKEN_FILE (a "host
+    token" line for each site), or "". Tried once: a site refuses every request with a wrong
+    token, even for public repos, so a refused one isn't used."""
+    u = urlsplit(url)
+    site = f"{u.scheme}://{u.netloc.rpartition('@')[2]}".lower()
+    with FORGE_CHECK:
+        if site not in FORGE_TOKENS:
+            token = read_forge_tokens().get(site, "")
+            if token:
+                req = urllib.request.Request(f"{site}/api/v1/repos/search?limit=1", headers={"User-Agent": "git-reflector"})
+                req.add_unredirected_header("Authorization", f"token {token}")
+                try:
+                    urllib.request.urlopen(req, timeout=20).close()
+                except urllib.error.HTTPError as e:
+                    if e.code in (401, 403):
+                        print(f"note: {u.netloc} refused its token in FORGE_TOKEN_FILE (HTTP {e.code}: expired, wrong, "
+                              "or without read:repository); going on without it", file=sys.stderr)
+                        token = ""
+                except (OSError, http.client.HTTPException):
+                    pass   # what is asked next finds out
+            FORGE_TOKENS[site] = token
+        return FORGE_TOKENS[site]
+
+
+def read_forge_tokens():
+    """{https://host: token} from FORGE_TOKEN_FILE. Lines that aren't "host token" are left out
+    (gitreflector-doctor reports them)."""
+    path = os.environ.get("GITREFLECTOR_CONFIG", "/etc/gitreflector/config.env")
+    try:
+        out = subprocess.run([shutil.which("bash") or "bash", "-c", '. "$1" >/dev/null; printf %s "${FORGE_TOKEN_FILE:-}"',
+                              "config", path], capture_output=True, check=True).stdout.decode("utf-8", "replace")
+    except (OSError, subprocess.CalledProcessError):
+        out = ""
+    tokens = {}
+    try:
+        for line in Path(out or "/etc/gitreflector/forge-tokens").read_text("utf-8", "replace").splitlines():
+            f = line.split("#", 1)[0].split()
+            if len(f) == 2 and re.fullmatch(r"[A-Za-z0-9._~+/=-]+", f[1]):
+                tokens[(f[0] if "://" in f[0] else "https://" + f[0]).rstrip("/").lower()] = f[1]
+    except OSError:
+        pass
+    return tokens
+
+
+def ask_git(cmd, url, **options):
+    """subprocess.run for a git command that asks url, with the site's token if it has one.
+    Git doesn't follow redirects with a token, and a renamed repo redirects: then once more
+    without it."""
+    env = git_env(url)
+    p = subprocess.run(cmd, capture_output=True, env=env, **options)
+    if p.returncode and b"returned error: 30" in p.stderr:
+        p = subprocess.run(cmd, capture_output=True, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"}, **options)
+    return p
+
+
+def git_env(url):
+    """The environment for a git command that asks url: never a password prompt, and the site's
+    token, if it has one, on git's requests to that site only (as gitreflector-sync does).
+    Redirects are off with it: git would hand the token on to wherever they lead."""
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    token = forge_token(url)
+    if token:
+        u, n = urlsplit(url), int(env.get("GIT_CONFIG_COUNT") or 0)
+        site = f"http.{u.scheme}://{u.netloc.rpartition('@')[2]}/"
+        key = f"{site}.extraHeader"
+        basic = base64.b64encode(f"git-reflector:{token}".encode()).decode()
+        env.update({"GIT_CONFIG_COUNT": str(n + 3), f"GIT_CONFIG_KEY_{n}": key, f"GIT_CONFIG_VALUE_{n}": "",
+                    f"GIT_CONFIG_KEY_{n + 1}": key, f"GIT_CONFIG_VALUE_{n + 1}": f"Authorization: Basic {basic}",
+                    f"GIT_CONFIG_KEY_{n + 2}": f"{site}.followRedirects", f"GIT_CONFIG_VALUE_{n + 2}": "false"})
+    return env
+
+
 def owner_source(text, gitlab=False):
     """The --from address for a --user (or --gitlab) value: the page of one GitHub user or
     organization (NAME, @NAME, github.com/NAME or a link to it), or of a GitLab user or
@@ -1003,8 +1082,12 @@ def without_screen(address):
 
 def api_get(url, headers, raw=False):
     """JSON (or text, with raw) at an API address; None when it isn't there (404, 409 for an
-    empty repo, 410, 451) or isn't JSON. Raises RateLimited, or OSError for other failures."""
+    empty repo, 410, 451) or isn't JSON. Raises RateLimited, or OSError for other failures.
+    Requests to a Forgejo or Gitea API carry the site's token, if it has one."""
     req = urllib.request.Request(url, headers={"User-Agent": "git-reflector (repo screening)", **headers})
+    token = forge_token(url) if urlsplit(url).path.startswith("/api/v1/") else ""
+    if token:   # not passed on if the site redirects somewhere else
+        req.add_unredirected_header("Authorization", f"token {token}")
     try:
         with urllib.request.urlopen(req, timeout=60) as r:
             body = r.read(4 * 1024 * 1024).decode("utf-8", "replace")
@@ -1349,7 +1432,8 @@ def screen(urls, forks_ok, origin, have, mirrors, rules, limit, quiet, dry):
             state.pop(screen_key(u), None)
     if limited:
         print(f"the API limit of {', '.join(sorted(limited))} is used up; the rest are screened next run"
-              + ("" if github_settings()[2] else " (a token in GITHUB_TOKEN_FILE raises GitHub's)"))
+              + ("" if github_settings()[2] else " (a token in GITHUB_TOKEN_FILE raises GitHub's)")
+              + " (one in FORGE_TOKEN_FILE can raise a Forgejo or Gitea site's)")
     if not dry:
         try:
             save_screened(state)
@@ -1542,8 +1626,7 @@ def on_private_host(origin):
 
 def reachable(url):
     try:
-        return subprocess.run(["git", "ls-remote", "--heads", url], capture_output=True, timeout=60,
-                              env={**os.environ, "GIT_TERMINAL_PROMPT": "0"}).returncode == 0
+        return ask_git(["git", "ls-remote", "--heads", url], url, timeout=60).returncode == 0
     except subprocess.TimeoutExpired:
         return False
 
