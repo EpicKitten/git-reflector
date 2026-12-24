@@ -18,12 +18,34 @@ let pos = 0, playing = false, speed = 1, gen = 0, lastFrame = 0, lastPanel = 0, 
 
 // --- Loading ---------------------------------------------------------------
 
+// The status line with a bar under it. part is 0 to 1; without one the bar only shows that
+// something is happening. Any plain text put in the status line later takes the bar away.
+const loadText = el("span"), loadBar = el("progress", { max: 1, "aria-label": "Loading the timeline" });
+function showLoading(text, part) {
+  loadText.textContent = text;
+  if (part === undefined) loadBar.removeAttribute("value"); else loadBar.value = Math.min(1, part);
+  if (loadBar.parentNode !== $("status")) $("status").replaceChildren(loadText, loadBar);
+}
+// Downloading the two data files is the first part of the bar, going through the commits the
+// rest. Once the files are here (another project picked), the commits are all of it.
+const DOWNLOAD = 0.8, arrived = {};
+let commitsFrom = 0;
+if (STATIC) staticApi.onProgress = (name, got, sizes) => {
+  arrived[name] = got;
+  const sum = (o) => (o["commits.json"] || 0) + (o["stats.json"] || 0), all = sizes ? sum(sizes) : 0;
+  if (!all) return showLoading(`Loading… ${(sum(arrived) / 1e6).toFixed(1)} MB`);
+  commitsFrom = DOWNLOAD;
+  const part = DOWNLOAD * Math.min(1, sum(arrived) / all);
+  showLoading(`Loading… ${Math.floor(part * 100)}%`, part);
+};
+const breathe = () => new Promise((done) => setTimeout(done));
+
 async function load() {
   const mine = ++gen;
   setPlaying(false);
   commits = [];
   syncUrl();
-  $("status").textContent = "Loading…";
+  if (!commitsFrom) showLoading("Loading…");   // else the first file is in, and the bar goes on from there
   try {
     for (let attempt = 0; ; attempt++) {
       const got = await fetchAll(mine);
@@ -33,19 +55,33 @@ async function load() {
       if (attempt === 2) throw new Error("the data kept changing; reload the page");
     }
     $("status").textContent = `${commits.length.toLocaleString()} commit${commits.length === 1 ? "" : "s"}`;
+    commitsFrom = 0;
     seek(0);
     if (commits.length && !calm.matches) setPlaying(true);
-  } catch (e) { if (mine === gen) $("status").textContent = `Could not load: ${e.message}`; }
+  } catch (e) {
+    if (mine !== gen) return;
+    commitsFrom = 0;
+    delete arrived["stats.json"];   // it is downloaded again on the next try
+    $("status").textContent = `Could not load: ${e.message}`;
+  }
 }
 async function fetchAll(mine) {
   const q = { repos: opts.repos.join(","), mode: opts.mode }, stats = await api("stats", q), items = [];
+  let drawn = performance.now();
   do {
     const d = await api("log", { ...q, branch: "", archived: 0, pulls: 0, q: "", skip: items.length, limit: PAGE });
     if (mine !== gen) return null;
     if (d.fp !== stats.fp || d.total !== stats.commits.length) return null;
     if (!d.items.length) break;
     items.push(...d.items);
-    $("status").textContent = `Loading ${items.length.toLocaleString()} of ${d.total.toLocaleString()} commits`;
+    showLoading(`Loading ${items.length.toLocaleString()} of ${d.total.toLocaleString()} commits`,
+      commitsFrom + (1 - commitsFrom) * items.length / d.total);
+    // On the published site nothing here waits for the network, so let the browser draw now and then.
+    if (performance.now() - drawn > 50) {
+      await breathe();
+      if (mine !== gen) return null;
+      drawn = performance.now();
+    }
   } while (items.length < stats.commits.length);
   return items.length === stats.commits.length ? { stats, items } : null;
 }
