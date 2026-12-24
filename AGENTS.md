@@ -115,7 +115,7 @@ There is no test suite. Before committing:
 
 ```sh
 for f in bin/gitreflector-sync bin/gitreflector-torrent bin/gitreflector-publish bin/gitreflector-backup bin/gitreflector-doctor bin/gitreflector-links update.sh setup*.sh onboard.sh tools/*.sh completions/gitreflector; do bash -n "$f"; done
-python3 -B -m py_compile bin/gitreflector-tree bin/gitreflector-github bin/gitreflector-stats bin/gitreflector-add bin/gitreflector-admin tools/nginx-well-known.py cgit/gitreflector-highlight cgit/gitreflector-about cgit/gitreflector-commit
+python3 -B -m py_compile bin/gitreflector-tree bin/gitreflector-github bin/gitreflector-stats bin/gitreflector-add bin/gitreflector-admin tools/nginx-well-known.py tools/move-fetchable.py cgit/gitreflector-highlight cgit/gitreflector-about cgit/gitreflector-commit
 node --check tree/*.js contributors/contributors.js archive/archive.js stats/stats.js
 ```
 

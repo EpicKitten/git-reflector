@@ -14,6 +14,16 @@
 # And last, from the checkout on the NEW computer:
 #   sudo tools/move-server.sh finish                 put the site together and start syncing
 #
+# A smaller move: with --skip-fetchable after copy and final, repos whose git host still
+# has everything this server has are left out, and the new computer's first sync fetches
+# them. Repos that are gone, or hold work upstream rewrote or deleted, are still copied.
+# The torrent snapshots are left out too, as they hold every repo; a new one is made there.
+#   sudo tools/move-server.sh copy  --skip-fetchable [user@]newhost
+#   sudo tools/move-server.sh final --skip-fetchable [user@]newhost
+#   sudo tools/move-server.sh missing                on the NEW computer: the left-out repos
+#                                                    it doesn't have yet. Keep the old server
+#                                                    until there are none.
+#
 # It copies /etc/gitreflector, the mirrors (the .attic too), the snapshots, the repo
 # archive, the homepage, torrents and tree view, the state folder (with the private
 # author emails) and the certificates nginx uses, to the same paths, over SSH. The
@@ -27,13 +37,22 @@
 # "final". It keeps serving the site until you point DNS at the new computer.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-[ "$(id -u)" -eq 0 ] || { echo "run as root: sudo $0 ${*:-copy|final|finish}"; exit 1; }
+[ "$(id -u)" -eq 0 ] || { echo "run as root: sudo $0 ${*:-copy|final|finish|missing}"; exit 1; }
 CONFIG=${GITREFLECTOR_CONFIG:-/etc/gitreflector/config.env}
 [ -f "$CONFIG" ] || { echo "no $CONFIG: is git-reflector installed here?"; exit 1; }
 # shellcheck source=/dev/null
 . "$CONFIG"
-cmd=${1:-} host=${2:-}
+# Written by --skip-fetchable: the repos left out. It is copied with /etc/gitreflector.
+SKIPPED=$(dirname "$CONFIG")/move-skipped.txt
+skip_fetchable=0 args=()
+for a in "$@"; do
+    if [ "$a" = --skip-fetchable ]; then skip_fetchable=1; else args+=("$a"); fi
+done
+cmd=${args[0]:-} host=${args[1]:-}
 usage() { sed -n '2,/^set /p' "$0" | grep '^#' | sed 's/^# \{0,1\}//'; exit 2; }
+
+[ "${#args[@]}" -le 2 ] && [[ $host != -* ]] || usage
+[ "$skip_fetchable" = 0 ] || [ "$cmd" = copy ] || [ "$cmd" = final ] || usage
 
 sync_running() {
     case "$(systemctl show -p ActiveState --value gitreflector.service 2>/dev/null)" in
@@ -91,14 +110,33 @@ check_host() {
     esac
 }
 
+# Fills $excludes with what --skip-fetchable leaves out, as rsync patterns from /
+excludes=()
+leave_out() {
+    local mirrors=${MIRROR_ROOT:-/srv/git/mirrors} snapshots=${SNAPSHOT_ROOT:-/srv/snapshots}
+    local torrents=${TORRENT_ROOT:-/srv/www/torrents} state=${STATE_DIR:-/var/lib/gitreflector} name
+    rm -f "$SKIPPED"   # a list from an earlier copy no longer holds
+    [ "$skip_fetchable" = 1 ] || return 0
+    python3 -B tools/move-fetchable.py "$SKIPPED.new"
+    mv "$SKIPPED.new" "$SKIPPED"
+    while IFS= read -r name; do excludes+=("--exclude=${mirrors%/}/$name.git/"); done < "$SKIPPED"
+    # Snapshots hold every repo's files, and their torrents need them. Without the time of
+    # the last one, the new computer makes its own after its first sync.
+    excludes+=("--exclude=${snapshots%/}/git-mirrors-*" "--exclude=${snapshots%/}/.git-mirrors-*"
+        "--exclude=${snapshots%/}/latest" "--exclude=${torrents%/}/*.torrent"
+        "--exclude=${torrents%/}/latest.magnet" "--exclude=${state%/}/last-snapshot")
+}
+
 copy() {
     local list
+    leave_out
     mapfile -t list < <(paths)
     echo "==> Copying to $host:"
     printf '    %s\n' "${list[@]}"
     # -a everything as it is, -H hard links (snapshots share the mirrors' pack files),
     # -R the same paths there. Owners go by name: setup made the same users there.
-    rsync -aHR --info=progress2 --human-readable -e "$(ssh_cmd)" --rsync-path="$RSYNC_PATH" "$@" "${list[@]}" "$host:/"
+    rsync -aHR --info=progress2 --human-readable -e "$(ssh_cmd)" --rsync-path="$RSYNC_PATH" \
+        ${excludes[@]+"${excludes[@]}"} "$@" "${list[@]}" "$host:/"
 }
 
 case "$cmd" in
@@ -107,7 +145,7 @@ copy)
     copy
     echo
     echo "Copied. Run it again any time to catch up; when you are ready to switch, run:"
-    echo "    sudo $0 final $host"
+    echo "    sudo $0 final$([ "$skip_fetchable" = 0 ] || echo ' --skip-fetchable') $host"
     ;;
 final)
     check_host
@@ -123,13 +161,16 @@ final)
     echo "Done here. This server keeps serving the site, without syncing, until DNS moves."
     echo "On $host, from its git-reflector checkout:"
     echo "    sudo tools/move-server.sh finish"
+    if [ -s "$SKIPPED" ]; then
+        echo "Keep this server: $(wc -l < "$SKIPPED") repos were left out, and $host has yet to fetch them."
+    fi
     ;;
 finish)
     [ -z "$host" ] || usage
     sync_running && { echo "ERROR: a sync is running here already"; exit 1; }
     mirrors=${MIRROR_ROOT:-/srv/git/mirrors}
     n=$(find "$mirrors" -mindepth 2 -maxdepth 2 -type d -name '*.git' ! -name '.*' 2>/dev/null | wc -l)
-    [ "$n" -gt 0 ] || { echo "ERROR: no mirrors in $mirrors: run copy and final on the old server first"; exit 1; }
+    [ "$n" -gt 0 ] || [ -s "$SKIPPED" ] || { echo "ERROR: no mirrors in $mirrors: run copy and final on the old server first"; exit 1; }
     echo "==> $n mirrors in $mirrors"
     user=$(systemctl show -p User --value gitreflector.service 2>/dev/null); user=${user:-gitreflector}
     if [ -n "$(find "$mirrors" -mindepth 1 -maxdepth 2 ! -user "$user" -print -quit)" ]; then
@@ -180,6 +221,27 @@ finish)
     echo
     echo "Follow the first run with: journalctl -fu gitreflector"
     echo "Then point DNS at this computer. Keep the old one until it has moved over."
+    if [ -s "$SKIPPED" ]; then
+        echo
+        echo "$(wc -l < "$SKIPPED") repos were left out of the move, and the first run fetches them. Keep the old"
+        echo "computer, and its mirrors, until this says that none are missing:"
+        echo "    sudo tools/move-server.sh missing"
+    fi
+    ;;
+missing)
+    [ -z "$host" ] || usage
+    [ -f "$SKIPPED" ] || { echo "No repos were left out of a move to this computer (no $SKIPPED)."; exit 0; }
+    n=0
+    while IFS= read -r name; do
+        # The sync moves a new repo to this name only once all of it is in
+        [ -f "${MIRROR_ROOT:-/srv/git/mirrors}/$name.git/HEAD" ] || { echo "$name"; n=$((n + 1)); }
+    done < "$SKIPPED"
+    if [ "$n" -gt 0 ]; then
+        echo "$n of $(wc -l < "$SKIPPED") repos left out of the move are missing here. The hourly sync fetches them;"
+        echo "for one that keeps failing, copy its folder from the old computer."
+        exit 1
+    fi
+    echo "None missing: all $(wc -l < "$SKIPPED") repos left out of the move are here."
     ;;
 *) usage ;;
 esac
