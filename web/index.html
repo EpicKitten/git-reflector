@@ -171,6 +171,7 @@
       <h2>Browse repositories</h2>
       <p>Explore code, history and branches in the web viewer, or clone any repo directly.</p>
       <div class="stat" id="repo-stat">&nbsp;</div>
+      <div class="stat" id="repo-slow" hidden>With this many repos, the list may be slow to open the first time.</div>
       <div class="actions"><a class="btn primary" href="/repos/"><span class="emo" aria-hidden="true">📂</span> Open repositories</a></div>
     </div>
 
@@ -376,6 +377,8 @@
     el.innerHTML = "<b>" + n.toLocaleString() + "</b> repositories" +
       (attic ? " &middot; <b>" + size(attic) + "</b> in the attic" : "");
     el.title = attic ? "The attic holds retired duplicate copies, set aside and not counted in the mirrored size" : "";
+    // A long list takes cgit a while to build when it is not cached yet
+    document.getElementById("repo-slow").hidden = n < 1000;
   }
 
   // "Mirrored": the code (the hourly sync's stats) plus the release files the repo archive
