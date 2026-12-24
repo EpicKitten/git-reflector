@@ -212,6 +212,8 @@ function nearestPos(entry) {
 function shownLinks() {
   return state.archived ? state.links.filter((l) => !state.selected.size || state.selected.has(l.repo)) : [];
 }
+const showLoading = loadingBar($("log-count"), "Loading commits");
+followDownload(showLoading, ["commits.json"]);
 function resetTree() {
   state.layout = new LaneLayout(state.selected.size !== 1, shownLinks());
   state.graphWidth = 0;
@@ -228,7 +230,7 @@ function reload() {
   $("rows").replaceChildren($("rows-space"));
   $("rows").scrollTop = 0;
   drawRows(true);
-  $("log-count").textContent = "Loading…";
+  showLoading("Loading…");
   more();
 }
 // Loads the next page. Resolves to false if there was nothing to load or it failed.
@@ -322,10 +324,16 @@ async function jumpTo(id) {
   const gen = state.gen, buttons = [$("go-event"), $("go-dead")];
   for (const b of buttons) b.disabled = true;
   try {
-    let at;
+    let at, drawn = performance.now();
     const find = () => { const k = state.entries.findIndex((e) => e.event?.id === id); return k < 0 ? -1 : posOf(k); };
     while ((at = find()) < 0) {
-      $("log-count").textContent = `Loading ${state.items.length.toLocaleString()} of ${state.total.toLocaleString()}…`;
+      showLoading(`Loading ${state.items.length.toLocaleString()} of ${state.total.toLocaleString()}…`,
+        state.total ? state.items.length / state.total : undefined);
+      if (performance.now() - drawn > 50) {
+        await breathe();
+        if (gen !== state.gen) return;
+        drawn = performance.now();
+      }
       const ok = await more();
       if (gen !== state.gen) return;
       if (!ok && state.entries.findIndex((e) => e.event?.id === id) < 0) return;
@@ -536,7 +544,10 @@ $("pulls").addEventListener("change", (e) => { state.pulls = e.target.checked; r
 $("branch").addEventListener("change", (e) => { state.branch = e.target.value; reload(); });
 $("compare-open").addEventListener("click", showCompare);
 $("detail-close").addEventListener("click", closeDetail);
-$("refresh").addEventListener("click", async () => { $("refresh").hidden = true; await loadRepos(); changed(); });
+$("refresh").addEventListener("click", async () => {
+  $("refresh").hidden = true;
+  try { await loadRepos(); changed(); } catch { showCount(); $("refresh").hidden = false; }   // what was loaded still works
+});
 // Opening the details narrows the tree column, so check again whenever its size changes.
 new ResizeObserver(revealLane).observe($("graph-scroll"));
 $("rows").addEventListener("scroll", () => { drawRows(); fill(); });
@@ -595,5 +606,6 @@ setInterval(async () => {
   for (const r of (link.get("repos") || "").split(",")) if (r) state.selected.add(r);
   state.q = $("search").value = (link.get("q") || "").trim();
   if (link.get("commit")) showCommit(link.get("commit"), link.get("project") || "");
-  try { await loadRepos(); changed(); } catch (e) { $("rows").append(el("div", { className: "note" }, `Could not load: ${e.message}`)); }
+  showLoading("Loading…");
+  try { await loadRepos(); changed(); } catch (e) { $("log-count").textContent = ""; $("rows").append(el("div", { className: "note" }, `Could not load: ${e.message}`)); }
 })();

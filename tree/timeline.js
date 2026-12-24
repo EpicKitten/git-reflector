@@ -18,27 +18,15 @@ let pos = 0, playing = false, speed = 1, gen = 0, lastFrame = 0, lastPanel = 0, 
 
 // --- Loading ---------------------------------------------------------------
 
-// The status line with a bar under it. part is 0 to 1; without one the bar only shows that
-// something is happening. Any plain text put in the status line later takes the bar away.
-const loadText = el("span"), loadBar = el("progress", { max: 1, "aria-label": "Loading the timeline" });
-function showLoading(text, part) {
-  loadText.textContent = text;
-  if (part === undefined) loadBar.removeAttribute("value"); else loadBar.value = Math.min(1, part);
-  if (loadBar.parentNode !== $("status")) $("status").replaceChildren(loadText, loadBar);
-}
+const showLoading = loadingBar($("status"), "Loading the timeline");
 // Downloading the two data files is the first part of the bar, going through the commits the
 // rest. Once the files are here (another project picked), the commits are all of it.
-const DOWNLOAD = 0.8, arrived = {};
+const DOWNLOAD = 0.8;
 let commitsFrom = 0;
-if (STATIC) staticApi.onProgress = (name, got, sizes) => {
-  arrived[name] = got;
-  const sum = (o) => (o["commits.json"] || 0) + (o["stats.json"] || 0), all = sizes ? sum(sizes) : 0;
-  if (!all) return showLoading(`Loading… ${(sum(arrived) / 1e6).toFixed(1)} MB`);
-  commitsFrom = DOWNLOAD;
-  const part = DOWNLOAD * Math.min(1, sum(arrived) / all);
-  showLoading(`Loading… ${Math.floor(part * 100)}%`, part);
-};
-const breathe = () => new Promise((done) => setTimeout(done));
+followDownload((text, part) => {
+  if (part !== undefined) commitsFrom = DOWNLOAD;
+  showLoading(text, part);
+}, ["commits.json", "stats.json"], DOWNLOAD);
 
 async function load() {
   const mine = ++gen;
@@ -61,7 +49,6 @@ async function load() {
   } catch (e) {
     if (mine !== gen) return;
     commitsFrom = 0;
-    delete arrived["stats.json"];   // it is downloaded again on the next try
     $("status").textContent = `Could not load: ${e.message}`;
   }
 }

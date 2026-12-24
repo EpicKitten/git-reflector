@@ -1744,7 +1744,7 @@ def build(cfg, force=False):
     write_json(new / "data" / "meta.json", {"fp": fp, "checked": int(time.time()), "repos": repos, "sections": sections,
                                             "deaths": died, "news": posts, "links": links, "milestones": marks,
                                             "contributors": sum(not f["bot"] for f in folks), "top": top,
-                                            # For the timeline's loading bar: nginx compresses these, so the browser isn't told
+                                            # For the pages' loading bars: nginx compresses these, so the browser isn't told
                                             "sizes": {n: (new / "data" / n).stat().st_size for n in ("commits.json", "stats.json")}})
     for f in new.rglob("*"):
         os.chmod(f, 0o755 if f.is_dir() else 0o644)

@@ -21,17 +21,23 @@ const opts = { project: (params.get("repos") || "").split(",")[0], mode: params.
 let data = null, ranked = [], gen = 0, icons = {};
 const fmt = (n) => n.toLocaleString();
 
+const showLoading = loadingBar($("status"), "Loading the contributors");
+let downloading = false;
+followDownload((text, part) => { downloading = true; showLoading(text, part); }, ["commits.json", "stats.json"]);
+
 async function load() {
   const mine = ++gen;
   syncUrl();
-  $("status").textContent = "Counting…";
+  if (!downloading) showLoading("Counting…");   // else the first file is in, and the bar goes on from there
   try {
     const d = await api("stats", { repos: opts.project, mode: opts.mode });
     if (mine !== gen) return;
+    downloading = false;
     data = d;
     rank();
   } catch (e) {
     if (mine !== gen) return;
+    downloading = false;
     data = null;
     $("table").replaceChildren();
     $("summary").textContent = "";
