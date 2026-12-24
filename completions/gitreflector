@@ -131,6 +131,7 @@ _gr_admin() {
     local prev=$1 sub=${COMP_WORDS[1]}
     if [ "$COMP_CWORD" -eq 1 ]; then
         _gr_add categories "list, add, reorder, fill in or import the categories"
+        _gr_add news "replace the news on the tree view and timeline with a file"
         _gr_add move "put repos in a category"
         _gr_add unsorted "repos that no category lists"
         _gr_add check "problems in repos.txt and categories.txt"
@@ -172,6 +173,11 @@ _gr_admin() {
                     _gr_add -n "only check the file; change nothing"
                     _gr_add --no-regroup "don't regroup cgit now" ;;
             esac ;;
+        news)
+            if [ "$COMP_CWORD" -eq 2 ]; then
+                _gr_add import "replace news.txt with a file, and show it on the pages"
+            elif [[ $_gr_cur != -* ]]; then _gr_files
+            else _gr_add -n "only check the file; change nothing"; fi ;;
         move) if [ "$COMP_CWORD" -eq 2 ]; then _gr_categories; else _gr_repos; fi ;;
         check) _gr_add --online "also ask each host for its repo" ;;
         banner)
@@ -401,6 +407,7 @@ _gitreflector() {
             _gr_add --force "rebuild every file, even when nothing changed"
             _gr_add --pages "only refresh the pages and scripts"
             _gr_add --sections "only regroup cgit by categories.txt"
+            _gr_add --news "only put news.txt on the pages"
             _gr_add --cgit "only cgit's groups, Idle dates and extra sources"
             _gr_add --help "what it builds, and from what" ;;
         gitreflector-github)

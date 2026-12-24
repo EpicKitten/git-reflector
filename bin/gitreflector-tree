@@ -10,6 +10,8 @@
   gitreflector-tree --sections # only regroup cgit by categories.txt (gitreflector-admin
                                # categories import runs it); the tree view follows at the
                                # next build
+  gitreflector-tree --news     # only put news.txt on the pages, over the last build's data
+                               # (gitreflector-admin news import runs it)
   gitreflector-tree --cgit     # only cgit's groups, Idle dates and extra sources: quick, run by
                                # gitreflector.service right after each sync, so cgit is up
                                # to date every hour however long the tree view takes
@@ -776,12 +778,22 @@ TONES = ("good", "bad", "neutral")
 
 
 def news(path):
-    """News from news.txt: <time> | good, bad or neutral | <title> | <link or note>, both optional.
-    Only whole lines are comments, so a # inside a link is kept."""
-    out = []
+    """The posts in news.txt, newest first; lines that are wrong are logged."""
     if not path.is_file():
-        return out
-    for n, line in enumerate(path.read_text("utf-8").splitlines(), 1):
+        return []
+    posts, problems = read_news(path.read_text("utf-8"))
+    for n, why in problems:
+        log(f"WARN {path.name}:{n}: {why}")
+    return posts
+
+
+def read_news(text):
+    """News lines: <time> | good, bad or neutral | <title> | <link or note>, both optional.
+    Only whole lines are comments, so a # inside a link is kept. Returns the posts, newest
+    first, and the problems as (line number, what is wrong): gitreflector-admin news import
+    checks a file with this too."""
+    out, problems = [], []
+    for n, line in enumerate(text.splitlines(), 1):
         line = line.strip()
         if not line or line.startswith("#"):
             continue
@@ -791,11 +803,11 @@ def news(path):
             stamp, by = stamp[3:].strip(), True
         t = unix(stamp)
         if t is None or len(parts) < 3 or not parts[2]:
-            log(f"WARN {path.name}:{n}: expected '<time> | good, bad or neutral | <title> | <link or note>', ignoring {line!r}")
+            problems.append((n, f"expected '<time> | good, bad or neutral | <title> | <link or note>', ignoring {line!r}"))
             continue
         tone = parts[1].lower()
         if tone not in TONES:
-            log(f"WARN {path.name}:{n}: {parts[1]!r} is not good, bad or neutral; showing it as neutral")
+            problems.append((n, f"{parts[1]!r} is not good, bad or neutral; showing it as neutral"))
             tone = "neutral"
         url = note = ""
         for extra in parts[3:]:
@@ -807,7 +819,7 @@ def news(path):
     out.sort(key=lambda m: -m["t"])
     for i, m in enumerate(out):
         m["id"] = i
-    return out
+    return out, problems
 
 
 def styles(work, names):
@@ -1557,6 +1569,25 @@ def refresh_pages(cfg):
     return 0
 
 
+def refresh_news(cfg):
+    """Only the news, from news.txt as it is now, over the last build's data: quick, so an
+    import shows at once. The next build still sees that news.txt changed, and writes it again."""
+    meta = cfg["out"] / "data" / "meta.json"
+    if not cfg["on"]:
+        log("off (TREE=0 in config.env): the pages stay as they are")
+        return 0
+    if not meta.is_file():
+        log("no build yet: the first build puts the news on the pages")
+        return 0
+    posts = news(cfg["news"])
+    data = json.loads(meta.read_text("utf-8"))
+    data["news"] = posts
+    write_json(meta, data)
+    os.chmod(meta, 0o644)
+    log(f"news: {len(posts)} {'post' if len(posts) == 1 else 'posts'} on the pages")
+    return 0
+
+
 def build(cfg, force=False):
     start = time.time()
     phase("finding the mirrors")
@@ -1788,6 +1819,8 @@ def main():
             return refresh_pages(cfg)
         if "--sections" in sys.argv[1:]:
             return regroup(cfg)
+        if "--news" in sys.argv[1:]:
+            return refresh_news(cfg)
         if "--cgit" in sys.argv[1:]:
             return cgit_only(cfg)
         if not cfg["on"] and not force:

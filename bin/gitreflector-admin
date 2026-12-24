@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Site admin: categories, a check of the repo list, a banner on the site, a banlist, settings, and one log of every service.
+"""Site admin: categories, news, a check of the repo list, a banner on the site, a banlist, settings, and one log of every service.
 
   sudo gitreflector-admin categories                    each category and how many repos it has
   sudo gitreflector-admin categories add KEY "Label" [ICON]
@@ -17,6 +17,10 @@
                                                         .bak, and regroups cgit at once
   sudo gitreflector-admin move KEY owner/repo ...       put repos in category KEY
   sudo gitreflector-admin unsorted                      repos that no category lists
+  sudo gitreflector-admin news import FILE [-n]         replace news.txt with FILE (- for stdin):
+                                                        checks it, shows what changes, keeps the
+                                                        old one as a .bak, and puts it on the
+                                                        pages at once (-n only checks)
   sudo gitreflector-admin check [--online]              problems in repos.txt and categories.txt;
                                                         --online also asks each host for its repo
   sudo gitreflector-admin banner                        show the banner
@@ -248,7 +252,7 @@ ALSO = re.compile(r"(?<!\S)also=(\S+)")
 
 def config():
     path = os.environ.get("GITREFLECTOR_CONFIG", "/etc/gitreflector/config.env")
-    names = ["REPO_LIST", "CATEGORIES", "TORRENT_ROOT", "MIRROR_ROOT", "STATE_DIR", "TREE_ROOT", "ARCHIVE_ROOT", "AUTO_TRIM", "AUTO_REMOVE_BLOCKED", "TRIM_ORIGINAL", "TRIM_EACH_HOST", "SYNC_JOBS", "REPO_SOURCES"]
+    names = ["REPO_LIST", "CATEGORIES", "NEWS", "TORRENT_ROOT", "MIRROR_ROOT", "STATE_DIR", "TREE_ROOT", "ARCHIVE_ROOT", "AUTO_TRIM", "AUTO_REMOVE_BLOCKED", "TRIM_ORIGINAL", "TRIM_EACH_HOST", "SYNC_JOBS", "REPO_SOURCES"]
     script = 'set -a; . "$1" >/dev/null; shift; for n; do printf "%s=%s\\0" "$n" "${!n}"; done'
     out = subprocess.run([shutil.which("bash") or "bash", "-c", script, "config", path, *names],
                          capture_output=True, check=True).stdout
@@ -257,6 +261,7 @@ def config():
     return {
         "repos": Path(c.get("REPO_LIST") or etc / "repos.txt"),
         "categories": Path(c.get("CATEGORIES") or etc / "categories.txt"),
+        "news": Path(c.get("NEWS") or etc / "news.txt"),
         "banner": Path(c.get("TORRENT_ROOT") or "/srv/www/torrents") / "banner.json",
         "mirrors": Path(c.get("MIRROR_ROOT") or "/srv/git/mirrors"),
         "gone": Path(c.get("STATE_DIR") or "/var/lib/gitreflector") / "gone",
@@ -1364,6 +1369,84 @@ def categories_import(cfg, old, args):
         return 1
     empty_cgit_cache(cfg)
     print("cgit is regrouped. The tree view shows the new categories after the next hourly build.")
+    return 0
+
+
+def cmd_news(cfg, args):
+    """news import: replaces news.txt with another file, after checking it with the build's own
+    rules: a line it would ignore or show differently stops it. The old file is kept next to it."""
+    dry = "-n" in args
+    rest = [a for a in args if a != "-n"]
+    if len(rest) != 2 or rest[0] != "import" or (rest[1].startswith("-") and rest[1] != "-"):
+        die("usage: gitreflector-admin news import FILE [-n]   (FILE - reads stdin)", 2)
+    src, dest = rest[1], cfg["news"]
+    if src == "-":
+        raw = sys.stdin.buffer.read()
+    else:
+        f = Path(src)
+        if not f.is_file():
+            die(f"no file {src}")
+        if dest.exists() and f.resolve() == dest.resolve():
+            die(f"{src} is the news.txt in use; give another file")
+        raw = f.read_bytes()
+    try:
+        text = raw.decode("utf-8-sig")   # a BOM from a Windows editor is dropped
+    except UnicodeDecodeError as e:
+        die(f"{src}: not UTF-8 text (byte {e.start}); save it as UTF-8 and try again")
+    text = text.replace("\r\n", "\n").replace("\r", "\n").rstrip("\n") + "\n"
+
+    read_news = load_script("gitreflector-tree", "news import").read_news
+    posts, problems = read_news(text)
+    for n, why in problems:
+        print(f"PROBLEM  line {n}: {why}")
+    if problems:
+        die(f"\n{src}: {plural(len(problems), 'problem', 'problems')}; nothing changed. Fix them and import it again.")
+    if not posts:
+        die(f"{src} has no news posts; nothing changed")
+
+    # What changes, against the file in use. A post is the same one if its link is, or its
+    # title when it has no link.
+    old_text = dest.read_text("utf-8", "replace") if dest.is_file() else ""
+
+    def by_link(items):
+        return {p["url"] or p["title"].lower(): {k: v for k, v in p.items() if k != "id"} for p in items}
+    was, now = by_link(read_news(old_text)[0]), by_link(posts)
+    print(f"{src}: {plural(len(posts), 'post', 'posts')}.")
+    for what, items in (("new", [p for k, p in now.items() if k not in was]),
+                        ("changed", [p for k, p in now.items() if k in was and was[k] != p]),
+                        ("dropped (only in the news.txt in use)", [p for k, p in was.items() if k not in now])):
+        if items:
+            print(f"  {len(items)} {what}:")
+            for p in items[:8]:
+                print(f"    {time.strftime('%Y-%m-%d', time.gmtime(p['t']))} {p['tone']}: {p['title']}")
+            if len(items) > 8:
+                print(f"    ... and {len(items) - 8} more")
+    if old_text == text:
+        print("It is the same as the news.txt in use; nothing to do.")
+        return 0
+    if dry:
+        print(f"\n-n: nothing written. Run it again without -n to replace {dest}.")
+        return 0
+
+    bak = None
+    if dest.is_file():
+        bak = dest.with_name(f"{dest.name}.{time.strftime('%Y%m%d-%H%M%S')}.bak")
+        shutil.copy2(dest, bak)
+        dest.write_bytes(text.encode("utf-8"))   # into the same file: its owner and mode stay
+    else:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(text.encode("utf-8"))
+        os.chmod(dest, 0o644)
+    print(f"\nWrote {dest}" + (f" (the old one is {bak.name})." if bak else "."), flush=True)
+    tree = shutil.which("gitreflector-tree") or "/usr/local/bin/gitreflector-tree"
+    if not cfg["meta"].is_file() or not Path(tree).is_file():
+        print("There is no tree view yet: its first build puts the news on the pages.")
+        return 0
+    if subprocess.run([*as_owner(cfg["meta"].parent), tree, "--news"]).returncode:
+        print("The pages could not be updated now; the next hourly build does it.", file=sys.stderr)
+        return 1
+    if shutil.which("systemctl") and unit_running(PUBLISH_UNIT) is not None:
+        print("A publish run is going: if it had already read the old news, it puts that back until the next hourly build.")
     return 0
 
 
@@ -4320,15 +4403,20 @@ CODE_FILE = re.compile(r"\.(c|cc|cpp|cxx|h|hh|hpp|rs|go|py|js|mjs|ts|tsx|cs|java
 
 def load_add():
     """gitreflector-add as a module, so screen uses Repo Screening's own rules."""
+    return load_script("gitreflector-add", "screen")
+
+
+def load_script(name, task):
+    """Another of our Python commands as a module, so task uses its rules, not a copy of them."""
     import importlib.machinery
     import importlib.util
-    path = Path(__file__).resolve().parent / "gitreflector-add"
+    path = Path(__file__).resolve().parent / name
     if not path.is_file():
-        path = Path(shutil.which("gitreflector-add") or "/usr/local/bin/gitreflector-add")
+        path = Path(shutil.which(name) or f"/usr/local/bin/{name}")
     if not path.is_file():
-        die("screen needs gitreflector-add, installed next to gitreflector-admin")
+        die(f"{task} needs {name}, installed next to gitreflector-admin")
     sys.dont_write_bytecode = True   # no __pycache__ in /usr/local/bin
-    loader = importlib.machinery.SourceFileLoader("gitreflector_add", str(path))
+    loader = importlib.machinery.SourceFileLoader(name.replace("-", "_"), str(path))
     mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
     loader.exec_module(mod)
     return mod
@@ -4709,7 +4797,7 @@ def cmd_token(cfg, args):
     return 1 if failed else 0
 
 
-COMMANDS = {"categories": cmd_categories, "move": cmd_move, "unsorted": cmd_unsorted, "check": cmd_check, "banner": cmd_banner,
+COMMANDS = {"categories": cmd_categories, "news": cmd_news, "move": cmd_move, "unsorted": cmd_unsorted, "check": cmd_check, "banner": cmd_banner,
             "trim": cmd_trim, "attic": cmd_attic, "config": cmd_config, "block": cmd_block, "unblock": cmd_unblock,
             "log": cmd_log, "kill": cmd_kill, "unpack": cmd_unpack, "screen": cmd_screen,
             "token": cmd_token}
