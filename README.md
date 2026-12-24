@@ -772,6 +772,7 @@ sudo gitreflector-admin categories add tools "Asset & file tools" 🧰
 sudo gitreflector-admin categories up tools 2             # also: down, top, bottom
 sudo gitreflector-admin categories auto [--apply|--pick]  # categories for repos in none
 sudo gitreflector-admin categories import [-n] [--no-regroup] FILE   # replace categories.txt
+sudo gitreflector-admin news import [-n] FILE             # replace news.txt
 sudo gitreflector-admin move tools owner/repo owner/other # put repos in a category
 sudo gitreflector-admin unsorted                          # repos in no category
 sudo gitreflector-admin check [--online]                  # problems in the lists
@@ -800,6 +801,9 @@ sudo gitreflector-admin config KEY VALUE                  # see Settings
   writes them all, `--pick` asks for each. `import` checks a new file first, shows what
   changes, keeps a `.bak` and regroups cgit at once (`--no-regroup` leaves that to the
   next hourly build).
+- **News**: `news import` replaces `news.txt` with a file (`-` for stdin). It checks every
+  line first, shows which posts are new, changed or dropped, keeps the old file as a `.bak`,
+  and puts the news on the pages at once. `-n` only checks and shows.
 - **Check** finds what would break the sync or build: unreadable addresses, repos listed
   twice or on two lines with different hosts, ignored category lines, repos in two categories or in a
   category but not the list, blocked repos still listed. It exits 1 on a problem, for
@@ -1253,7 +1257,8 @@ Three optional files next to `config.env` are read at every build:
   `owner/repo.wiki` places a wiki.
 - `milestones.txt`: `<time> | <name> | <note>`, drawn across every view.
 - `news.txt`: `<time> | good, bad or neutral | <title> | <link or note>`, drawn as a
-  coloured dashed line and listed in the timeline's News panel.
+  coloured dashed line and listed in the timeline's News panel. `gitreflector-admin news
+  import FILE` replaces it and shows it without waiting for a build.
 
 The stats page's data comes from `bin/gitreflector-stats` after the tree build. It reads
 `SYNC_JOBS` mirrors at once, takes only ref names from each (no objects), and keeps each
@@ -1313,7 +1318,7 @@ bin/gitreflector-stats    publish run: the stats page's data (TREE_ROOT/stats/da
 bin/gitreflector-torrent  its own service, every 24h: snapshot, torrent, magnet link, torrent feed
 bin/gitreflector-backup   its own service, with BACKUP=1: the restic backup
 bin/gitreflector-add      add repos to the list
-bin/gitreflector-admin    categories, list check, banner, trim, blocklist, settings, log, kill
+bin/gitreflector-admin    categories, news, list check, banner, trim, blocklist, settings, log, kill
 bin/gitreflector-doctor   health check with a fix for each problem
 bin/gitreflector-links    chat links and backup places named in the mirrors' READMEs
 completions/gitreflector  tab completion in bash for the commands above, with help text
