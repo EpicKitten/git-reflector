@@ -335,10 +335,17 @@ else
     [ "$selinux" = 1 ] && echo "    If it's SELinux, run: sudo tools/selinux-fix.sh"
 fi
 
-extra=""
+extra="" split_step=""
 n=4
 if [ "$SEED_WITH_TRANSMISSION" = 1 ]; then
     extra+=$'\n'"  $n. Seeding: open port 51413 TCP+UDP (in any firewall in front of this server)."; n=$((n + 1))
+fi
+if [ ${#multi_sites[@]} -eq 0 ] && [[ "$DOMAIN" != git.* ]]; then
+    extra+=$'\n'"  $n. cgit on git.$DOMAIN (what onboard.sh sets up): point its DNS here too, then"
+    extra+=$'\n'"        certbot certonly --nginx --cert-name $DOMAIN -d $DOMAIN -d git.$DOMAIN --deploy-hook 'systemctl reload nginx'"
+    extra+=$'\n'"        sudo tools/split-domains.sh $DOMAIN"
+    extra+=$'\n'"        and set CGIT_URL=$SCHEME://git.$DOMAIN/ in config.env here and in /etc/gitreflector/"
+    split_step=$'\n'"        For cgit on git.$DOMAIN, do step $n instead of these."; n=$((n + 1))
 fi
 if [ "$selinux" = 1 ]; then
     extra+=$'\n'"  $n. After the first sync, check SELinux is happy:  sudo tools/selinux-fix.sh --check"
@@ -351,7 +358,7 @@ Done. Next steps:
      Follow it with:                      journalctl -fu gitreflector
      Check the install any time with:     gitreflector-doctor
   3. TLS:  $(pkg_hint certbot) && certbot --nginx --redirect -d $DOMAIN
-        then: sudo tools/install-default-server.sh   (so port 443 also ignores unknown names)
+        then: sudo tools/install-default-server.sh   (so port 443 also ignores unknown names)$split_step
      Behind Cloudflare instead: sudo tools/cloudflare.sh firewall on
         (only Cloudflare reaches ports 80 and 443, and nginx sees visitors' own addresses)$extra
 

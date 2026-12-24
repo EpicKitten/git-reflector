@@ -19,6 +19,15 @@ CGITRC=${CGITRC:-/etc/cgitrc}
 SITES=/etc/gitreflector/cgit-sites
 CACHE=$(sed -n 's/^cache-root=//p' "$CGITRC" 2>/dev/null | tail -1); CACHE=${CACHE%/\$HTTP_HOST}
 CACHE=${CACHE:-/var/cache/cgit}
+# Links are https, unless the whole site is plain HTTP: SCHEME=http and no server block
+# with TLS (split-domains.sh, which runs this before it writes them, passes SITE_SCHEME)
+if [ -z "${SITE_SCHEME:-}" ]; then
+    SITE_SCHEME=https
+    if [ "$( . /etc/gitreflector/config.env 2>/dev/null; echo "${SCHEME:-https}")" = http ] &&
+       ! grep -Eqs '^[[:space:]]*listen[[:space:]]+(\[::\]:)?443' /etc/nginx/conf.d/gitreflector.conf; then
+        SITE_SCHEME=http
+    fi
+fi
 [ -f "$CGITRC" ] || { echo "ERROR: $CGITRC not found"; exit 1; }
 # What cgit's pages are made from here: its settings, and each domain's header
 state() {
@@ -34,15 +43,15 @@ for d in "$@"; do
     g=git.$d
     cat > "/etc/gitreflector/cgit-header-$d.html.tmp" <<EOF
 <div style="margin:6px 0 12px;font-size:0.95em">
-  <a href="https://$d/">&larr; Home</a> &middot;
-  <a href="https://$d/archive/">Repo archive</a> &middot;
-  <a href="https://$d/stats/">Stats</a>
+  <a href="$SITE_SCHEME://$d/">&larr; Home</a> &middot;
+  <a href="$SITE_SCHEME://$d/archive/">Repo archive</a> &middot;
+  <a href="$SITE_SCHEME://$d/stats/">Stats</a>
 </div>
 EOF
     chmod 644 "/etc/gitreflector/cgit-header-$d.html.tmp"
     mv "/etc/gitreflector/cgit-header-$d.html.tmp" "/etc/gitreflector/cgit-header-$d.html"
     # cgit can't use variables in these options, so each host gets an include file
-    printf 'root-title=%s\nlogo-link=https://%s/\nheader=/etc/gitreflector/cgit-header-%s.html\n' "$g" "$d" "$d" > "$SITES/$g.conf"
+    printf 'root-title=%s\nlogo-link=%s://%s/\nheader=/etc/gitreflector/cgit-header-%s.html\n' "$g" "$SITE_SCHEME" "$d" "$d" > "$SITES/$g.conf"
     chmod 644 "$SITES/$g.conf"
     install -d -o "$WEB_USER" -g "$WEB_USER" -m 755 "$CACHE/$g"
 done
@@ -63,7 +72,7 @@ sed -i '/^logo-link=/d; /^header=/d' "$CGITRC"   # set per host
 # shellcheck disable=SC2016  # $HTTP_HOST / $CGIT_REPO_URL are expanded by cgit, not the shell
 {
     set_opt cache-root "$CACHE/\$HTTP_HOST"      # cgit's cache doesn't separate hosts
-    set_opt clone-url "https://\$HTTP_HOST/git/\$CGIT_REPO_URL.git"
+    set_opt clone-url "$SITE_SCHEME://\$HTTP_HOST/git/\$CGIT_REPO_URL.git"
     # The per-host file comes after root-title, so its title, logo link and header win
     if ! grep -qxF "include=$SITES/\$HTTP_HOST.conf" "$CGITRC"; then
         sed -i "\\|^include=$SITES/|d" "$CGITRC"
