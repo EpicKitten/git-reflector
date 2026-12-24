@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 # Tab completion for git-reflector's commands in bash, with what each choice does.
 #
-#   sudo gitreflector-admin <Tab><Tab>          every command, with a line about each
+#   sudo gitreflector-admin <Tab><Tab>          what it is, and every command with a line about each
 #   sudo gitreflector-admin trim --<Tab><Tab>   the options trim takes
 #   sudo gitreflector-admin move <Tab><Tab>     the categories in categories.txt
 #
@@ -335,6 +335,23 @@ _gr_add_command() {
     _gr_add --help "every option, explained"
 }
 
+# What each command is, shown above its first list of choices
+_gr_about() {
+    case "$1" in
+        gitreflector-add) echo "add repos to the mirror list" ;;
+        gitreflector-admin) echo "run the site: categories, blocks, settings, logs" ;;
+        gitreflector-backup) echo "back up this server to a restic repository" ;;
+        gitreflector-doctor) echo "check the install and say what is wrong" ;;
+        gitreflector-github) echo "save releases, issues and repo details from the git hosts" ;;
+        gitreflector-links) echo "list the chat links and backup places in every README" ;;
+        gitreflector-publish) echo "after a sync: the repo archive, tree view and stats" ;;
+        gitreflector-stats) echo "write the data for the stats page" ;;
+        gitreflector-sync) echo "create and update the mirrors of every repo listed" ;;
+        gitreflector-torrent) echo "build the snapshot torrent of all mirrors" ;;
+        gitreflector-tree) echo "build the tree view, timeline and contributors pages" ;;
+    esac
+}
+
 _gitreflector() {
     local _gr_config=${GITREFLECTOR_CONFIG:-/etc/gitreflector/config.env}
     local _gr_words=() _gr_helps=() _gr_done=0 _gr_cur _gr_piece _gr_lead prev i
@@ -394,9 +411,14 @@ _gitreflector() {
     # One match is filled in; several are listed with their help. Menu completion (% and *)
     # puts the choices on the line one by one, so it gets the words alone.
     local n=${#_gr_words[@]} width=0 cols=${COLUMNS:-80} line
-    local plain=0
-    [ "$n" -le 1 ] && plain=1
-    case "${COMP_TYPE:-9}" in 37|42) plain=1 ;; esac
+    local plain=0 menu=0 about=""
+    case "${COMP_TYPE:-9}" in 37|42) menu=1 ;; esac
+    # Only while nothing is typed: bash would replace the typed letters with what they share
+    # with the heading, which is nothing. A lone choice is then listed, not filled in.
+    if [ "$menu" = 0 ] && [ "$n" -gt 0 ] && [ "$COMP_CWORD" -eq 1 ] && [ -z "$_gr_cur" ]; then
+        about=$(_gr_about "${1##*/}")
+    fi
+    if [ "$menu" = 1 ] || { [ "$n" -le 1 ] && [ -z "$about" ]; }; then plain=1; fi
     for (( i = 0; i < n; i++ )); do
         _gr_words[i]=${_gr_words[i]#"$_gr_lead"}
         [ "${#_gr_words[i]}" -gt "$width" ] && width=${#_gr_words[i]}
@@ -406,7 +428,13 @@ _gitreflector() {
     [ "$plain" = 1 ] || compopt -o nosort 2>/dev/null
     # When every choice is an option, bash would first type the dashes they share, and list
     # them only after two more Tabs. A heading shares nothing with them, so it lists at once.
-    if [ "$plain" = 0 ] && [ -z "$_gr_cur" ]; then
+    if [ -n "$about" ]; then
+        line="${1##*/}: $about"
+        [ "${#line}" -lt "$cols" ] || line="${line:0:cols-4}..."
+        # As wide as half the screen, like the first choice below
+        printf -v line "%-$(( cols / 2 ))s" "$line"
+        COMPREPLY=("$line")
+    elif [ "$plain" = 0 ] && [ -z "$_gr_cur" ]; then
         line="options:"
         for (( i = 0; i < n; i++ )); do [[ ${_gr_words[i]} == -* ]] || line=""; done
         [ -z "$line" ] || COMPREPLY=("$line")
