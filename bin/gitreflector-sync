@@ -319,7 +319,31 @@ fi
 # New repos found empty upstream (SKIP_EMPTY=1), and when they were last asked
 EMPTY_DIR="${STATE_DIR:-/var/lib/gitreflector}/empty"
 mkdir -p "$GONE_DIR"
-failed=0 ok=0 gone=0 i=0 low_space=0
+# Repos whose git host doesn't answer, one file each: "<runs in a row> <not asked again
+# before, in epoch seconds> <address>". The first failure is tried again the next hour, as it
+# may be a hiccup; after that the wait doubles each time (2h, 4h, 8h...), up to
+# BACKOFF_MAX_HOURS. The file goes as soon as the host answers.
+NO_ANSWER_DIR="${STATE_DIR:-/var/lib/gitreflector}/no-answer"
+BACKOFF_MAX=${BACKOFF_MAX_HOURS:-24}
+[[ $BACKOFF_MAX =~ ^[0-9]{1,4}$ ]] || BACKOFF_MAX=24
+BACKOFF_MAX=$((10#$BACKOFF_MAX))
+run_epoch=$(date +%s)
+# backing_off <owner> <repo> <url>: true while this repo is waiting. A new address in
+# repos.txt is asked at once.
+backing_off() {
+    local fails next url
+    [ "$BACKOFF_MAX" -gt 0 ] && [ -f "$NO_ANSWER_DIR/$1@$2" ] || return 1
+    read -r fails next url < "$NO_ANSWER_DIR/$1@$2" || return 1
+    [[ $next =~ ^[0-9]+$ ]] && [ "$run_epoch" -lt "$next" ] && same_url "$url" "$3"
+}
+# no_answer <git's error>: true when the host couldn't be reached, broke off or refused. No
+# error at all means that the fetch was stopped by FETCH_TIMEOUT. Trouble on this server (a
+# full disk, a damaged mirror) is not the host's, so it is tried again every hour.
+no_answer() {
+    [[ $1 != *"No space left"* ]] || return 1
+    [ -z "$1" ] || grep -qiE 'unable to access|could not read from remote|rpc failed|early eof|hung up|timed out|connection (refused|reset|closed)|could not resolve' <<<"$1"
+}
+failed=0 ok=0 gone=0 waiting=0 i=0 low_space=0
 # A gitreflector-admin task that moves or deletes mirrors (trim --apply, block --remove,
 # unpack --apply) holds this lock while it works: wait for it, up to an hour, rather than
 # fetch under it. The admin task checks that no sync runs before it starts, so the lock
@@ -349,8 +373,8 @@ write_status() {
     [ -n "$STATUS_FILE" ] || return 0
     local fin=null
     [ -n "$st_finished" ] && fin="\"$st_finished\""
-    printf '{"state": "%s", "started": "%s", "updated": "%s", "finished": %s, "total": %d, "done": %d, "ok": %d, "gone": %d, "failed": %d, "skipped": %d, "current": %s}\n' \
-        "$state" "$st_started" "$(date -u +%FT%TZ)" "$fin" "$total" "$st_done" "$ok" "$gone" "$failed" "$st_skipped" \
+    printf '{"state": "%s", "started": "%s", "updated": "%s", "finished": %s, "total": %d, "done": %d, "ok": %d, "gone": %d, "failed": %d, "waiting": %d, "skipped": %d, "current": %s}\n' \
+        "$state" "$st_started" "$(date -u +%FT%TZ)" "$fin" "$total" "$st_done" "$ok" "$gone" "$failed" "$waiting" "$st_skipped" \
         "$(json_str "$current")" > "$STATUS_FILE.tmp" 2>/dev/null \
         && chmod 644 "$STATUS_FILE.tmp" && mv "$STATUS_FILE.tmp" "$STATUS_FILE"
 }
@@ -394,7 +418,7 @@ result() { printf '%s\n' "$1" >> "$RESULTS"; }
 RUN_DIR=$(mktemp -d "${TMPDIR:-/tmp}/gitreflector-running.XXXXXX")
 oldest_running() { local f; f=$(ls -1tr "$RUN_DIR" 2>/dev/null | head -n 1); printf '%s' "${f/@//}"; }
 tally() {
-    read -r ok gone failed n < <(awk '{c[$1]++} END {printf "%d %d %d %d\n", c["ok"], c["gone"], c["failed"], NR}' "$RESULTS")
+    read -r ok gone failed waiting n < <(awk '{c[$1]++} END {printf "%d %d %d %d %d\n", c["ok"], c["gone"], c["failed"], c["waiting"], NR}' "$RESULTS")
     failed=$((failed + stop_failed)) st_done=$n
 }
 stop_failed=0
@@ -451,7 +475,7 @@ load_forge_tokens() {
 load_forge_tokens
 
 # sync_repo <url> <owner> <repo> <url without .git>: fetch one repo, record what changed,
-# and add one line (ok, gone or failed) to $RESULTS. Runs in the background, up to
+# and add one line (ok, gone, failed or waiting) to $RESULTS. Runs in the background, up to
 # SYNC_JOBS at once, so it only changes files, never the main script's variables.
 sync_repo() {
     local url=$1 owner=$2 repo=$3 u=$4
@@ -470,6 +494,8 @@ sync_repo() {
     if [ "$switch" = 0 ] && [ -f "$marker" ] && [ -n "$(find "$marker" -mmin -$(( ${GONE_RECHECK_HOURS:-24} * 60 )))" ]; then
         result gone; return
     fi
+    # Its host didn't answer the last few times: not asked again until the wait is over
+    if backing_off "$owner" "$repo" "$url"; then result waiting; return; fi
 
     # One process at a time per repo: gitreflector-add fetching the same new repo, or the
     # torrent snapshot hard-linking this repo, wait for each other instead of clashing
@@ -552,6 +578,7 @@ sync_repo() {
     lsr=""
     if [ "$new" = 0 ] && [ ! -f "$marker" ] && [ "${CHECK_FIRST:-1}" = 1 ]; then
         if lsr=$(timeout -k 10 "${CHECK_TIMEOUT:-60}" git --git-dir="$dir" ls-remote --symref origin 2>/dev/null); then
+            rm -f "$NO_ANSWER_DIR/$owner@$repo"
             if unchanged "$dir" "$lsr"; then
                 note_source "$owner" "$repo" "$url" main ok
                 [ "${SAVE_WIKIS:-1}" = 1 ] && sync_wiki "$owner" "$repo" "$u"
@@ -569,6 +596,7 @@ sync_repo() {
     if err=$(timeout -k 30 "${FETCH_TIMEOUT:-1800}" git --git-dir="$work" fetch --quiet --prune origin 2>&1) ||
        { without_token "$err" && err=$(timeout -k 30 "${FETCH_TIMEOUT:-1800}" git --git-dir="$work" fetch --quiet --prune origin 2>&1); }; then
         [ "$new" = 1 ] && mv "$work" "$dir"
+        rm -f "$NO_ANSWER_DIR/$owner@$repo"
         note_source "$owner" "$repo" "$url" main ok "$([ "$(tips "$dir")" = "$tips_before" ] || echo changed)"
         # What this fetch downloaded, for the summary: measured before any repack
         got=$(( $(pack_bytes "$dir") - bytes_before ))
@@ -645,6 +673,7 @@ sync_repo() {
             case "$code" in 404|410) why="HTTP $code: deleted" ;; 451) why="HTTP 451: taken down" ;; esac
         fi
         if [ -n "$why" ]; then
+            rm -f "$NO_ANSWER_DIR/$owner@$repo"
             if [ ! -f "$marker" ]; then
                 log "GONE $owner/$repo ($why)$( [ -d "$dir" ] && echo '; keeping your existing copy' || echo '; no copy was ever made')"
                 event gone "$owner/$repo" "$owner/$repo is no longer accessible on its git host" \
@@ -655,7 +684,8 @@ sync_repo() {
             [ -d "$dir" ] && note_source "$owner" "$repo" "$url" main gone
         else
             [ -d "$dir" ] && note_source "$owner" "$repo" "$url" main failed
-            log "FAIL $owner/$repo ($url): $(printf '%s' "$err" | tail -n 2 | tr '\n' ' ')"; result failed
+            log "FAIL $owner/$repo ($url): $(printf '%s' "$err" | tail -n 2 | tr '\n' ' ')"
+            if no_answer "$err"; then result "failed no-answer $owner/$repo $url"; else result failed; fi
         fi
     fi
 }
@@ -735,7 +765,7 @@ while IFS= read -r line || [ -n "$line" ]; do
     if [ -n "${SEEN["$owner/$repo"]:-}" ]; then
         same_url "${SEEN["$owner/$repo"]}" "$url" ||
             log "SKIP $url: $owner/$repo already follows ${SEEN["$owner/$repo"]}; to fetch this one too, put also=$url on that line"
-        result "ok unchanged"; continue
+        result "ok duplicate"; continue
     fi
     SEEN["$owner/$repo"]=$url
     more=()
@@ -769,7 +799,7 @@ while IFS= read -r line || [ -n "$line" ]; do
             left=$((ran * (total - st_done) / st_done))
             eta=", about $(dur "$left") left (done around $(date -u -d "@$(( $(date +%s) + left ))" +%H:%MZ))"
         fi
-        log "progress: $i/$total started, $st_done done ($ok ok, $gone gone, $failed failed so far), running $(dur "$ran")$eta"
+        log "progress: $i/$total started, $st_done done ($ok ok, $gone gone, $failed failed, $waiting waiting so far), running $(dur "$ran")$eta"
     fi
     : > "$RUN_DIR/$owner@$repo"
     { sync_repo "$url" "$owner" "$repo" "$u"
@@ -787,6 +817,22 @@ tally
 # For the summary: how many were unchanged (not fetched), fetched, and new, and how much
 # the fetches downloaded
 read -r n_unchanged n_fetched n_new n_bytes < <(awk '$1 == "ok" {c[$2]++; b += $3} END {printf "%d %d %d %d\n", c["unchanged"], c["fetched"], c["new"], b}' "$RESULTS")
+# How long to leave the repos whose host didn't answer (see NO_ANSWER_DIR). Only when some
+# other repo was reached: if none was, it is this server that is offline, and every repo
+# should be tried again as soon as it is back.
+if [ "$BACKOFF_MAX" -gt 0 ] && [ $((n_unchanged + n_fetched + n_new)) -gt 0 ] && mkdir -p "$NO_ANSWER_DIR"; then
+    while read -r _ _ name url; do
+        f="$NO_ANSWER_DIR/${name/\//@}" fails=0 was=""
+        [ -f "$f" ] && read -r fails _ was < "$f"
+        [[ $fails =~ ^[0-9]{1,6}$ ]] && same_url "$was" "$url" || fails=0
+        fails=$((fails + 1)) hours=$BACKOFF_MAX
+        [ "$fails" -gt 10 ] || hours=$((1 << (fails - 1)))
+        [ "$hours" -le "$BACKOFF_MAX" ] || hours=$BACKOFF_MAX
+        # Ten minutes short of it, so that the run at that hour isn't just too early
+        printf '%s %s %s\n' "$fails" $((run_epoch + hours * 3600 - 600)) "$url" > "$f.tmp" && mv "$f.tmp" "$f"
+        [ "$hours" -le 1 ] || log "WAIT $name: no answer $fails times in a row; asked again in ${hours}h"
+    done < <(grep '^failed no-answer ' "$RESULTS")
+fi
 rm -f "$RESULTS"
 
 # Descriptions in an older form ("Mirror of github.com/...", or without the size, as an
@@ -829,6 +875,7 @@ banner() {
         "new" "$n_new (first backup)" \
         "gone" "$gone (deleted or taken down upstream; the copy here is kept)" \
         "failed" "$failed$([ "$failed" -gt 0 ] && echo " (each one is logged above, with the reason)")" \
+        "waiting" "$waiting$([ "$waiting" -gt 0 ] && echo " (their git host didn't answer before, so they are asked less often)")" \
         "downloaded" "$(human "$n_bytes") (new packs from the updated and new repos)"
     [ "$low_space" = 1 ] && printf '  %-12s %s\n' "stopped" "$st_skipped not checked: under MIN_FREE_PERCENT=$MIN_PCT% free disk"
     [ -n "${size_bytes:-}" ] && printf '  %-12s %s\n' "mirrors" "$(plural "$repos" repo), $(human "$size_bytes") on disk"
@@ -838,7 +885,7 @@ banner() {
     printf '\n'
 }
 if [ "$low_space" = 1 ]; then state=stopped
-elif [ "$failed" -gt 0 ]; then state=problems
+elif [ $((failed + waiting)) -gt 0 ]; then state=problems
 else state=ok; fi
 st_finished=$(date -u +%FT%TZ) current=""
 write_status
@@ -889,8 +936,8 @@ if [ -n "${TORRENT_ROOT:-}" ] && [ -d "$(dirname "$STATS_FILE")" ]; then
         next_sync=$(date -u -d "@$t" +%FT%TZ)
     fi
     [ -n "$next_sync" ] || next_sync=$(date -u -d "@$(( (now / 3600 + 1) * 3600 ))" +%FT%TZ)
-    printf '{"repos": %d, "size_bytes": %d, "attic_bytes": %d, "last_sync": "%s", "next_sync": "%s", "ok": %d, "gone": %d, "preserved": %d, "failed": %d}\n' \
-        "$repos" "$size_bytes" "$attic_bytes" "$(date -u +%FT%TZ)" "$next_sync" "$ok" "$gone" "$preserved" "$failed" > "$STATS_FILE.tmp" \
+    printf '{"repos": %d, "size_bytes": %d, "attic_bytes": %d, "last_sync": "%s", "next_sync": "%s", "ok": %d, "gone": %d, "preserved": %d, "failed": %d, "waiting": %d}\n' \
+        "$repos" "$size_bytes" "$attic_bytes" "$(date -u +%FT%TZ)" "$next_sync" "$ok" "$gone" "$preserved" "$failed" "$waiting" > "$STATS_FILE.tmp" \
         && chmod 644 "$STATS_FILE.tmp" && mv "$STATS_FILE.tmp" "$STATS_FILE"
 
     # cgit's subtitle with the total: its root-desc from /etc/cgitrc plus the count,
@@ -957,6 +1004,6 @@ fi
 # "Finished" and "Consumed" lines
 banner
 log "sync done in $(dur $((SECONDS - started))): $st_done of $total repos checked, $n_fetched updated, $n_new new," \
-    "$gone gone, $failed failed, $(human "$n_bytes") downloaded$([ "$low_space" = 1 ] && echo "; stopped early: under MIN_FREE_PERCENT=$MIN_PCT% free")"
+    "$gone gone, $failed failed, $waiting waiting, $(human "$n_bytes") downloaded$([ "$low_space" = 1 ] && echo "; stopped early: under MIN_FREE_PERCENT=$MIN_PCT% free")"
 # The exit status: non-zero when a repo failed
 [ "$failed" -eq 0 ]

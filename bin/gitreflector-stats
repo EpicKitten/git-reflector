@@ -690,7 +690,8 @@ def build(cfg):
         failed, skipped = num(status, "failed") or 0, num(status, "skipped") or 0
         run = {"state": status.get("state"), "started": status.get("started"), "finished": status.get("finished"),
                "total": num(status, "total"), "ok": num(status, "ok"), "gone": num(status, "gone"),
-               "failed": max(failed - skipped, 0), "skipped": skipped}
+               "failed": max(failed - skipped, 0), "skipped": skipped,
+               "waiting": num(status, "waiting") or 0}
     code = num(sync, "size_bytes")
     history = track_history(cfg, log_rows, now, len(mirrors), code + rel_bytes if code is not None else None, run)
     history["blocked"] = track_blocked(cfg, entries, now)

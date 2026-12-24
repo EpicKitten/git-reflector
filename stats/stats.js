@@ -459,6 +459,7 @@ function show() {
     rows.push(["Checked", num(run.total)]);
     rows.push(["Up to date", num(run.ok)]);
     rows.push(["Failed", num(run.failed), run.failed ? "bad" : null]);
+    if (run.waiting) rows.push(["Waiting: host didn't answer", num(run.waiting), "caution"]);
     if (run.skipped) rows.push(["Not checked", num(run.skipped), "caution"]);
   }
   if (d.sync && d.sync.next) rows.push(["Next sync", el("span", { text: soon(date(d.sync.next)), title: stamp(date(d.sync.next)) })]);

@@ -572,10 +572,10 @@ fi
 head_ "Last sync"
 stats=${STATS_FILE:-${TORRENT_ROOT:-/srv/www/torrents}/stats.json}
 if [ -r "$stats" ]; then
-    read -r repos last ok_n failed gone preserved < <(python3 - "$stats" <<'PY'
+    read -r repos last ok_n failed gone preserved waiting < <(python3 - "$stats" <<'PY'
 import json, sys
 s = json.load(open(sys.argv[1]))
-print(s.get("repos", 0), s.get("last_sync", ""), s.get("ok", 0), s.get("failed", 0), s.get("gone", 0), s.get("preserved", 0))
+print(s.get("repos", 0), s.get("last_sync", ""), s.get("ok", 0), s.get("failed", 0), s.get("gone", 0), s.get("preserved", 0), s.get("waiting", 0))
 PY
 )
     t=$(date -d "$last" +%s 2>/dev/null || echo 0)
@@ -585,6 +585,10 @@ PY
     else ok "finished $(ago "$age") ago: $(plural "$repos" repo), $ok_n ok, $gone gone upstream ($preserved kept)"; fi
     if [ "${failed:-0}" -gt 0 ]; then
         warn "$(plural "$failed" repo) failed to sync" "journalctl -u gitreflector --since -2h | grep FAIL"
+    fi
+    if [ "${waiting:-0}" -gt 0 ]; then
+        warn "$(plural "$waiting" repo) not asked this time: the git host didn't answer before, so the wait grows, up to ${BACKOFF_MAX_HOURS:-24}h" \
+            "sudo ls ${STATE_DIR:-/var/lib/gitreflector}/no-answer; to try one now: sudo gitreflector-add --now URL"
     fi
 else
     warn "no stats yet ($stats): the first sync has not finished" "systemctl start --no-block gitreflector.service; journalctl -fu gitreflector"

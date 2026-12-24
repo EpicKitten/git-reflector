@@ -444,6 +444,7 @@
     if (running) parts.push(s.done.toLocaleString() + " of " + count(s.total, "repository", "repositories") + " checked");
     parts.push(count(s.ok, "repository", "repositories") + " up to date" + (running ? " so far" : ""));
     if (failed) parts.push(count(failed, "failed", "failed") + (running ? " so far" : ""));
+    if (s.waiting) parts.push(count(s.waiting, "repository", "repositories") + " waiting for " + (s.waiting === 1 ? "its" : "their") + " git host to answer");
     if (s.gone) parts.push(count(s.gone, "repository", "repositories") + " inaccessible on " + (s.gone === 1 ? "its" : "their") + " git host");
     if (s.state === "interrupted") parts.push("stopped after " + s.done.toLocaleString() + " of " + s.total.toLocaleString());
     if (s.skipped) parts.push(count(s.skipped, "repository", "repositories") + " not checked this time");
