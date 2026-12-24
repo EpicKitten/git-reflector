@@ -90,6 +90,33 @@ for (const id of ["status", "log-count"]) {
   new MutationObserver(spin).observe(box, { childList: true, characterData: true, subtree: true });
   spin();
 }
+// A status line with a bar under it. Returns show(text, part): part is 0 to 1, and without one
+// the bar only shows that something is happening. Plain text put in the line later takes the bar away.
+function loadingBar(box, label) {
+  const line = el("span"), bar = el("progress", { max: 1, "aria-label": label });
+  return (text, part) => {
+    line.textContent = text;
+    if (part === undefined) bar.removeAttribute("value"); else bar.value = Math.min(1, part);
+    if (bar.parentNode !== box) box.replaceChildren(line, bar);
+  };
+}
+// On the published site, nearly all of the wait is downloading the data files. Calls
+// show(text, part) as the named ones arrive; together they fill the bar up to share.
+function followDownload(show, files, share = 1) {
+  if (!STATIC) return;
+  const arrived = {}, sum = (o) => files.reduce((n, f) => n + (o[f] || 0), 0);
+  staticApi.onProgress = (name, got, sizes) => {
+    arrived[name] = got;
+    const all = sizes ? sum(sizes) : 0;
+    if (!all) return show(`Loading… ${(sum(arrived) / 1e6).toFixed(1)} MB`);
+    const part = share * Math.min(1, sum(arrived) / all);
+    show(`Loading… ${Math.floor(part * 100)}%`, part);
+  };
+}
+// Nothing waits for the network once the files are here, so long work calls this now and then
+// to let the browser draw.
+const breathe = () => new Promise((done) => setTimeout(done));
+
 // The site's banner (gitreflector-admin banner): a note across the top of every page.
 // Its × hides it in this browser until a new one is put up.
 function siteBanner() {
