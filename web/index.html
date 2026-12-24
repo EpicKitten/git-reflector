@@ -79,6 +79,13 @@
   .card p { margin: 0; color: var(--muted); font-size: 0.93rem; }
   .stat { font-size: 0.85rem; color: var(--muted); min-height: 1.3em; }
   .stat b { color: var(--fg); font-weight: 600; }
+  /* A yellow box with a warning triangle, for something to know before opening a page */
+  .notice {
+    display: flex; align-items: flex-start; gap: 8px; padding: 8px 10px; font-size: 0.85rem;
+    border: 1px solid #d9a514; border-radius: 7px; background: rgba(240, 185, 11, .14);
+  }
+  .notice[hidden] { display: none; }
+  .notice svg { flex: none; margin-top: 2px; color: var(--caution); }
   /* Contributors card: the people and the bots who added the most lines, side by side
      where there is room */
   .tops { display: flex; flex-wrap: wrap; gap: 10px 20px; font-size: 0.85rem; }
@@ -171,7 +178,10 @@
       <h2>Browse repositories</h2>
       <p>Explore code, history and branches in the web viewer, or clone any repo directly.</p>
       <div class="stat" id="repo-stat">&nbsp;</div>
-      <div class="stat" id="repo-slow" hidden>With this many repos, the list may be slow to open the first time.</div>
+      <div class="notice" id="repo-slow" hidden>
+        <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" d="M8 2 1.5 13.5h13zM8 6.5v3M8 11.5v.01"/></svg>
+        <span>With this many repos, the list may be slow to open the first time.</span>
+      </div>
       <div class="actions"><a class="btn primary" href="/repos/"><span class="emo" aria-hidden="true">📂</span> Open repositories</a></div>
     </div>
 
