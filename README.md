@@ -392,6 +392,27 @@ accept them as root, or let them run rsync with sudo without a password. The scr
 refuses to copy to itself, to a computer without git-reflector, or to one whose hourly
 runs are on.
 
+**A smaller move:** add `--skip-fetchable` to leave out the repos the new computer can fetch
+again by itself:
+
+```sh
+sudo tools/move-server.sh copy --skip-fetchable newhost
+sudo tools/move-server.sh final --skip-fetchable newhost
+# New computer, after finish and the first sync: which repos it doesn't have yet
+sudo tools/move-server.sh missing
+```
+
+It asks every git host first. A repo is left out only when everything in the mirror is still
+there. Repos that are gone, blocked or no longer in `repos.txt`, and repos with branches or
+tags that upstream rewrote or deleted, are copied whole, as is anything that can't be checked.
+The repo archive (issues, release files) and the tree view are copied as usual. The torrent
+snapshots are not, since they hold every repo: the new computer makes a new one, and old
+torrents lose their web seed.
+
+Keep the old server until `missing` lists nothing, as a repo can disappear from its host before
+the new computer has fetched it. The updates feed lists each repo fetched again as newly
+backed up.
+
 ### Bringing in mirrors made elsewhere
 
 ```sh
@@ -1363,6 +1384,7 @@ tools/install-default-server.sh  refuse requests for names this server doesn't s
 tools/nginx-security.py, tools/nginx-well-known.py   per-server-block nginx helpers
 tools/cloudflare.sh       visitors' addresses behind Cloudflare, and the Cloudflare-only firewall
 tools/move-server.sh      move the install to a new computer
+tools/move-fetchable.py   which repos a move can leave out (move-server.sh --skip-fetchable)
 tools/import-mirrors.sh   import bare mirrors made elsewhere
 tools/sign-canary.sh      sign the warrant canary (on your own computer)
 tools/add-keybase.sh      publish a Keybase proof for a domain
