@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 # Tab completion for git-reflector's commands in bash, with what each choice does.
 #
-#   sudo gitreflector-admin <Tab><Tab>          what it is, and every command with a line about each
+#   sudo gitreflector-admin <Tab><Tab>          what it is, an example, and every command
 #   sudo gitreflector-admin trim --<Tab><Tab>   the options trim takes
 #   sudo gitreflector-admin move <Tab><Tab>     the categories in categories.txt
 #
@@ -335,21 +335,36 @@ _gr_add_command() {
     _gr_add --help "every option, explained"
 }
 
-# What each command is, shown above its first list of choices
+# What each command is, and one way to run it, a line each: shown above its first list
+# of choices
 _gr_about() {
+    local a e
     case "$1" in
-        gitreflector-add) echo "add repos to the mirror list" ;;
-        gitreflector-admin) echo "run the site: categories, blocks, settings, logs" ;;
-        gitreflector-backup) echo "back up this server to a restic repository" ;;
-        gitreflector-doctor) echo "check the install and say what is wrong" ;;
-        gitreflector-github) echo "save releases, issues and repo details from the git hosts" ;;
-        gitreflector-links) echo "list the chat links and backup places in every README" ;;
-        gitreflector-publish) echo "after a sync: the repo archive, tree view and stats" ;;
-        gitreflector-stats) echo "write the data for the stats page" ;;
-        gitreflector-sync) echo "create and update the mirrors of every repo listed" ;;
-        gitreflector-torrent) echo "build the snapshot torrent of all mirrors" ;;
-        gitreflector-tree) echo "build the tree view, timeline and contributors pages" ;;
+        gitreflector-add) a="add repos to the mirror list"
+            e="sudo gitreflector-add https://github.com/owner/repo" ;;
+        gitreflector-admin) a="run the site: categories, blocks, settings, logs"
+            e="sudo gitreflector-admin log sync" ;;
+        gitreflector-backup) a="back up this server to a restic repository"
+            e="sudo gitreflector-backup restic snapshots" ;;
+        gitreflector-doctor) a="check the install and say what is wrong"
+            e="sudo gitreflector-doctor --quick" ;;
+        gitreflector-github) a="save releases, issues and repo details from the git hosts"
+            e="sudo -u gitreflector gitreflector-github owner/repo" ;;
+        gitreflector-links) a="list the chat links and backup places in every README"
+            e="sudo gitreflector-links > links.tsv" ;;
+        gitreflector-publish) a="after a sync: the repo archive, tree view and stats"
+            e="sudo gitreflector-publish --start" ;;
+        gitreflector-stats) a="write the data for the stats page"
+            e="sudo -u gitreflector gitreflector-stats" ;;
+        gitreflector-sync) a="create and update the mirrors of every repo listed"
+            e="sudo systemctl start --no-block gitreflector" ;;
+        gitreflector-torrent) a="build the snapshot torrent of all mirrors"
+            e="sudo systemctl start --no-block gitreflector-torrent" ;;
+        gitreflector-tree) a="build the tree view, timeline and contributors pages"
+            e="sudo -u gitreflector gitreflector-tree --force" ;;
+        *) return ;;
     esac
+    printf '%s: %s\nexample: %s\n' "$1" "$a" "$e"
 }
 
 _gitreflector() {
@@ -429,11 +444,12 @@ _gitreflector() {
     # When every choice is an option, bash would first type the dashes they share, and list
     # them only after two more Tabs. A heading shares nothing with them, so it lists at once.
     if [ -n "$about" ]; then
-        line="${1##*/}: $about"
-        [ "${#line}" -lt "$cols" ] || line="${line:0:cols-4}..."
-        # As wide as half the screen, like the first choice below
-        printf -v line "%-$(( cols / 2 ))s" "$line"
-        COMPREPLY=("$line")
+        while IFS= read -r line; do
+            [ "${#line}" -lt "$cols" ] || line="${line:0:cols-4}..."
+            # As wide as half the screen, like the first choice below
+            printf -v line "%-$(( cols / 2 ))s" "$line"
+            COMPREPLY+=("$line")
+        done <<< "$about"
     elif [ "$plain" = 0 ] && [ -z "$_gr_cur" ]; then
         line="options:"
         for (( i = 0; i < n; i++ )); do [[ ${_gr_words[i]} == -* ]] || line=""; done
