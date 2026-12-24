@@ -58,7 +58,12 @@ git clone https://github.com/EpicKitten/git-reflector && cd git-reflector
 sudo ./onboard.sh
 ```
 
-`onboard.sh` asks for the domain, title and main settings, writes them into
+`onboard.sh` puts the homepage on your main domain (`example.com`) and the repo browser,
+cgit, on its `git.` subdomain (`git.example.com`), so point the DNS of both at the server
+first. Answer no when it asks about cgit to keep everything on one name, with cgit at
+`/repos/`; an existing one-name install stays that way unless you say yes.
+
+It asks for the domain, title and main settings, writes them into
 `config.env`, runs setup, adds the repos and GitHub token you give it, gets a Let's
 Encrypt certificate with certbot if you want one (sending plain HTTP on to HTTPS),
 behind Cloudflare offers to let only Cloudflare in, runs the doctor and starts the first
@@ -72,6 +77,10 @@ nano repos.txt     # your upstream URLs
 sudo ./setup.sh
 sudo systemctl start --no-block gitreflector.service; journalctl -fu gitreflector
 ```
+
+By hand, everything starts on one name, with cgit at `/repos/`. To move cgit to
+`git.<domain>`, run `sudo tools/split-domains.sh <domain>` afterwards (see
+[Several domains](#several-domains), which works for one domain too).
 
 `setup.sh` is the one installer for every Linux system (`setup-debian.sh` and
 `setup-fedora.sh` still work and run it). It installs packages with the system's own
@@ -337,10 +346,13 @@ For each domain, first:
 1. **DNS** for `<domain>` and `git.<domain>` pointing at this server.
 2. **A certificate** covering both (`*.<domain>, <domain>`), at
    `/etc/pki/tls/certs/<domain>.pem` and `/etc/pki/tls/private/<domain>.key`. A
-   Cloudflare origin certificate works (SSL/TLS mode Full (strict)). The first domain
+   Cloudflare origin certificate works (SSL/TLS mode Full (strict)). One from certbot is
+   found where certbot keeps it: `sudo certbot certonly --nginx --cert-name <domain> -d
+   <domain> -d git.<domain> --deploy-hook "systemctl reload nginx"`. The first domain
    can keep the certificate already in the nginx config. Without one yet,
    `--no-cert <domain>` serves that domain over plain HTTP (Cloudflare mode Flexible)
-   until you run the script again.
+   until you run the script again. With `SCHEME=http` and no certificate for any domain,
+   the links are plain HTTP too.
 
 Then, main domain first:
 
