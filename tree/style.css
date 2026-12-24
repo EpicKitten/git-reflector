@@ -377,6 +377,9 @@ a.event-name:hover { text-decoration: underline; }
   position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); z-index: 20; margin: 0;
   padding: 10px 16px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel);
   color: var(--text); box-shadow: 0 4px 18px #0003; pointer-events: none; max-width: calc(100vw - 32px); }
+/* The timeline's loading bar, under the text in that box */
+#status progress { display: block; width: min(280px, calc(100vw - 66px)); height: 8px; margin-top: 8px; accent-color: var(--accent); }
+.time-page #status.busy { font-variant-numeric: tabular-nums; }
 #log { position: relative; }
 #log-count.busy { position: absolute; max-width: calc(100% - 32px); }
 /* A commit's changes, while they load: in the middle of the space under the commit */

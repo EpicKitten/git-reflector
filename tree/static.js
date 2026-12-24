@@ -6,11 +6,25 @@ const staticApi = (() => {
   let snap = null, loading = null;
   const logs = new Map(), shards = new Map();
 
-  async function read(path, options) {
+  async function read(path, options, onBytes) {
     const res = await fetch(`${BASE}data/${path}`, options);
     if (!res.ok) throw new Error(`could not read ${path} (${res.status}); try reloading the page`);
-    return res.json();
+    if (!onBytes || !res.body) return res.json();
+    const reader = res.body.getReader(), parts = [];
+    let got = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      parts.push(value);
+      onBytes(got += value.length);
+    }
+    return new Response(new Blob(parts)).json();
   }
+  // The two big files. A page can set staticApi.onProgress to hear how much of one has arrived.
+  // Their full sizes come from meta.json (compressed downloads don't say); builds from before
+  // it had them give none.
+  const readBig = (name, fp, meta) => read(`${name}?v=${fp}`, undefined,
+    (got) => call.onProgress?.(name, got, meta.sizes || null));
   // Everything shown comes from one snapshot, so a new export never mixes with an old one.
   async function snapshot(fresh) {
     if (snap && !fresh) return snap;
@@ -18,7 +32,7 @@ const staticApi = (() => {
       try {
         const meta = await read("meta.json", { cache: "no-cache" });
         if (snap && snap.metaFp === meta.fp) { snap.meta = meta; return snap; }
-        const d = await read(`commits.json?v=${meta.fp}`);
+        const d = await readBig("commits.json", meta.fp, meta);
         const commits = d.commits.map(([h, p, a, t, s]) => ({ h, p, a: d.authors[a], t, s }));
         const refsAt = new Map(), byRepo = new Map(d.repos.map((r) => [r, []])), byName = new Map(), at = new Map();
         commits.forEach((c, i) => at.set(c.h, i));
@@ -164,12 +178,13 @@ const staticApi = (() => {
     },
     async stats(q) {
       const s = await snapshot(), refs = tips(s, q);
-      s.lines ||= await read(`stats.json?v=${s.fp}`);
-      if (s.lines.fp !== s.fp) { s.lines = null; throw new Error("the site was updated; reload the page"); }
+      // Kept as a promise, so asking again while it downloads doesn't download it twice
+      const lines = await (s.lines ||= readBig("stats.json", s.fp, s.meta).catch((e) => { s.lines = null; throw e; }));
+      if (lines.fp !== s.fp) { s.lines = null; throw new Error("the site was updated; reload the page"); }
       const repos = new Map();
-      return { fp: s.fp, people: s.lines.people, commits: ordered(s, refs).map(({ i, r }) => {
+      return { fp: s.fp, people: lines.people, commits: ordered(s, refs).map(({ i, r }) => {
         if (!repos.has(r)) repos.set(r, repos.size);
-        return [...s.lines.commits[i], s.commits[i].t, repos.get(r), s.commits[i].p.length > 1 ? 1 : 0];
+        return [...lines.commits[i], s.commits[i].t, repos.get(r), s.commits[i].p.length > 1 ? 1 : 0];
       }), repos: [...repos.keys()] };
     },
     // Bots' profile pictures by name. No file until the first build that fetched them.
@@ -192,8 +207,9 @@ const staticApi = (() => {
       return { only_a: left.size - shared, only_b: right.size - shared, base: shared > 0, noFiles: true };
     },
   };
-  return (path, params) => {
+  const call = (path, params) => {
     if (!calls[path]) throw new Error("not available on the published site");
     return calls[path](params);
   };
+  return call;
 })();
