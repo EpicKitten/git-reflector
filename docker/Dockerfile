@@ -33,8 +33,9 @@ RUN set -eux; \
     chmod -R a+rX,go-w .; \
     install -m 755 bin/gitreflector-sync bin/gitreflector-github bin/gitreflector-torrent \
         bin/gitreflector-tree bin/gitreflector-stats bin/gitreflector-publish bin/gitreflector-doctor bin/gitreflector-add bin/gitreflector-admin bin/gitreflector-links /usr/local/bin/; \
-    install -d /usr/local/share/gitreflector/tree /usr/local/lib/gitreflector; \
+    install -d /usr/local/share/gitreflector/tree /usr/local/share/gitreflector/contributors /usr/local/lib/gitreflector; \
     install -m 644 tree/* /usr/local/share/gitreflector/tree/; \
+    install -m 644 contributors/* /usr/local/share/gitreflector/contributors/; \
     install -m 755 docker/entrypoint.sh /usr/local/lib/gitreflector/entrypoint; \
     install -m 755 docker/healthcheck.sh /usr/local/lib/gitreflector/healthcheck; \
     install -m 755 cgit/gitreflector-highlight cgit/gitreflector-about cgit/gitreflector-commit /usr/local/lib/gitreflector/; \

@@ -75,13 +75,14 @@ IN_BRACKETS = re.compile(r"[ \t]*<\s*" + EMAIL.pattern + r"\s*>")
 CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
        "img-src data:; base-uri 'none'; form-action 'none'")
 # Source page -> folder under TREE_ROOT. Folders give clean addresses with no server rules.
-PAGES = {"index.html": "", "tree.html": "graph", "contributors.html": "contributors", "timeline.html": "timeline"}
+# Names starting with contributors/ are that page's own folder, beside the tree view's (see source).
+PAGES = {"index.html": "", "tree.html": "graph", "contributors/index.html": "contributors", "timeline.html": "timeline"}
 # Where each page is served (nginx: gitreflector-tree.inc); pages link by these
 BASE = "/tree/"
 LINKS = {"/tree": "/tree/graph/", "/contributors": "/contributors/", "/timeline": "/timeline/"}
 SITES = ("/tree/", "/timeline/", "/contributors/")
-ASSETS = ("app.js", "common.js", "static.js", "tree.js", "contributors.js", "timeline.js", "style.css",
-          "cgit.js", "cgit.css")
+ASSETS = ("app.js", "common.js", "static.js", "tree.js", "timeline.js", "style.css", "cgit.js", "cgit.css",
+          "contributors/contributors.js", "contributors/contributors.css")
 # git-reflector's look for cgit (cgit.css, cgit.js): cgit puts this file in each page's
 # <head> (head-include in /etc/cgitrc). Hidden from listings by its dot.
 CGIT_HEAD = ".cgit-head.html"
@@ -1489,7 +1490,8 @@ def write_json(path, obj):
 
 def static_page(html, base, ver, cgit):
     """Makes a page work from files: links to where each site is served, the CSP,
-    and where cgit is. Data, scripts and styles all come from the tree view (base)."""
+    and where cgit is. Data, and the scripts and styles pages share, come from the tree view
+    (base); a page with a folder of its own (contributors/) has its own ones there."""
     def sub(text, a, b):
         if a not in text:
             raise RuntimeError(f"page changed: cannot find {a!r}")
@@ -1505,25 +1507,31 @@ def static_page(html, base, ver, cgit):
         html = html.replace(f'href="{link}"', f'href="{target}"')
     html = html.replace('href="@HOME@"', 'href="/"')  # the gitreflector homepage
     for name in ver:
-        html = re.sub(rf'\b(href|src)="/{re.escape(name)}"', rf'\1="{base}{name}?v={ver[name]}"', html)
+        at = f"/{name}" if "/" in name else f"{base}{name}"
+        html = re.sub(rf'\b(href|src)="/{re.escape(name)}"', rf'\1="{at}?v={ver[name]}"', html)
     left = [m for m in re.findall(r'\b(?:href|src)="(/[^"]*)"', html) if m != "/" and not m.startswith(SITES)]
     if left:
         raise RuntimeError(f"a link on the page was not converted: {left[0]}")
     return html
 
 
+def source(cfg, name):
+    """Where a page or script is installed: in TREE_ASSETS, or for contributors/... beside it."""
+    return (cfg["assets"].parent if "/" in name else cfg["assets"]) / name
+
+
 def page_hash(cfg):
-    """Changes when the pages or scripts in TREE_ASSETS change (a gitreflector update)."""
-    return hashlib.sha1("".join(hashlib.sha1((cfg["assets"] / n).read_bytes()).hexdigest()
+    """Changes when the installed pages or scripts change (a gitreflector update)."""
+    return hashlib.sha1("".join(hashlib.sha1(source(cfg, n).read_bytes()).hexdigest()
                                 for n in (*ASSETS, *PAGES)).encode()).hexdigest()[:12]
 
 
 def write_pages(cfg, dest):
     """Scripts and pages into dest; each file is swapped in whole, so readers never see half."""
-    ver = {n: hashlib.sha1((cfg["assets"] / n).read_bytes()).hexdigest()[:8] for n in ASSETS}
-    files = {n: (cfg["assets"] / n).read_bytes() for n in ASSETS}
+    ver = {n: hashlib.sha1(source(cfg, n).read_bytes()).hexdigest()[:8] for n in ASSETS}
+    files = {n: source(cfg, n).read_bytes() for n in ASSETS}
     for page, folder in PAGES.items():
-        html = static_page((cfg["assets"] / page).read_text("utf-8"), BASE, ver, cfg["cgit"])
+        html = static_page(source(cfg, page).read_text("utf-8"), BASE, ver, cfg["cgit"])
         files[f"{folder}/index.html" if folder else "index.html"] = html.encode("utf-8")
     files[CGIT_HEAD] = (f'<meta name="viewport" content="width=device-width, initial-scale=1">\n'
                         f'<link rel="stylesheet" href="{BASE}cgit.css?v={ver["cgit.css"]}">\n'

@@ -137,9 +137,10 @@ bash tools/install-page.sh 644 "$ARCHIVE_ROOT" archive/index.html archive/archiv
 # The stats page (/stats/); gitreflector-stats writes its data next to it after each sync
 install -d -o gitreflector -g gitreflector -m 2775 "$TREE_ROOT/stats"
 bash tools/install-page.sh 644 "$TREE_ROOT/stats" stats/index.html stats/stats.js stats/stats.css
-# Tree view pages; gitreflector-tree copies them into $TREE_ROOT with the data
-install -d /usr/local/share/gitreflector/tree
+# Tree view, timeline and contributors pages; gitreflector-tree copies them into $TREE_ROOT with the data
+install -d /usr/local/share/gitreflector/tree /usr/local/share/gitreflector/contributors
 install -m 644 tree/* /usr/local/share/gitreflector/tree/
+install -m 644 contributors/* /usr/local/share/gitreflector/contributors/
 # The repository's settings, with their comments: gitreflector-admin config reads them
 install -m 644 config.env /usr/local/share/gitreflector/config.env
 # The homepage and its renderer, for gitreflector-admin config to put a new page up

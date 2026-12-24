@@ -170,7 +170,7 @@ if [ "$quick" = 1 ]; then
     in_place "homepage" "$HOME_ROOT/index.html"
     in_place "archive and stats pages" "$ARCHIVE_ROOT"/{index.html,archive.js} "$TREE_ROOT"/stats/{index.html,stats.js,stats.css}
     if [ "$in_docker" = 0 ]; then
-        in_place "templates" /usr/local/share/gitreflector/{config.env,tools/render-homepage.sh,web/index.html,web/index-multi.html,tree/app.js}
+        in_place "templates" /usr/local/share/gitreflector/{config.env,tools/render-homepage.sh,web/index.html,web/index-multi.html,tree/app.js,contributors/index.html}
         fix="$fix; if that doesn't bring it back, re-run setup"   # updates edit most of these, but don't create them
         in_place "systemd units" /etc/systemd/system/gitreflector{.service,.timer,-publish.service,-torrent.service,-update.service}
     fi
@@ -289,7 +289,7 @@ done
 if [ "$in_docker" = 0 ]; then
     share=/usr/local/share/gitreflector
     gone_=""
-    for f in config.env tools/render-homepage.sh web/index.html web/index-multi.html tree/app.js; do
+    for f in config.env tools/render-homepage.sh web/index.html web/index-multi.html tree/app.js contributors/index.html; do
         [ -e "$share/$f" ] || gone_="$gone_ $share/$f"
     done
     if [ -n "$gone_" ]; then warn "missing:$gone_ (gitreflector-admin config and the tree view use them)" "run update.sh"
