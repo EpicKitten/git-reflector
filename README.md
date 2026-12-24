@@ -513,6 +513,7 @@ already there, even an empty or commented-out one, and leaves `DOMAIN` and `SCHE
 | `SAVE_WIKIS` | `1` | mirror each repo's wiki as `<repo>.wiki.git` |
 | `KEEP_REWRITTEN` | `1` | keep force-pushed and deleted work under `refs/archive/` (an extra source's under its own `refs/sources/.../archive/`) |
 | `FETCH_TIMEOUT` | `1800` | seconds before a fetch is abandoned (one under 1 KB/s for a minute ends sooner) |
+| `BACKOFF_MAX_HOURS` | `24` | a repo whose git host doesn't answer is tried again the next hour, then after 2, 4, 8... hours, up to this many; `0` = every hour |
 | `GONE_RECHECK_HOURS` | `24` | how often repos gone upstream, empty ones, and extra sources that don't answer are asked again (not in `config.env`; add it to change it) |
 | `PROGRESS_EVERY` | `5` | log a progress line every N repos |
 | **Disk** | | |
@@ -607,10 +608,10 @@ fetching, unless you add `--force`, and never kills the self-update. The next ho
 still starts; `sudo systemctl stop gitreflector.timer` prevents that until you start the
 timer again. In Docker: `docker exec gitreflector gitreflector-admin kill`.
 
-The log shows `NEW`, `GONE`, `EMPTY` and `FAIL` lines per repo, progress every
+The log shows `NEW`, `GONE`, `EMPTY`, `FAIL` and `WAIT` lines per repo, progress every
 `PROGRESS_EVERY` repos, and ends each sync with a **SYNC DONE** banner, after the stats
 and feed are written: how long it took, repos checked per minute, how many were
-unchanged, updated, new, gone and failed, how much the fetches downloaded, the mirrors'
+unchanged, updated, new, gone, failed and waiting, how much the fetches downloaded, the mirrors'
 size on disk, and what runs next. Under it is one `sync done in ...` line with the same
 numbers, easy to grep. The last lines of the run say whether the torrent (in a new
 window) and the publish run were started, or not because the last one is still going
@@ -1013,6 +1014,12 @@ merged geometrically so the big pack is never rewritten.
 - **Gone repos:** a repo that now needs a login or shows a takedown is logged as `GONE`
   once, kept, and rechecked every `GONE_RECHECK_HOURS`. To freeze a dead repo yourself,
   comment it out of `repos.txt`; it stays in cgit and the torrent.
+- **Hosts that don't answer:** a repo that can't be reached (no connection, a timeout, an
+  error from the host) is logged as `FAIL` and tried again the next hour. If it keeps failing, the
+  wait doubles each time, up to `BACKOFF_MAX_HOURS`, and is logged as `WAIT`. The sync
+  counts these repos as waiting, not failed. One answer puts it back to every hour. If no
+  repo at all could be reached, this server is offline and no wait grows. To try one now:
+  `sudo gitreflector-add --now URL`.
 - **Pull requests and wikis:** every pull request's commits are fetched as
   `refs/pull/<n>/head` where the host publishes them, and a wiki is mirrored beside its
   repo as `<repo>.wiki.git`.
