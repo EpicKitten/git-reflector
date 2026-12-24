@@ -14,7 +14,8 @@
 #       into /srv/www/home: what gitreflector-admin config runs after a homepage setting
 #
 # The title, subtitle and donation addresses come from config.env (SITE_TITLE,
-# SITE_SUBTITLE, DONATIONS and DONATE_*). Called by the setup scripts, split-domains.sh,
+# SITE_SUBTITLE, DONATIONS and DONATE_*). With TREE=0 the tree view, timeline and
+# contributors get no card and no link. Called by the setup scripts, split-domains.sh,
 # install-tree.sh (update.sh) and gitreflector-admin config.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -56,6 +57,14 @@ if [ -n "${SITE_TITLE:-}" ]; then
 fi
 if [ -n "${SITE_SUBTITLE:-}" ]; then
     custom+=(-e "s|<p class=\"lede\">.*</p>|<p class=\"lede\">$(sedrep "$(esc "$SITE_SUBTITLE")")</p>|")
+fi
+
+# What is between the @TREE@ and @/TREE@ lines: left out with TREE=0. The marker lines
+# themselves never reach the page.
+if [ "${TREE:-1}" = 0 ]; then
+    custom+=(-e '/<!-- @TREE@/,/<!-- @\/TREE@/d')
+else
+    custom+=(-e '/<!-- @\/\{0,1\}TREE@/d')
 fi
 
 # Donations: the ten biggest coins and Monero. DONATE_<COIN> is "address" or

@@ -478,7 +478,7 @@ already there, even an empty or commented-out one, and leaves `DOMAIN` and `SCHE
 | `SNAPSHOT_ROOT` | `/srv/snapshots` | the snapshots (same filesystem as the mirrors) |
 | `TORRENT_ROOT` | `/srv/www/torrents` | torrents, feeds, `stats.json` and `status.json` |
 | `TREE_ROOT` | `/srv/www/tree` | the tree view and stats page |
-| `TREE` | `1` | `0` = don't build the tree view, timeline and contributors pages; the ones already there stay as they are |
+| `TREE` | `1` | `0` = don't build the tree view, timeline and contributors pages, and leave their panels and links off the homepage; pages already built stay as they are |
 | `TREE_JOBS` | `2` | git processes the tree view reads new commits with at once |
 | `ARCHIVE_ROOT` | `/srv/archive` | the repo archive |
 | `STATE_DIR` | `/var/lib/gitreflector` | events, gone markers, when each source was last checked, caches, author emails (never published) |
@@ -1258,8 +1258,10 @@ saved as it goes, so a run that is stopped is carried on by the next one. A run 
 at most 4 hours, then leaves the rest to the next; the pages change once everything is
 read. A commit git needs over 10 minutes for, twice, is shown without files or line counts
 (the log names it; `--force` tries it again), and files over 50 MB have no line counts.
-`TREE=0` turns the tree view off: its pages stay as they are, and `trim` goes by the last
-build when it looks for copies.
+`TREE=0` turns the tree view off: the homepage has no panels or links for it, the timeline
+and the contributors. Pages already built stay as they are at their addresses, and `trim`
+goes by the last build when it looks for copies. `sudo gitreflector-admin config TREE 0`
+changes the homepage at once; after editing `config.env` by hand, the next update does.
 
 Three optional files next to `config.env` are read at every build:
 
