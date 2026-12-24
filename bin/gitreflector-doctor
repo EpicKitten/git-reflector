@@ -197,7 +197,7 @@ if [ -n "$example" ]; then
              "$(if [ "$in_docker" = 1 ]; then echo "add them with their defaults: gitreflector-admin config --fill"; else echo "the next update adds them with their defaults, or now: sudo gitreflector-admin config --fill"; fi)"
     fi
 fi
-# The homepage's title, subtitle and donations are written into the page when it is made:
+# The homepage's title, subtitle, donations and tree view links are written into the page when it is made:
 # a config.env edited by hand shows only once the page is made again
 page="$HOME_ROOT/index.html"
 if [ -r "$page" ]; then
@@ -213,6 +213,9 @@ if [ -r "$page" ]; then
         else ok "donations: $(plural "$coins" address addresses) on the homepage"; fi
     elif grep -q 'class="donate"' "$page"; then stale="$stale DONATIONS"
     fi
+    # TREE=0: no cards or links for the tree view, timeline and contributors
+    if [ "${TREE:-1}" = 0 ]; then ! grep -q 'href="/tree/"' "$page" || stale="$stale TREE"
+    else grep -q 'href="/tree/"' "$page" || stale="$stale TREE"; fi
     if [ -n "$stale" ]; then
         warn "the homepage doesn't show ${stale# } as config.env has it yet" \
              "$([ "$in_docker" = 1 ] && echo "restart the container" || echo "sudo /usr/local/share/gitreflector/tools/render-homepage.sh again (or run update.sh)")"

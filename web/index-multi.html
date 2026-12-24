@@ -201,6 +201,7 @@
       <div class="actions"><a class="btn primary" href="/archive/"><span class="emo" aria-hidden="true">🗄️</span> Open archive</a></div>
     </div>
 
+    <!-- @TREE@ (left out with TREE=0 in config.env, by tools/render-homepage.sh) -->
     <div class="card">
       <h2>Tree view</h2>
       <p>Every project's history side by side, as a list or as one zoomable tree, with branch lines and the forks and merges between projects.</p>
@@ -225,6 +226,7 @@
       <div class="tops" id="people-top" hidden></div>
       <div class="actions"><a class="btn primary" href="/contributors/"><span class="emo" aria-hidden="true">👥</span> Open contributors</a></div>
     </div>
+    <!-- @/TREE@ -->
 
     <div class="card">
       <h2>Stats</h2>
@@ -287,9 +289,11 @@
       <span>Browse</span>
       <nav aria-label="Browse">
         <a href="@SCHEME@://git.@DOMAIN@/">Repositories</a>
+        <!-- @TREE@ -->
         <a href="/tree/">Tree view</a>
         <a href="/timeline/">Timeline</a>
         <a href="/contributors/">Contributors</a>
+        <!-- @/TREE@ -->
         <a href="/archive/">Repo archive</a>
         <a href="/stats/">Stats</a>
       </nav>
@@ -533,7 +537,8 @@
   });
 
   // Tree view: how many projects and commits it shows, from its last hourly build
-  text("/tree/data/meta.json").then(function (t) {
+  // (no card for it with TREE=0)
+  if (document.getElementById("tree-stat")) text("/tree/data/meta.json").then(function (t) {
     var meta = JSON.parse(t), el = document.getElementById("tree-stat");
     var archived = meta.repos.reduce(function (n, r) { return n + (r.archived || 0); }, 0);
     el.textContent = "";
