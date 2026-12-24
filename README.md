@@ -1303,6 +1303,8 @@ config.env                settings, installed to /etc/gitreflector/config.env
 repos.txt                 example repo list
 categories.txt, milestones.txt, news.txt   example tree view lists
 canary-statement.txt      the warrant canary's wording
+.claude/skills/scan-repos/  a skill for AI agents (and a guide for people): how to scan new repos,
+                          what to block, which category fits
 bin/gitreflector-sync     hourly: fetch what changed, record events, write stats and the updates feed
 bin/gitreflector-publish  the publish run: the three steps below in order, logged as each ends
 bin/gitreflector-github   publish run: the repo archive (GitHub, Forgejo and Gitea APIs, time-limited)
