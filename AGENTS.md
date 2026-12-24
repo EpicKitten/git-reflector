@@ -24,7 +24,9 @@ a per-repo lock (`$STATE_DIR/locks/<owner>@<repo>.lock`, flock) around fetching 
   Python 3 with the standard library only (`gitreflector-tree`, `gitreflector-github`,
   `gitreflector-stats`).
 - `completions/gitreflector`: tab completion in bash for everything in `bin/`, with help text.
-- `web/`: the homepage. `tree/`: tree view, timeline and contributors pages.
+- `web/`: the homepage. `tree/`: tree view and timeline pages.
+  `contributors/`: the contributors page, which uses the tree view's data, `common.js`,
+  `static.js` and `style.css`; `gitreflector-tree` publishes it.
   `archive/`: the repo archive page. `stats/`: the stats page. All plain HTML, CSS and JavaScript, no frameworks.
 - `nginx/`, `cgit/`, `systemd/`: config templates the installers fill in.
 - `setup.sh`: fresh installs on any Linux system (`setup-debian.sh` and
@@ -69,7 +71,7 @@ Never commit or push to `main` directly.
   no inline styles, no outside requests. cgit's pages get one too (`nginx/security.inc`):
   no inline scripts or outside requests there either, so anything added to cgit goes in
   `tree/cgit.js` or `tree/cgit.css`. Scripts and styles go in their own files under
-  `tree/`, `archive/` or `stats/`. A file added under `tree/` also goes in `ASSETS` or `PAGES`
+  `tree/`, `contributors/`, `archive/` or `stats/`. A file added under `tree/` or `contributors/` also goes in `ASSETS` or `PAGES`
   in `bin/gitreflector-tree`, so it is installed and its version hash changes.
 - **What's installed.** Bash, coreutils, git, curl and Python's standard library are
   there, plus Pygments and Python-Markdown, which only cgit's filters
@@ -114,7 +116,7 @@ There is no test suite. Before committing:
 ```sh
 for f in bin/gitreflector-sync bin/gitreflector-torrent bin/gitreflector-publish bin/gitreflector-backup bin/gitreflector-doctor bin/gitreflector-links update.sh setup*.sh onboard.sh tools/*.sh completions/gitreflector; do bash -n "$f"; done
 python3 -B -m py_compile bin/gitreflector-tree bin/gitreflector-github bin/gitreflector-stats bin/gitreflector-add bin/gitreflector-admin tools/nginx-well-known.py cgit/gitreflector-highlight cgit/gitreflector-about cgit/gitreflector-commit
-node --check tree/*.js archive/archive.js stats/stats.js
+node --check tree/*.js contributors/contributors.js archive/archive.js stats/stats.js
 ```
 
 - **Sync:** run it against a few local repos: put `file://` URLs in a test `repos.txt`

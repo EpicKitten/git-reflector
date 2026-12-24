@@ -1,5 +1,6 @@
 "use strict";
-// Contributors ranked by lines added and removed. Helpers are in common.js.
+// Contributors ranked by lines added and removed. Helpers, and the data, are the
+// tree view's: tree/common.js and tree/static.js.
 
 const BULK = 10000;
 const COLUMNS = [

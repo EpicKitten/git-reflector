@@ -1316,7 +1316,8 @@ bin/gitreflector-doctor   health check with a fix for each problem
 bin/gitreflector-links    chat links and backup places named in the mirrors' READMEs
 completions/gitreflector  tab completion in bash for the commands above, with help text
 web/                      homepages: index.html (one site), index-multi.html (several domains)
-tree/, stats/, archive/   the tree view, stats and repo archive pages
+tree/, stats/, archive/   the tree view (and timeline), stats and repo archive pages
+contributors/             the contributors page; it shares the tree view's data, common scripts and style.css
 cgit/                     cgitrc template, header, and filters: gitreflector-highlight
                           (files in colour), gitreflector-about (READMEs), gitreflector-commit
                           (links in commit messages), installed to /usr/local/lib/gitreflector/

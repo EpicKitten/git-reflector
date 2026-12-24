@@ -245,26 +245,6 @@ a.event-name:hover { text-decoration: underline; }
 /* In Tree view the title sits over the left of the tree; drags and tooltips pass through it. */
 .row.event svg + .event-name { position: absolute; left: 8px; margin: 0; max-width: calc(100% - 16px); pointer-events: none; }
 
-/* Contributors */
-#people { flex: 1; min-height: 0; overflow: auto; }
-#people .note { margin: 0; padding: 10px 14px; }
-#people table { border-collapse: separate; border-spacing: 0; width: 100%; min-width: 860px; }
-#people th { position: sticky; top: 0; z-index: 1; background: var(--panel); border-bottom: 1px solid var(--line); padding: 6px 12px; text-align: left; white-space: nowrap; }
-#people th button { border: 0; background: none; padding: 0; font-weight: 600; }
-#people th[aria-sort="descending"] button, #people th[aria-sort="ascending"] button { color: var(--accent); }
-#people td { padding: 6px 12px; border-bottom: 1px solid var(--line); vertical-align: top; overflow-wrap: anywhere; }
-#people tbody tr:hover { background: var(--hover); }
-#people .num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
-#people td.rank, #people small { color: var(--dim); }
-#people .bot-icon { display: inline-block; width: 20px; height: 20px; margin-right: 7px; border-radius: 5px; vertical-align: middle; text-align: center; font-size: 15px; line-height: 20px; }
-#people .projects { display: flex; flex-wrap: wrap; gap: 2px 12px; color: var(--dim); font-size: 11px; margin-top: 2px; }
-#people .projects span { display: inline-flex; gap: 5px; align-items: center; }
-#people .projects .dot { width: 24px; height: 14px; }
-.bar { display: flex; width: 150px; height: 5px; margin: 4px 0 0 auto; border-radius: 3px; background: var(--line); overflow: hidden; }
-.bar span { flex: none; }
-.bar .plus { background: #22a06b; } .bar .minus { background: #e0533d; }
-#filter { flex: 0 1 180px; }
-
 /* Timeline player */
 #stage { flex: 1; min-height: 0; overflow: auto; padding: 12px 14px; display: flex; flex-direction: column; gap: 12px; }
 #now { display: flex; flex-wrap: wrap; gap: 8px 28px; align-items: center; justify-content: space-between; }
@@ -356,13 +336,6 @@ a.event-name:hover { text-decoration: underline; }
   #clock { font-size: 18px; }
   .card { grid-template-columns: minmax(0, 110px) minmax(0, 1fr) auto; }
 }
-
-/* Mirrors */
-.who-name { display: flex; gap: 7px; align-items: center; }
-#people code { font: 12px Consolas, monospace; overflow-wrap: anywhere; }
-#people td button { padding: 1px 8px; font-size: 11px; }
-#people .dim { color: var(--dim); }
-#people tr.target { background: var(--sel); }
 
 /* A spinner before anything that is still loading */
 .busy::before { content: ""; display: inline-block; width: .9em; height: .9em; margin-right: 6px; vertical-align: -.12em;
