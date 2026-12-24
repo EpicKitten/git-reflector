@@ -392,6 +392,13 @@ accept them as root, or let them run rsync with sudo without a password. The scr
 refuses to copy to itself, to a computer without git-reflector, or to one whose hourly
 runs are on.
 
+To log in with a key file, such as the `.pem` a cloud host gives you, add `-i` to `copy` and
+`final`. The file must belong to the user who ran `sudo`, with `chmod 600`:
+
+```sh
+sudo tools/move-server.sh copy -i ~/newhost.pem ubuntu@newhost
+```
+
 **A smaller move:** add `--skip-fetchable` to leave out the repos the new computer can fetch
 again by itself:
 
