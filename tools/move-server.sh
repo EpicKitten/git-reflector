@@ -46,6 +46,9 @@ CONFIG=${GITREFLECTOR_CONFIG:-/etc/gitreflector/config.env}
 [ -f "$CONFIG" ] || { echo "no $CONFIG: is git-reflector installed here?"; exit 1; }
 # shellcheck source=/dev/null
 . "$CONFIG"
+# In a terminal, a line under the output shows that a quiet step is still going
+# shellcheck source=tools/progress.sh
+. tools/progress.sh
 # Written by --skip-fetchable: the repos left out. It is copied with /etc/gitreflector.
 SKIPPED=$(dirname "$CONFIG")/move-skipped.txt
 skip_fetchable=0 key="" args=()
@@ -115,9 +118,15 @@ check_key() {
 check_host() {
     [ -n "$host" ] || usage
     check_key
+    progress_start
     echo "==> Checking $host"
     local here there
-    remote true || { echo "ERROR: cannot log in to $host with SSH"; exit 1; }
+    # SSH may ask for a password, or about a new host key, and the progress line would draw
+    # over the question. So it stays on only when a login that may not ask gets in.
+    ssh_opts+=(-o BatchMode=yes -o ConnectTimeout=10)
+    if remote true 2>/dev/null; then ssh_asks=0; else ssh_asks=1; progress_stop; fi
+    ssh_opts=("${ssh_opts[@]:0:${#ssh_opts[@]}-4}")
+    [ "$ssh_asks" = 0 ] || remote true || { echo "ERROR: cannot log in to $host with SSH"; exit 1; }
     here=$(cat /etc/machine-id 2>/dev/null || hostname)
     there=$(remote 'cat /etc/machine-id 2>/dev/null || hostname')
     [ "$here" != "$there" ] || { echo "ERROR: $host is this computer"; exit 1; }
@@ -137,6 +146,7 @@ check_host() {
                echo "    ${host%@*} ALL=(root) NOPASSWD: /usr/bin/rsync"
                exit 1; } ;;
     esac
+    progress_stop
 }
 
 # Fills $excludes with what --skip-fetchable leaves out, as rsync patterns from /
@@ -160,12 +170,16 @@ copy() {
     local list
     leave_out
     mapfile -t list < <(paths)
+    # rsync says nothing until it finds something to copy; its own figures take over then
+    [ "$ssh_asks" = 1 ] || progress_start
     echo "==> Copying to $host:"
     printf '    %s\n' "${list[@]}"
     # -a everything as it is, -H hard links (snapshots share the mirrors' pack files),
     # -R the same paths there. Owners go by name: setup made the same users there.
-    rsync -aHR --info=progress2 --human-readable -e "$(ssh_line)" --rsync-path="$RSYNC_PATH" \
+    # --outbuf=N: its figures come at once, also through the progress line's pipe.
+    rsync -aHR --info=progress2 --outbuf=N --human-readable -e "$(ssh_line)" --rsync-path="$RSYNC_PATH" \
         ${excludes[@]+"${excludes[@]}"} "$@" "${list[@]}" "$host:/"
+    progress_stop
 }
 
 case "$cmd" in
@@ -181,8 +195,11 @@ final)
     echo "==> Turning off the hourly runs here"
     systemctl disable --now gitreflector.timer
     if sync_running; then
-        echo "    a run is going; waiting for it to finish (journalctl -fu gitreflector shows it)"
+        progress_start
+        echo "==> Waiting for this hour's run to finish"
+        echo "    journalctl -fu gitreflector shows it"
         while sync_running; do sleep 10; done
+        progress_stop
     fi
     # What changed since the last copy; files gone here since then go there too
     copy --delete
@@ -198,6 +215,7 @@ finish)
     [ -z "$host" ] || usage
     sync_running && { echo "ERROR: a sync is running here already"; exit 1; }
     mirrors=${MIRROR_ROOT:-/srv/git/mirrors}
+    progress_start
     n=$(find "$mirrors" -mindepth 2 -maxdepth 2 -type d -name '*.git' ! -name '.*' 2>/dev/null | wc -l)
     [ "$n" -gt 0 ] || [ -s "$SKIPPED" ] || { echo "ERROR: no mirrors in $mirrors: run copy and final on the old server first"; exit 1; }
     echo "==> $n mirrors in $mirrors"
@@ -207,9 +225,11 @@ finish)
         chown -R "$user:" "$mirrors" "${STATE_DIR:-/var/lib/gitreflector}"
     fi
 
+    progress_stop   # update.sh shows its own
     echo "==> Installing this checkout's scripts and pages over the copied ones"
     DOCTOR_BEFORE_UPDATE=0 ./update.sh || echo "    update.sh failed; run it again once this computer can reach the git host"
 
+    progress_start
     if command -v selinuxenabled >/dev/null && selinuxenabled; then
         echo "==> SELinux: labelling the copied files"
         mapfile -t list < <(paths)
@@ -245,6 +265,7 @@ finish)
     echo "==> Starting the hourly runs, and one now"
     systemctl enable --now gitreflector.timer
     systemctl start --no-block gitreflector.service
+    progress_stop   # so does the doctor
     echo
     gitreflector-doctor || true
     echo

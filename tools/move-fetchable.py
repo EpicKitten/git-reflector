@@ -23,8 +23,9 @@ import os
 import re
 import subprocess
 import sys
+import time
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -40,6 +41,35 @@ def load_admin():
 
 
 admin = load_admin()
+
+
+class Spinner:
+    """In a terminal, one line with a spinner and how far it is, redrawn in place. Elsewhere
+    (a file, a pipe) a line every 100 mirrors."""
+
+    def __init__(self, total):
+        self.total, self.start, self.frame, self.drawn = total, time.monotonic(), 0, 0.0
+        self.live = sys.stdout.isatty() and os.environ.get("TERM", "dumb") != "dumb"
+        utf8 = (sys.stdout.encoding or "").lower().replace("-", "") == "utf8"
+        self.frames = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏" if utf8 else "|/-\\"
+
+    def show(self, done):
+        now = time.monotonic()
+        if not self.live or now - self.drawn < 0.1:
+            return
+        self.drawn = now
+        text = (f"{self.frames[self.frame % len(self.frames)]} {done} of {self.total} checked "
+                f"({done * 100 // (self.total or 1)}%), {int(now - self.start)}s")
+        self.frame += 1
+        print(f"\r\033[K  \033[2m{text}\033[0m", end="", flush=True)
+
+    def count(self, done):
+        if not self.live and done % 100 == 0:
+            print(f"    {done} of {self.total} checked", flush=True)
+
+    def clear(self):
+        if self.live:
+            print("\r\033[K", end="", flush=True)
 
 
 class Copy(Exception):
@@ -176,18 +206,28 @@ def main(argv):
 
     skip, why, sizes = [], Counter(), Counter()
     print(f"==> Asking the git hosts about {admin.plural(len(folders), 'mirror', 'mirrors')}", flush=True)
-    with ThreadPoolExecutor(cfg["jobs"]) as pool:
-        jobs = {pool.submit(look, f): f for f in folders}
-        for done, job in enumerate(as_completed(jobs), 1):
-            folder, reason = jobs[job], job.result()
-            size = sum(p.stat().st_size for p in (folder / "objects").glob("*/*") if p.is_file())
-            sizes[reason is None] += size
-            if reason is None:
-                skip.append(f"{folder.parent.name}/{folder.name[:-4]}")
-            else:
-                why[reason] += 1
-            if done % 100 == 0:
-                print(f"    {done} of {len(folders)} checked", flush=True)
+    spinner, done = Spinner(len(folders)), 0
+    try:
+        with ThreadPoolExecutor(cfg["jobs"]) as pool:
+            jobs = {pool.submit(look, f): f for f in folders}
+            waiting = set(jobs)
+            while waiting:
+                # Wakes up without an answer too, so the spinner turns while hosts are slow
+                ready, waiting = wait(waiting, timeout=0.1, return_when=FIRST_COMPLETED)
+                spinner.show(done)
+                for job in ready:
+                    folder, reason = jobs[job], job.result()
+                    size = sum(p.stat().st_size for p in (folder / "objects").glob("*/*") if p.is_file())
+                    sizes[reason is None] += size
+                    if reason is None:
+                        skip.append(f"{folder.parent.name}/{folder.name[:-4]}")
+                    else:
+                        why[reason] += 1
+                    done += 1
+                    spinner.count(done)
+                    spinner.show(done)
+    finally:
+        spinner.clear()
     with open(argv[0], "w", encoding="utf-8", newline="\n") as f:
         f.writelines(name + "\n" for name in sorted(skip))
     print(f"    left out, the new computer fetches them: {len(skip)} ({admin.human(sizes[True])})")
