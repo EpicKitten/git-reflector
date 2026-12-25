@@ -36,6 +36,10 @@
 # final. The user who ran sudo must own the file, and nobody else may read it (chmod 600):
 #   sudo tools/move-server.sh copy -i ~/newhost.pem [user@]newhost
 #
+# To end up with two running servers instead of moving, use tools/clone-server.sh. It runs
+# this script, with two more options for copy: --exact also deletes there what is gone
+# here, and --no-certs leaves the certificates out.
+#
 # Nothing on this server is changed or deleted, apart from turning its timer off in
 # "final". It keeps serving the site until you point DNS at the new computer.
 set -euo pipefail
@@ -51,11 +55,14 @@ CONFIG=${GITREFLECTOR_CONFIG:-/etc/gitreflector/config.env}
 . tools/progress.sh
 # Written by --skip-fetchable: the repos left out. It is copied with /etc/gitreflector.
 SKIPPED=$(dirname "$CONFIG")/move-skipped.txt
-skip_fetchable=0 key="" args=()
+skip_fetchable=0 exact=0 certs=1 key="" args=()
+cloning=${GITREFLECTOR_CLONING:-0}   # 1: clone-server.sh runs this, and says itself what comes next
 usage() { sed -n '2,/^set /p' "$0" | grep '^#' | sed 's/^# \{0,1\}//'; exit 2; }
 while [ $# -gt 0 ]; do
     case "$1" in
         --skip-fetchable) skip_fetchable=1 ;;
+        --exact) exact=1 ;;
+        --no-certs) certs=0 ;;
         -i) key=${2:-}; [ -n "$key" ] || usage; shift ;;
         *) args+=("$1") ;;
     esac
@@ -67,6 +74,7 @@ case "$key" in ""|/*) ;; *) key=$started_in/$key ;; esac
 
 [ "${#args[@]}" -le 2 ] && [[ $host != -* ]] || usage
 { [ "$skip_fetchable" = 0 ] && [ -z "$key" ]; } || [ "$cmd" = copy ] || [ "$cmd" = final ] || usage
+{ [ "$exact" = 0 ] && [ "$certs" = 1 ]; } || [ "$cmd" = copy ] || usage
 
 sync_running() {
     case "$(systemctl show -p ActiveState --value gitreflector.service 2>/dev/null)" in
@@ -85,6 +93,7 @@ paths() {
     for p in $(grep -hoE '^\s*ssl_certificate(_key)?\s+[^;[:space:]]+' \
             /etc/nginx/conf.d/gitreflector.conf /etc/nginx/sites-available/gitreflector \
             /etc/nginx/gitreflector-common.inc 2>/dev/null | awk '{print $2}' | sort -u); do
+        [ "$certs" = 1 ] || break
         case "$p" in /etc/letsencrypt/*) list+=(/etc/letsencrypt) ;; *) list+=("$p") ;; esac
     done
     printf '%s\n' "${list[@]}" | sed 's:/*$::' | sort -u | awk '
@@ -185,7 +194,8 @@ copy() {
 case "$cmd" in
 copy)
     check_host
-    copy
+    if [ "$exact" = 1 ]; then copy --delete; else copy; fi
+    [ "$cloning" = 0 ] || exit 0
     echo
     echo "Copied. Run it again any time to catch up; when you are ready to switch, run:"
     echo "    sudo $0 final$([ "$skip_fetchable" = 0 ] || echo ' --skip-fetchable')$([ -z "$key" ] || printf ' -i %q' "$key") $host"
@@ -270,7 +280,7 @@ finish)
     gitreflector-doctor || true
     echo
     echo "Follow the first run with: journalctl -fu gitreflector"
-    echo "Then point DNS at this computer. Keep the old one until it has moved over."
+    [ "$cloning" = 1 ] || echo "Then point DNS at this computer. Keep the old one until it has moved over."
     if [ -s "$SKIPPED" ]; then
         echo
         echo "$(wc -l < "$SKIPPED") repos were left out of the move, and the first run fetches them. Keep the old"

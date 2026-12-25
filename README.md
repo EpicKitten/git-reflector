@@ -420,6 +420,35 @@ Keep the old server until `missing` lists nothing, as a repo can disappear from 
 the new computer has fetched it. The updates feed lists each repo fetched again as newly
 backed up.
 
+### Cloning the server
+
+`tools/clone-server.sh` makes one server into two, like a cell dividing: a twin with the same
+mirrors, repo archive, lists, settings and history, and both keep running. The new computer
+only needs a fresh Linux with SSH; git-reflector is installed there too.
+
+```sh
+# On this server: a twin of the same site, or one with an address of its own
+sudo tools/clone-server.sh root@newhost
+sudo tools/clone-server.sh --domain git2.example.com root@newhost
+```
+
+The site here stays up. Its hourly runs pause only for the second copy, which takes what
+changed during the first, so the twin gets whole repos; they come back on however the script
+ends. If it stops halfway, run it again. It refuses a computer that already has git-reflector.
+
+- **Login:** SSH runs as the user who ran `sudo`, with a key (`-i KEYFILE` for a `.pem`), as
+  root or as a user with passwordless `sudo` there.
+- **Address:** without `--domain`, the twin has this server's address and certificates. With
+  it, the certificates are left out, and the script says at the end how to get new ones.
+- **Private files:** tokens and author emails are copied too, so only clone to a computer you
+  trust as much as this one.
+- **Backups** are off on the twin (`BACKUP=0`), so two servers don't write to one backup.
+- **Not copied:** your own changes to nginx or systemd files, Anubis, and the Cloudflare firewall.
+- `--skip-fetchable` makes a smaller copy, as for a move (above).
+
+Afterwards nothing connects the two: each syncs by itself, and a repo added to one isn't
+added to the other.
+
 ### Bringing in mirrors made elsewhere
 
 ```sh
@@ -1391,6 +1420,7 @@ tools/install-default-server.sh  refuse requests for names this server doesn't s
 tools/nginx-security.py, tools/nginx-well-known.py   per-server-block nginx helpers
 tools/cloudflare.sh       visitors' addresses behind Cloudflare, and the Cloudflare-only firewall
 tools/move-server.sh      move the install to a new computer
+tools/clone-server.sh     make a second running server like this one
 tools/move-fetchable.py   which repos a move can leave out (move-server.sh --skip-fetchable)
 tools/import-mirrors.sh   import bare mirrors made elsewhere
 tools/sign-canary.sh      sign the warrant canary (on your own computer)
