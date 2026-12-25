@@ -32,10 +32,14 @@
 # SSH runs as the user who ran sudo, with their keys. The new computer must accept that
 # login as root@newhost, or as a user who may run rsync with sudo without a password
 # for the move, e.g. in /etc/sudoers.d/move:  youruser ALL=(root) NOPASSWD: /usr/bin/rsync
+# To log in with a key file, such as the .pem a cloud host gives you, add -i to copy and
+# final. The user who ran sudo must own the file, and nobody else may read it (chmod 600):
+#   sudo tools/move-server.sh copy -i ~/newhost.pem [user@]newhost
 #
 # Nothing on this server is changed or deleted, apart from turning its timer off in
 # "final". It keeps serving the site until you point DNS at the new computer.
 set -euo pipefail
+started_in=$PWD
 cd "$(dirname "$0")/.."
 [ "$(id -u)" -eq 0 ] || { echo "run as root: sudo $0 ${*:-copy|final|finish|missing}"; exit 1; }
 CONFIG=${GITREFLECTOR_CONFIG:-/etc/gitreflector/config.env}
@@ -44,15 +48,22 @@ CONFIG=${GITREFLECTOR_CONFIG:-/etc/gitreflector/config.env}
 . "$CONFIG"
 # Written by --skip-fetchable: the repos left out. It is copied with /etc/gitreflector.
 SKIPPED=$(dirname "$CONFIG")/move-skipped.txt
-skip_fetchable=0 args=()
-for a in "$@"; do
-    if [ "$a" = --skip-fetchable ]; then skip_fetchable=1; else args+=("$a"); fi
+skip_fetchable=0 key="" args=()
+usage() { sed -n '2,/^set /p' "$0" | grep '^#' | sed 's/^# \{0,1\}//'; exit 2; }
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --skip-fetchable) skip_fetchable=1 ;;
+        -i) key=${2:-}; [ -n "$key" ] || usage; shift ;;
+        *) args+=("$1") ;;
+    esac
+    shift
 done
 cmd=${args[0]:-} host=${args[1]:-}
-usage() { sed -n '2,/^set /p' "$0" | grep '^#' | sed 's/^# \{0,1\}//'; exit 2; }
+# The key's path is from the folder the command was run in, not from the checkout
+case "$key" in ""|/*) ;; *) key=$started_in/$key ;; esac
 
 [ "${#args[@]}" -le 2 ] && [[ $host != -* ]] || usage
-[ "$skip_fetchable" = 0 ] || [ "$cmd" = copy ] || [ "$cmd" = final ] || usage
+{ [ "$skip_fetchable" = 0 ] && [ -z "$key" ]; } || [ "$cmd" = copy ] || [ "$cmd" = final ] || usage
 
 sync_running() {
     case "$(systemctl show -p ActiveState --value gitreflector.service 2>/dev/null)" in
@@ -78,14 +89,32 @@ paths() {
         while IFS= read -r p; do [ -e "$p" ] && printf '%s\n' "$p"; done
 }
 
-# SSH as the user who ran sudo (their keys); remote rsync as root
-ssh_cmd() {
-    if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ]; then echo "runuser -u $SUDO_USER -- ssh"; else echo ssh; fi
+# SSH as the user who ran sudo (their keys, or the one given with -i); remote rsync as root
+as_user=()
+if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ]; then as_user=(runuser -u "$SUDO_USER" --); fi
+# IdentitiesOnly: don't offer an agent's keys first, as a server gives up after a few
+ssh_opts=()
+[ -z "$key" ] || ssh_opts=(-o IdentitiesOnly=yes -i "$key")
+remote() { ${as_user[@]+"${as_user[@]}"} ssh ${ssh_opts[@]+"${ssh_opts[@]}"} "$host" "$@"; }
+# The same command as one line, for rsync -e. It reads '...' as one word, and '' in it as '
+ssh_line() {
+    local w line=""
+    for w in ${as_user[@]+"${as_user[@]}"} ssh ${ssh_opts[@]+"${ssh_opts[@]}"}; do line+=" '${w//\'/\'\'}'"; done
+    echo "${line# }"
 }
-remote() { $(ssh_cmd) "$host" "$@"; }
+
+check_key() {
+    [ -n "$key" ] || return 0
+    [ -f "$key" ] || { echo "ERROR: no key file $key"; exit 1; }
+    ${as_user[@]+"${as_user[@]}"} test -r "$key" || {
+        echo "ERROR: ${SUDO_USER:-root} can't read $key, and SSH runs as that user."
+        echo "Put the key in their home folder, owned by them, with chmod 600."
+        exit 1; }
+}
 
 check_host() {
     [ -n "$host" ] || usage
+    check_key
     echo "==> Checking $host"
     local here there
     remote true || { echo "ERROR: cannot log in to $host with SSH"; exit 1; }
@@ -135,7 +164,7 @@ copy() {
     printf '    %s\n' "${list[@]}"
     # -a everything as it is, -H hard links (snapshots share the mirrors' pack files),
     # -R the same paths there. Owners go by name: setup made the same users there.
-    rsync -aHR --info=progress2 --human-readable -e "$(ssh_cmd)" --rsync-path="$RSYNC_PATH" \
+    rsync -aHR --info=progress2 --human-readable -e "$(ssh_line)" --rsync-path="$RSYNC_PATH" \
         ${excludes[@]+"${excludes[@]}"} "$@" "${list[@]}" "$host:/"
 }
 
@@ -145,7 +174,7 @@ copy)
     copy
     echo
     echo "Copied. Run it again any time to catch up; when you are ready to switch, run:"
-    echo "    sudo $0 final$([ "$skip_fetchable" = 0 ] || echo ' --skip-fetchable') $host"
+    echo "    sudo $0 final$([ "$skip_fetchable" = 0 ] || echo ' --skip-fetchable')$([ -z "$key" ] || printf ' -i %q' "$key") $host"
     ;;
 final)
     check_host
