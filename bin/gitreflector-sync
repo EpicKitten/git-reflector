@@ -370,6 +370,7 @@ STATUS_FILE=${STATUS_FILE:-${TORRENT_ROOT:+$TORRENT_ROOT/status.json}}
 state=running st_started=$(date -u +%FT%TZ) st_finished="" st_done=0 st_skipped=0 current=""
 json_str() { local s=${1//\\/\\\\}; s=${s//\"/\\\"}; printf '"%s"' "$s"; }
 write_status() {
+    [ "$state" != running ] || progress_step "Syncing: $st_done of $total repos done${current:+, now $current}"
     [ -n "$STATUS_FILE" ] || return 0
     local fin=null
     [ -n "$st_finished" ] && fin="\"$st_finished\""
@@ -382,6 +383,12 @@ write_status() {
 # than leave the panel saying a sync is running
 trap 'if [ "$state" = running ]; then state=interrupted st_finished=$(date -u +%FT%TZ) current=""; write_status; fi; rm -f "${RESULTS:-}"; [ -z "${RUN_DIR:-}" ] || rm -rf "$RUN_DIR"' EXIT
 trap 'exit 143' TERM INT HUP
+# In a terminal (run by hand), a line under the log shows that it is still going
+for f in "$(dirname "$(readlink -f "$0")")/../tools/progress.sh" /usr/local/lib/gitreflector/progress.sh; do
+    # shellcheck source=tools/progress.sh
+    if [ -f "$f" ]; then . "$f"; break; fi
+done
+progress_start "Syncing"
 write_status
 pct=$(free_pct)
 if [ -n "$pct" ] && [ "$ALERT_PCT" -gt 0 ] && [ "$pct" -lt "$ALERT_PCT" ] && [ "$pct" -ge "$MIN_PCT" ]; then
@@ -812,8 +819,9 @@ while [ "$(running)" -gt 0 ]; do
     wait -n 2>/dev/null || sleep 0.2
     tally; current=$(oldest_running); write_status
 done
-wait
+# (No plain "wait" here: it could wait for the progress line, which ends after this script)
 tally
+progress_step "Checking the mirrors' descriptions"
 # For the summary: how many were unchanged (not fetched), fetched, and new, and how much
 # the fetches downloaded
 read -r n_unchanged n_fetched n_new n_bytes < <(awk '$1 == "ok" {c[$2]++; b += $3} END {printf "%d %d %d %d\n", c["unchanged"], c["fetched"], c["new"], b}' "$RESULTS")
@@ -915,6 +923,7 @@ repo_bytes() {
 
 # Public stats for the homepage (served at /torrents/stats.json)
 STATS_FILE=${STATS_FILE:-$TORRENT_ROOT/stats.json}
+progress_step "Measuring the mirrors"
 if [ -n "${TORRENT_ROOT:-}" ] && [ -d "$(dirname "$STATS_FILE")" ]; then
     repos=$(find "$MIRROR_ROOT" -mindepth 2 -maxdepth 2 -type d -name '*.git' ! -name '.*' ! -name '*.wiki.git' | wc -l)
     preserved=0

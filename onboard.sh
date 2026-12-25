@@ -200,7 +200,11 @@ if [ "$TLS" = y ]; then
     echo
     echo "==> TLS certificate (certbot)"
     if ! command -v certbot >/dev/null; then
+        # shellcheck source=tools/progress.sh
+        . tools/progress.sh
+        progress_start "Installing certbot"
         pkg_install certbot || true
+        progress_stop   # certbot asks questions
     fi
     if [ "$SPLIT" = 1 ]; then
         # Only the certificate, for both names: split-domains.sh below writes the nginx

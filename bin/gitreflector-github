@@ -59,6 +59,11 @@ from email.utils import parsedate_to_datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
+# The line with a spinner that shows, in a terminal, that a long step is still going
+sys.dont_write_bytecode = True   # no __pycache__ next to it
+sys.path += [str(Path(__file__).resolve().parent.parent / "tools"), "/usr/local/lib/gitreflector"]
+import gitreflector_progress as spin  # noqa: E402
+
 ENV = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"}
 SAFE = re.compile(r"[^A-Za-z0-9._+@=-]")
 REPO_FIELDS = ("full_name", "description", "homepage", "topics", "stargazers_count", "forks_count",
@@ -701,6 +706,7 @@ class Archiver:
             finally:
                 with self.lock:
                     count["n"] += 1
+                    spin.step(f"Fetching release files: {count['n']} of {len(todo)}")
                     if time.time() - count["shown"] >= PROGRESS_EVERY and count["n"] < len(todo):
                         count["shown"] = time.time()
                         log(f"release files: {self.saved_files} of {len(real)} saved "
@@ -1059,6 +1065,7 @@ def main():
             base = names.get(n, GITHUB)
             if base in off:
                 continue
+            spin.step(f"Saving releases and issues: {i} of {len(todo)} repos, {n}")
             api = arch.api_of(n)
             if not api:
                 elsewhere += 1
@@ -1096,6 +1103,7 @@ def main():
     # Then the release files, with the time that is left (they need no API requests)
     files_left = 0
     if cfg["releases"] and not stopped:
+        spin.step("Fetching release files")
         files_left = arch.files([n for n in picked or names if picked or cfg["forgejo"] or names[n] == GITHUB])
         arch.save_state()
     arch.index(sorted(set(names) | set(picked), key=str.lower))
@@ -1110,4 +1118,6 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    with spin.spinner("Reading the lists"):
+        code = main()
+    sys.exit(code)

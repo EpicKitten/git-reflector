@@ -132,12 +132,19 @@ STEP_FILE="$STATE_DIR/publish-step"
 [ -d "$STATE_DIR" ] && [ -w "$STATE_DIR" ] || STEP_FILE=""
 trap 'rm -f "$out" ${STEP_FILE:+"$STEP_FILE"}' EXIT
 
+# In a terminal (run by hand), a line under the log shows that it is still going
+for f in "$(dirname "$(readlink -f "$0")")/../tools/progress.sh" /usr/local/lib/gitreflector/progress.sh; do
+    # shellcheck source=tools/progress.sh
+    if [ -f "$f" ]; then . "$f"; break; fi
+done
+progress_start "Publishing"
 started=$SECONDS
 n=${#steps[@]} i=0 rc=0
 log "start: ${steps[*]}"
 for s in "${steps[@]}"; do
     i=$((i + 1)) cur=$s
     log "[$i/$n] $s: ${what[$s]}..."
+    progress_step "Step $i of $n, ${what[$s]}"
     [ -z "$STEP_FILE" ] || echo "$i $n $s $(date +%s)" > "$STEP_FILE" 2>/dev/null || true
     t0=$SECONDS
     # Shown as it comes, and kept to take the step's last line as its summary

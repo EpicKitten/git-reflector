@@ -124,6 +124,13 @@ if [ "${BACKUP:-0}" != 1 ]; then
     log "backups are off (BACKUP=0); turn them on with: sudo gitreflector-admin config BACKUP 1"; exit 1
 fi
 
+# In a terminal (run by hand), a line under the log shows that it is still going
+for f in "$(dirname "$(readlink -f "$0")")/../tools/progress.sh" /usr/local/lib/gitreflector/progress.sh; do
+    # shellcheck source=tools/progress.sh
+    if [ -f "$f" ]; then . "$f"; break; fi
+done
+progress_start "Backing up"
+
 # --- One at a time, and not under gitreflector-admin ----------------------------
 exec 9>"$STATE_DIR/backup.lock"
 if ! flock -n 9; then log "SKIP another backup is still running"; exit 0; fi
@@ -179,6 +186,7 @@ trap 'log "stopped during ${cur:-the start} after $(dur $((SECONDS - started)))"
 step() {
     local name=$1 t0=$SECONDS rc=0; shift
     cur=$name
+    progress_step "${name^}"
     log "$name..."
     "$@" || rc=$?
     if [ "$rc" = 0 ]; then log "$name: done in $(dur $((SECONDS - t0)))"
@@ -226,6 +234,7 @@ fi
 step "checking the repository" restic check
 
 cur="the summary"
+progress_step "Measuring the repository"
 restic stats --mode raw-data 2>&1 | sed 's/^/    /' || true
 count=$(restic snapshots --json 2>/dev/null | grep -o '"short_id"' | wc -l) || count="?"
 log "backup done in $(dur $((SECONDS - started))): $count snapshot(s) in $repo_name"

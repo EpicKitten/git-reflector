@@ -79,6 +79,13 @@ if [ "${FORCE_TORRENT:-0}" != 1 ] && [ $(( last / window )) -eq $(( $(date +%s) 
     exit 0
 fi
 
+# In a terminal (run by hand), a line under the log shows that it is still going
+for f in "$(dirname "$(readlink -f "$0")")/../tools/progress.sh" /usr/local/lib/gitreflector/progress.sh; do
+    # shellcheck source=tools/progress.sh
+    if [ -f "$f" ]; then . "$f"; break; fi
+done
+progress_start "Reading the mirrors"
+
 refs_hash() { git -C "$1" for-each-ref --format='%(objectname) %(refname)' | sha256sum | cut -c1-64; }
 
 # A gitreflector-admin task that moves or deletes mirrors holds this lock while it works:
@@ -109,8 +116,10 @@ if [ "${#repos[@]}" -eq 0 ]; then log "no mirrors found in $MIRROR_ROOT"; exit 0
 
 declare -A rhash
 state=""
+n=0
 for r in "${repos[@]}"; do
     rel=${r#"$MIRROR_ROOT"/}; rel=${rel%.git}
+    n=$((n + 1)); progress_step "Reading the mirrors: $n of ${#repos[@]}"
     rhash[$rel]=$(refs_hash "$r")
     state+="$rel ${rhash[$rel]}"$'\n'
 done
@@ -226,9 +235,10 @@ lock_repo() {
 unlock_repo() { exec 8>&-; }
 
 printf 'repo\trefs_sha256\tupstream\n' > "$content/MANIFEST.tsv"
-count=0
+count=0 n=0
 for r in "${repos[@]}"; do
     rel=${r#"$MIRROR_ROOT"/}; rel=${rel%.git}
+    n=$((n + 1)); progress_step "Making the snapshot: $n of ${#repos[@]}, $rel"
     if [ -z "$(git --git-dir="$r" for-each-ref --count=1)" ]; then
         log "skip empty repo $rel"; continue
     fi
@@ -245,6 +255,7 @@ for r in "${repos[@]}"; do
 done
 
 if [ -n "$archive" ]; then
+    progress_step "Adding the repo archive"
     link_tree "$archive" "$content/archive"
     rm -f "$content/archive/index.html" "$content/archive/archive.js"   # the web page; needs the site
 fi
@@ -266,6 +277,7 @@ mv "$tmp" "$SNAPSHOT_ROOT/$name"
 tmp=""   # it is the snapshot now: kept
 # The mirrors are no longer read: gitreflector-admin tasks may go ahead from here
 step checksums
+progress_step "Measuring the snapshot"
 # The snapshot is usable (and HTTP-cloneable) right away; don't make it wait for
 # the torrent below, which has to checksum every file and can take a while.
 ln -sfn "$name/$content_name" "$SNAPSHOT_ROOT/latest"
@@ -306,6 +318,7 @@ else
     how="one thread: this mktorrent can't use more"
 fi
 log "creating torrent (checksums every file, $how; can take a while for large mirrors)"
+progress_step "Computing checksums"
 mktorrent "${args[@]}" "$SNAPSHOT_ROOT/$name/$content_name" >/dev/null
 
 ln -sfn "$name.torrent" "$TORRENT_ROOT/latest.torrent"

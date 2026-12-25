@@ -70,6 +70,9 @@ if [ "$( . /etc/gitreflector/config.env 2>/dev/null; echo "${SCHEME:-https}")" =
 fi
 stamp=$(date +%Y%m%d-%H%M%S)
 
+# shellcheck source=tools/progress.sh
+. tools/progress.sh
+progress_start
 echo "==> Reading paths from current config"
 # shellcheck disable=SC2046
 eval $(python3 - "$FROM" "$INC" <<'PY'

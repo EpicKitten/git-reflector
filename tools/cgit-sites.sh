@@ -35,6 +35,9 @@ state() {
     cat "$CGITRC"
     for d in "$@"; do cat "/etc/gitreflector/cgit-header-$d.html" 2>/dev/null || true; done
 }
+# shellcheck source=tools/progress.sh
+. "$(dirname "${BASH_SOURCE[0]}")/progress.sh"
+progress_start "cgit's sites"
 before=$(state "$@" | sha1sum)
 
 WEB_USER=$(stat -c %U "$CACHE" 2>/dev/null || echo nginx)
