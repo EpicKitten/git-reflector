@@ -1,10 +1,12 @@
 # Shows that a long run is still going, and what it is busy with. Sourced by
-# tools/install-tree.sh (not run on its own):
+# tools/install-tree.sh and tools/move-server.sh (not run on its own):
 #
 #   . tools/progress.sh
 #   progress_start   from here on, a line under the output says which step is running, for
 #                    how long, and the command it is waiting for:
 #                      ⠹ Security headers, 42s: systemctl reload nginx
+#   progress_stop    ends that, before something that asks questions on the terminal or
+#                    draws its own line. progress_start can be called again after it.
 #
 # Everything the script and the scripts it runs print goes through a loop in the
 # background, the only one that writes to the terminal, so the line never gets mixed up
@@ -32,6 +34,7 @@ progress_command() {
     { while IFS= read -r -d '' arg; do PROGRESS_CMD+="$arg "; done < "/proc/$pid/cmdline"; } 2>/dev/null || true
     PROGRESS_CMD=${PROGRESS_CMD//[[:cntrl:]]/ }
     PROGRESS_CMD=${PROGRESS_CMD% }
+    case "$PROGRESS_CMD" in "sleep "*) PROGRESS_CMD="" ;; esac   # a loop that waits: says nothing
 }
 
 # progress_show <main pid>: prints what it reads, with the line below it
@@ -54,7 +57,7 @@ progress_show() {
             [ "$open" = 1 ] || printf '\r\033[K'
             printf '%s\n' "$part"
             line+=$part
-            case "$line" in "==> "*) step=${line#==> } since=$SECONDS ;; esac
+            case "$line" in "==> "*) step=${line#==> } step=${step%:} since=$SECONDS ;; esac
             line="" open=0
         elif [ "$rc" -gt 128 ]; then
             # Part of a line, with no end yet (a question, say): shown as it is, and the
