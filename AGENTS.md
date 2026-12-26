@@ -101,6 +101,22 @@ Never commit or push to `main` directly.
   `gitreflector.time` (`"utc"`, the default, or `"local"`). Every page that shows a time
   follows it, and labels the time with its zone. The timeline can also pick another
   zone (`tree.zone`). New pages that show times should follow `gitreflector.time` too.
+- **Long steps show a spinner.** Anything a person can run in a terminal and that may take
+  more than a second or two without printing (the network, git over many mirrors, packages,
+  `find`, `chown` or `du` over the mirrors, waiting for another job) shows that it is still going.
+  Use the shared helpers, don't write another one:
+  - Shell: source `tools/progress.sh` and call `progress_start`. `==> ...` headings name the
+    step; without them use `progress_step "Reading the mirrors: 12 of 80"`.
+  - Python: `gitreflector_progress` (`tools/gitreflector_progress.py`), with `spin.spinner`,
+    `spin.step` and `spin.track`. `gitreflector-admin` and the others already run inside a
+    spinner, so a new command or loop there only needs `spin.step` or `spin.track`.
+  - Say how far it is (`12 of 80`) whenever the total is known.
+  - Stop it before anything that asks a question on the terminal (`read`, certbot, gpg, an SSH
+    or git password) or draws its own line: `progress_stop`, or `with spin.paused():`.
+  - A shell script that sets an `EXIT` trap after `progress_start` calls `progress_stop` in it, and
+    doesn't use a bare `wait`, which may wait for the spinner.
+  - Without a terminal (the hourly jobs, a pipe, a file) nothing is drawn, so the log still needs its
+    own regular progress lines.
 - **Private data stays private.** Author emails stay in `$STATE_DIR` and never reach
   published files. Tokens live in files under `/etc/gitreflector/`, never in the repo; the backup's
   password and address are in `/etc/gitreflector/restic.env`, never in `config.env` or a log.
@@ -115,12 +131,14 @@ There is no test suite. Before committing:
 
 ```sh
 for f in bin/gitreflector-sync bin/gitreflector-torrent bin/gitreflector-publish bin/gitreflector-backup bin/gitreflector-doctor bin/gitreflector-links update.sh setup*.sh onboard.sh tools/*.sh completions/gitreflector; do bash -n "$f"; done
-python3 -B -m py_compile bin/gitreflector-tree bin/gitreflector-github bin/gitreflector-stats bin/gitreflector-add bin/gitreflector-admin tools/nginx-well-known.py tools/move-fetchable.py cgit/gitreflector-highlight cgit/gitreflector-about cgit/gitreflector-commit
+python3 -B -m py_compile bin/gitreflector-tree bin/gitreflector-github bin/gitreflector-stats bin/gitreflector-add bin/gitreflector-admin tools/nginx-well-known.py tools/move-fetchable.py tools/gitreflector_progress.py cgit/gitreflector-highlight cgit/gitreflector-about cgit/gitreflector-commit
 node --check tree/*.js contributors/contributors.js archive/archive.js stats/stats.js
 ```
 
 - **Sync:** run it against a few local repos: put `file://` URLs in a test `repos.txt`
   and point `MIRROR_ROOT`, `STATE_DIR` and the other paths at a scratch folder.
+- **Spinners:** run the command in a real terminal (or under `script -qec "..." /dev/null`), and
+  again with `| cat`: the second must print no spinner and no escape codes.
 - **Pages:** serve the folder with `python3 -m http.server --bind 127.0.0.1` and look
   in a browser at phone (375px) and desktop widths. Check UTC and local time if the page
   shows times.

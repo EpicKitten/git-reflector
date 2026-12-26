@@ -242,7 +242,10 @@ set_behind() {   # BEHIND_CLOUDFLARE=1 in config.env
     BEHIND_CLOUDFLARE=1
 }
 
+# shellcheck source=tools/progress.sh
+. tools/progress.sh
 cmd=${1:-}
+case "$cmd" in refresh|firewall) progress_start "Cloudflare" ;; esac
 case "$cmd" in
     refresh)
         if [ "$BEHIND_CLOUDFLARE" != 1 ] && [ ! -f "$NFT_FILE" ]; then

@@ -98,6 +98,10 @@ ask true 2>/dev/null ||
     { echo "ERROR: $host asks for a password. Set up a login with a key first (ssh-copy-id $host)"; exit 1; }
 ask "${SUDO}true" 2>/dev/null ||
     { echo "ERROR: ${host%@*} can't use sudo on $host without a password. Log in as root@..., or allow it for now."; exit 1; }
+# From here on SSH can't ask anything (BatchMode), so a progress line can't hide a question
+# shellcheck source=tools/progress.sh
+. tools/progress.sh
+progress_start "Checking $host"
 here=$(cat /etc/machine-id 2>/dev/null || hostname)
 there=$(ask 'cat /etc/machine-id 2>/dev/null || hostname')
 [ "$here" != "$there" ] || { echo "ERROR: $host is this computer"; exit 1; }
@@ -185,6 +189,7 @@ setup_twin
 
 # --- The data -------------------------------------------------------------------
 export GITREFLECTOR_CLONING=1
+progress_stop   # move-server.sh shows its own
 echo
 echo "==> First copy, while this server keeps running"
 tools/move-server.sh copy ${move_opts[@]+"${move_opts[@]}"} "$host"
@@ -208,7 +213,7 @@ resume() {
 }
 # However this ends (an error, Ctrl-C, a lost connection), they come back on. The timer is
 # only stopped, not disabled, so a reboot brings it back too.
-trap resume EXIT
+trap 'resume; progress_stop' EXIT
 trap 'exit 130' INT TERM HUP
 echo
 if systemctl is-active --quiet gitreflector.timer; then
@@ -217,13 +222,16 @@ if systemctl is-active --quiet gitreflector.timer; then
     systemctl stop gitreflector.timer
 fi
 if busy; then
-    echo "==> Waiting for the run that is going to finish (gitreflector-admin log shows it)"
+    progress_start
+    echo "==> Waiting for this hour's run to finish"
+    echo "    gitreflector-admin log shows it"
     # Twice in a row: a sync that ends starts the next step a moment later
     quiet=0
     while [ "$quiet" -lt 2 ]; do
         sleep 5
         if busy; then quiet=0; else quiet=$((quiet + 1)); fi
     done
+    progress_stop
 fi
 echo "==> Second copy: what changed since the first"
 tools/move-server.sh copy --exact ${move_opts[@]+"${move_opts[@]}"} "$host"
@@ -231,6 +239,7 @@ resume
 
 # --- Two servers ----------------------------------------------------------------
 echo
+progress_start
 echo "==> Bringing the twin to life"
 if [ -n "$domain" ]; then
     # Pages and cgit settings made for this server's domains

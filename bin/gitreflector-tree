@@ -62,6 +62,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
+# The line with a spinner that shows, in a terminal, that a long step is still going
+sys.dont_write_bytecode = True   # no __pycache__ next to it
+sys.path += [str(Path(__file__).resolve().parent.parent / "tools"), "/usr/local/lib/gitreflector"]
+import gitreflector_progress as spin  # noqa: E402
+
 ENV = {**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0", "GIT_NO_LAZY_FETCH": "1",
        "GIT_CONFIG_NOSYSTEM": "1", "LC_ALL": "C"}
 MAX_FILES, MAX_BODY = 300, 20_000
@@ -169,6 +174,7 @@ def phase(name):
     if STEP["name"]:
         log(f"{STEP['name']}: {dur(now - STEP['since'])}")
     STEP["name"], STEP["since"], STEP["at"] = name, now, None
+    spin.step(name or "Finishing")
 
 
 def progress(done, items, unit):
@@ -176,6 +182,8 @@ def progress(done, items, unit):
     at = STEP["at"]
     began = at[3] if at and at[1] is items else time.time()
     STEP["at"] = (done, items, unit, began)
+    if spin.active():
+        spin.step(f"{STEP['name']}{how_far(STEP['at'], None)}")
 
 
 def how_far(at, before):
@@ -197,7 +205,7 @@ def heartbeat(stop):
     before = None
     while not stop.wait(60):
         name, since, at = STEP["name"], STEP["since"], STEP["at"]
-        if name:
+        if name and not spin.active():   # (a terminal has the spinner)
             log(f"still {name}, {dur(time.time() - since)} so far{how_far(at, before) if at else ''}")
         before = at
 
@@ -1854,4 +1862,6 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    with spin.spinner("Reading the mirrors"):
+        code = main()
+    sys.exit(code)

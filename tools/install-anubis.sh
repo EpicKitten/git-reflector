@@ -54,6 +54,10 @@ on() { case "${1,,}" in 1|on|yes|true|enable|enabled) return 0 ;; *) return 1 ;;
 selinux=0
 if command -v selinuxenabled >/dev/null && selinuxenabled; then selinux=1; fi
 
+# shellcheck source=tools/progress.sh
+. tools/progress.sh
+progress_start "Anubis"
+
 write_off() {
     for f in "$SRV_INC" "$LOC_INC"; do
         printf '# %s (written by tools/install-anubis.sh): Anubis is off (ANUBIS=0).\n' "$f" > "$f"

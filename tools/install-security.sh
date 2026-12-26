@@ -65,6 +65,9 @@ install -m 644 nginx/home.inc "$HOME_INC"
 
 reload_nginx() { systemctl reload nginx 2>/dev/null || true; }
 
+# shellcheck source=tools/progress.sh
+. tools/progress.sh
+progress_start
 echo "==> Security headers"
 changed=()
 for f in /etc/nginx/conf.d/gitreflector.conf /etc/nginx/sites-available/gitreflector; do
@@ -114,7 +117,7 @@ if ! tools/install-anubis.sh; then
         ignore) echo "!!  Anubis has a problem (above); going on anyway" ;;
         later)
             echo "!!  Anubis has a problem (above); doing the rest first"
-            trap 'rc=$?; [ "$rc" -ne 0 ] || exit 3' EXIT ;;
+            trap 'rc=$?; progress_stop; [ "$rc" -ne 0 ] || exit 3' EXIT ;;
         *)
             echo "!!  Anubis has a problem (above); stopping here"
             exit 3 ;;

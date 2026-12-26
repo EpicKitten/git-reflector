@@ -36,6 +36,7 @@ RUN set -eux; \
     install -d /usr/local/share/gitreflector/tree /usr/local/share/gitreflector/contributors /usr/local/lib/gitreflector; \
     install -m 644 tree/* /usr/local/share/gitreflector/tree/; \
     install -m 644 contributors/* /usr/local/share/gitreflector/contributors/; \
+    install -m 644 tools/progress.sh tools/gitreflector_progress.py /usr/local/lib/gitreflector/; \
     install -m 755 docker/entrypoint.sh /usr/local/lib/gitreflector/entrypoint; \
     install -m 755 docker/healthcheck.sh /usr/local/lib/gitreflector/healthcheck; \
     install -m 755 cgit/gitreflector-highlight cgit/gitreflector-about cgit/gitreflector-commit /usr/local/lib/gitreflector/; \

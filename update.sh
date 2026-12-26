@@ -49,8 +49,18 @@ fi
 owner=$(stat -c %U .)
 as_owner() { if [ "$owner" = root ]; then "$@"; else runuser -u "$owner" -- "$@"; fi; }
 
+# shellcheck source=tools/progress.sh
+. tools/progress.sh
+progress_start
 [ "$auto" = 1 ] || echo "==> Checking the repository for a new version"
-if ! as_owner git fetch --quiet origin; then
+# In a terminal git may ask for a password, and the progress line would draw over the
+# question: so it is first tried in a way that can't ask, and then without the line
+fetched=0
+if [ -n "$PROGRESS_PID" ]; then
+    GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="ssh -o BatchMode=yes" as_owner git fetch --quiet origin 2>/dev/null && fetched=1
+    progress_stop
+fi
+if [ "$fetched" = 0 ] && ! as_owner git fetch --quiet origin; then
     echo "could not fetch from $(as_owner git remote get-url origin) (network, or credentials for a private repo?)"
     exit 1
 fi

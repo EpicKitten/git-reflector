@@ -27,6 +27,10 @@ if command -v selinuxenabled >/dev/null && selinuxenabled; then selinux=1; fi
 
 # A release too old for git-reflector stops here, before anything is installed
 tools/check-os.sh
+# In a terminal, a line under the output says what is running and for how long
+# shellcheck source=tools/progress.sh
+. tools/progress.sh
+progress_start
 echo "==> Installing packages${PKG:+ ($PKG)}"
 # pygments and markdown: cgit's file pages in colour, READMEs formatted on the about page;
 # bash-completion: Tab completes the commands' options (completions/gitreflector)
@@ -126,11 +130,13 @@ install -m 644 config.env /etc/gitreflector/config.env
 # Lets the web user (cgit/git-http-backend) read repos owned by the gitreflector user,
 # and allows partial clones (--filter=blob:none only)
 bash tools/www-gitconfig.sh /etc/gitreflector/www-gitconfig
+# The progress lines the commands show in a terminal: first, as the commands load them
+install -d /usr/local/lib/gitreflector
+install -m 644 tools/progress.sh tools/gitreflector_progress.py /usr/local/lib/gitreflector/
 install -m 755 bin/gitreflector-sync bin/gitreflector-github bin/gitreflector-torrent bin/gitreflector-tree bin/gitreflector-stats bin/gitreflector-publish bin/gitreflector-backup bin/gitreflector-doctor bin/gitreflector-add bin/gitreflector-admin bin/gitreflector-links /usr/local/bin/
 # Tab completion for the commands above, with help text
 tools/install-completion.sh
 # cgit's filters: file pages in colour, READMEs on the about page (/etc/cgitrc names them)
-install -d /usr/local/lib/gitreflector
 install -m 755 cgit/gitreflector-highlight cgit/gitreflector-about cgit/gitreflector-commit /usr/local/lib/gitreflector/
 # The repo archive's page; gitreflector-github writes the data next to it
 bash tools/install-page.sh 644 "$ARCHIVE_ROOT" archive/index.html archive/archive.js

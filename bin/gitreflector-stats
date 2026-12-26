@@ -32,6 +32,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
+# The line with a spinner that shows, in a terminal, that a long step is still going
+sys.dont_write_bytecode = True   # no __pycache__ next to it
+sys.path += [str(Path(__file__).resolve().parent.parent / "tools"), "/usr/local/lib/gitreflector"]
+import gitreflector_progress as spin  # noqa: E402
+
 ENV = {**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0", "GIT_NO_LAZY_FETCH": "1",
        "GIT_CONFIG_NOSYSTEM": "1", "LC_ALL": "C"}
 EMAIL = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)*\.[A-Za-z]{2,}")
@@ -552,7 +557,7 @@ def scan(cfg, mirrors, now):
     with ThreadPoolExecutor(max_workers=jobs) as pool:
         work = {pool.submit(read_refs, path, cache.get(repo) if isinstance(cache.get(repo), dict) else {}): repo
                 for repo, path in mirrors.items()}
-        for f in as_completed(work):
+        for f in spin.track(as_completed(work), len(work), "Reading the mirrors' refs"):
             repo = work[f]
             counts, heads, dates = f.result()
             totals.update(counts)
@@ -571,6 +576,7 @@ def scan(cfg, mirrors, now):
             if time.time() - shown >= PROGRESS_EVERY and done < len(mirrors):
                 shown = time.time()
                 log(f"refs: {done} of {len(mirrors)} mirrors read, {time.time() - start:.0f}s")
+    spin.step("Writing the stats")
     try:
         write_json(cache_file, keep)
     except OSError as e:
@@ -753,4 +759,6 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    with spin.spinner("Making the stats"):
+        code = main()
+    sys.exit(code)

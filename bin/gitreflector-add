@@ -137,6 +137,11 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
+# The line with a spinner that shows, in a terminal, that a long step is still going
+sys.dont_write_bytecode = True   # no __pycache__ next to it
+sys.path += [str(Path(__file__).resolve().parent.parent / "tools"), "/usr/local/lib/gitreflector"]
+import gitreflector_progress as spin  # noqa: E402
+
 # Path parts that start a page inside a repo, not the repo's own address
 BROWSE = {"-", "tree", "blob", "commit", "commits", "issues", "pull", "pulls", "merge_requests", "releases",
           "tags", "branches", "wiki", "wikis", "actions", "src", "archive", "raw", "compare", "network", "graphs"}
@@ -188,6 +193,7 @@ def wait_for_admin():
         return
     if subprocess.run(["flock", "-s", "-n", str(lock), "true"]).returncode == 0:
         return
+    spin.step("Waiting for gitreflector-admin")
     print(f"waiting for gitreflector-admin ({lock.read_text('utf-8', 'replace')[:200].strip()}) to finish", flush=True)
     subprocess.run(["flock", "-s", "-w", "3600", str(lock), "true"])
 
@@ -1414,7 +1420,7 @@ def screen(urls, forks_ok, origin, have, mirrors, rules, limit, quiet, dry):
         except OSError as e:
             return "error", str(e)
     with ThreadPoolExecutor(4) as pool:
-        answers = dict(zip(todo, pool.map(look, todo)))
+        answers = dict(zip(todo, spin.track(pool.map(look, todo), len(todo), "Screening new repos")))
     infos, passed, limited, newly = {}, [], set(), 0
     for u in todo:
         kind, got = answers[u]
@@ -1638,7 +1644,7 @@ def on_private_host(origin):
             continue
         ask.setdefault(u.hostname, []).append(url)
     with ThreadPoolExecutor(8) as pool:
-        private = dict(zip(ask, pool.map(is_private, ask)))
+        private = dict(zip(ask, spin.track(pool.map(is_private, ask), len(ask), "Looking up the repos' hosts")))
     return {url for host, urls in ask.items() if private[host] for url in urls}
 
 
@@ -1677,7 +1683,8 @@ def fetch_now(urls):
             user = subprocess.run(["systemctl", "show", "-p", "User", "--value", "gitreflector.service"],
                                   capture_output=True, text=True).stdout.strip() or "gitreflector"
             cmd = ["runuser", "-u", user, "--", sync]
-        return subprocess.run(cmd, env={**os.environ, "GITREFLECTOR_CONFIG": str(cfg)}).returncode
+        with spin.paused():   # the sync shows its own
+            return subprocess.run(cmd, env={**os.environ, "GITREFLECTOR_CONFIG": str(cfg)}).returncode
 
 
 def sync_all():
@@ -1848,6 +1855,7 @@ def main(argv):
         screen_here = screen_cli if screen_cli is not None else screen_here if screen_here is not None else screen_default
         query = dict(kv.partition("=")[::2] for kv in urlsplit(address).query.split("&") if kv)
         forks_here = forks or query.get("forks") in ("1", "true", "yes")
+        spin.step(f"Reading {address}")
         try:
             left = None
             got = github_search(address)
@@ -1990,7 +1998,7 @@ def main(argv):
     folded = []   # (url, owner/repo, copy kept): copies saved in a mirror here, never cloned
     if (check or trim) and new:   # ask the hosts, 8 at a time
         with ThreadPoolExecutor(8) as pool:
-            answers = dict(zip(new, pool.map(remote_refs if trim else reachable, new)))
+            answers = dict(zip(new, spin.track(pool.map(remote_refs if trim else reachable, new), len(new), "Asking the git hosts")))
         missing = [u for u in new if not answers[u]]
         for u in missing:
             if not quiet:
@@ -2009,6 +2017,7 @@ def main(argv):
             if not (hub / "HEAD").exists():
                 print(f"note: no {hub} yet (the tree view hasn't been built), so copies can't be found before cloning")
             for u in list(new):
+                spin.step(f"Looking for copies: {u}")
                 main, refs = answers[u]
                 keep = copy_of(hub, mirrors, main, active, gone_into, urlsplit(u).netloc.lower() if each_host else None)
                 if not keep:
@@ -2075,7 +2084,8 @@ def main(argv):
     if folded:   # their addresses on this site lead to the copy kept, as for any trimmed repo
         admin = shutil.which("gitreflector-admin") or "/usr/local/bin/gitreflector-admin"
         if Path(admin).exists():
-            subprocess.run([admin, "trim", "--redirects"])
+            with spin.paused():
+                subprocess.run([admin, "trim", "--redirects"])
     print(f"\n{len(new)} added to {repo_list}" + (f", {len(folded)} kept in mirrors here as copies (no new folder)" if folded else "")
           + (f", {len(placed)} put in [{category}] of {cats}" if category is not None else ""))
     if everything:
@@ -2098,4 +2108,6 @@ def main(argv):
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    with spin.spinner("Reading the lists"):
+        code = main(sys.argv[1:])
+    sys.exit(code)

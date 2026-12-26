@@ -1426,7 +1426,8 @@ tools/import-mirrors.sh   import bare mirrors made elsewhere
 tools/sign-canary.sh      sign the warrant canary (on your own computer)
 tools/add-keybase.sh      publish a Keybase proof for a domain
 tools/check-os.sh         stop setup early on a release too old
-tools/progress.sh         the "still running" line under an update's or a move's output, in a terminal
+tools/progress.sh         the "still running" line with a spinner under a shell script's output, in a terminal
+tools/gitreflector_progress.py  the same for the Python commands
 tools/distro.sh           package manager helpers (apt, dnf, pacman, zypper)
 tools/selinux-fix.sh      show (and optionally allow) SELinux denials
 ```

@@ -39,7 +39,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."   # repo root
 [ "$(id -u)" -eq 0 ] || { echo "run as root"; exit 1; }
-for f in systemd/gitreflector-update.service tools/install-security.sh tools/crawlers-inc.sh tools/install-anubis.sh tools/nginx-anubis.py nginx/security.inc bin/gitreflector-tree bin/gitreflector-github nginx/tree.inc nginx/download.inc tools/nginx-well-known.py tools/install-default-server.sh tools/cgit-sites.sh cgit/header.html nginx/home.inc archive/index.html stats/index.html stats/stats.js stats/stats.css contributors/index.html contributors/contributors.js contributors/contributors.css tools/install-page.sh tools/progress.sh bin/gitreflector-stats bin/gitreflector-publish web/index.html tools/render-homepage.sh; do
+for f in systemd/gitreflector-update.service tools/install-security.sh tools/crawlers-inc.sh tools/install-anubis.sh tools/nginx-anubis.py nginx/security.inc bin/gitreflector-tree bin/gitreflector-github nginx/tree.inc nginx/download.inc tools/nginx-well-known.py tools/install-default-server.sh tools/cgit-sites.sh cgit/header.html nginx/home.inc archive/index.html stats/index.html stats/stats.js stats/stats.css contributors/index.html contributors/contributors.js contributors/contributors.css tools/install-page.sh tools/progress.sh tools/gitreflector_progress.py bin/gitreflector-stats bin/gitreflector-publish web/index.html tools/render-homepage.sh; do
     [ -f "$f" ] || { echo "ERROR: $f missing (run from the repo)"; exit 1; }
 done
 for f in systemd/gitreflector-publish.service systemd/gitreflector-torrent.service systemd/gitreflector-backup.service bin/gitreflector-backup; do
@@ -105,13 +105,15 @@ for mode in "" --tools; do
         break
     fi
 done
+# The progress lines the commands show in a terminal: first, as the commands load them
+install -d /usr/local/lib/gitreflector
+install -m 644 tools/progress.sh tools/gitreflector_progress.py /usr/local/lib/gitreflector/
 install -m 755 bin/gitreflector-sync bin/gitreflector-github bin/gitreflector-torrent bin/gitreflector-tree bin/gitreflector-stats bin/gitreflector-publish bin/gitreflector-backup bin/gitreflector-doctor bin/gitreflector-add bin/gitreflector-admin bin/gitreflector-links /usr/local/bin/
 # Tab completion for the commands above, with help text. Nothing needs it to work, so a
 # failure doesn't stop the update.
 tools/install-completion.sh || echo "!!  could not install tab completion (above); updating anyway"
 # cgit's filters: file pages in colour, READMEs on the about page, links in commit
 # messages (/etc/cgitrc names them)
-install -d /usr/local/lib/gitreflector
 install -m 755 cgit/gitreflector-highlight cgit/gitreflector-about cgit/gitreflector-commit /usr/local/lib/gitreflector/
 install -d /usr/local/share/gitreflector/tree /usr/local/share/gitreflector/contributors
 install -m 644 tree/* /usr/local/share/gitreflector/tree/
