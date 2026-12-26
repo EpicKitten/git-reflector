@@ -21,6 +21,7 @@
 #   every domain shows the page this update writes
 # - one ReadWritePaths=/srv for the service when the mirrors and snapshots share /srv,
 #   so torrent snapshots are hard links, not full copies
+# - with several domains, sends the pages on git.<domain> to <domain> (tools/git-pages.sh)
 # - serves /.well-known/ from /srv/www/home/.well-known/ (missing files still go to
 #   cgit) and moves the warrant canary there
 # - builds the tree view once (NO_BUILD=1: leave it to the next sync); if it is
@@ -39,7 +40,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."   # repo root
 [ "$(id -u)" -eq 0 ] || { echo "run as root"; exit 1; }
-for f in systemd/gitreflector-update.service tools/install-security.sh tools/crawlers-inc.sh tools/install-anubis.sh tools/nginx-anubis.py nginx/security.inc bin/gitreflector-tree bin/gitreflector-github nginx/tree.inc nginx/download.inc tools/nginx-well-known.py tools/install-default-server.sh tools/cgit-sites.sh cgit/header.html nginx/home.inc archive/index.html stats/index.html stats/stats.js stats/stats.css contributors/index.html contributors/contributors.js contributors/contributors.css tools/install-page.sh tools/progress.sh tools/gitreflector_progress.py bin/gitreflector-stats bin/gitreflector-publish web/index.html tools/render-homepage.sh; do
+for f in systemd/gitreflector-update.service tools/install-security.sh tools/crawlers-inc.sh tools/install-anubis.sh tools/nginx-anubis.py nginx/security.inc bin/gitreflector-tree bin/gitreflector-github nginx/tree.inc nginx/download.inc tools/nginx-well-known.py tools/install-default-server.sh tools/cgit-sites.sh tools/git-pages.sh cgit/header.html nginx/home.inc archive/index.html stats/index.html stats/stats.js stats/stats.css contributors/index.html contributors/contributors.js contributors/contributors.css tools/install-page.sh tools/progress.sh tools/gitreflector_progress.py bin/gitreflector-stats bin/gitreflector-publish web/index.html tools/render-homepage.sh; do
     [ -f "$f" ] || { echo "ERROR: $f missing (run from the repo)"; exit 1; }
 done
 for f in systemd/gitreflector-publish.service systemd/gitreflector-torrent.service systemd/gitreflector-backup.service bin/gitreflector-backup; do
@@ -237,6 +238,8 @@ if [ -f /etc/nginx/gitreflector-common.inc ] && [ -f "$MULTI_CONF" ]; then
     mapfile -t sites < <(sed -n 's/^[[:space:]]*server_name[[:space:]]\+\([^;]*\);.*/\1/p' "$MULTI_CONF" |
                          tr ' ' '\n' | grep -E '^[A-Za-z0-9.-]+$' | grep -v '^git\.' | awk '!seen[$0]++')
     tools/render-homepage.sh multi "${SCHEME:-https}" /srv/www/home "${sites[@]}"
+    # git.<domain> is cgit's alone: the tree view, stats and other pages are on <domain>
+    [ ${#sites[@]} -eq 0 ] || tools/git-pages.sh "${sites[@]}" || echo "!!  the pages stay on git.<domain> too (above); the site still works"
     if grep -q 'try_files /index.html =404;' "$MULTI_CONF"; then
         cp -p "$MULTI_CONF" "$MULTI_CONF.bak-home-$stamp"
         sed -i 's|try_files /index.html =404;|try_files /index-$host.html /index.html =404;|' "$MULTI_CONF"

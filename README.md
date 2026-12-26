@@ -283,7 +283,7 @@ Without compose (the same hardening as the example):
 ```sh
 docker build -f docker/Dockerfile -t gitreflector .
 docker run -d --name gitreflector --restart unless-stopped -p 80:80 \
-  -e DOMAIN=git.example.com -e SCHEME=https \
+  -e DOMAIN=example.com -e SCHEME=https \
   -v gitreflector_config:/etc/gitreflector -v gitreflector_data:/srv \
   -v gitreflector_state:/var/lib/gitreflector \
   --read-only --tmpfs /run:mode=1777,size=16m --tmpfs /tmp:mode=1777,size=512m \
@@ -338,8 +338,10 @@ docker run --rm -v gitreflector_data:/v -v "$PWD":/backup debian:trixie-slim \
 
 One server can show the same mirrors on several domains: each gets its own homepage,
 and cgit moves to its `git.` subdomain (old `<domain>/repos/...` links redirect there).
-Everything else (`/tree/`, `/stats/`, `/archive/`, `/torrents/`, `/git/`, ...) is the
-same on every name.
+The site's other pages (`/tree/`, `/timeline/`, `/contributors/`, `/stats/`, `/archive/`,
+and the `/torrents/` and `/snapshots/` listings) are on `<domain>` too, and
+`git.<domain>` sends visitors there. Clones (`/git/`), torrent and snapshot files, the
+feeds and the text lists work on every name.
 
 For each domain, first:
 
@@ -361,14 +363,16 @@ sudo tools/split-domains.sh example.com example.org
 ```
 
 It backs up the nginx config and `/etc/cgitrc`, restores them if `nginx -t` fails, and
-prints the commands to undo it. Afterwards set `DOMAIN` to the main domain and
-`CGIT_URL=https://git.<main domain>/` in `/etc/gitreflector/config.env`, for the feeds
-and the torrent's own address. Every domain is a web seed in the torrents, and the tree
-view's and stats page's cgit links stay on the domain the visitor is on. To add or drop
-a domain, run the script again with the whole new list.
+prints the commands to undo it. It also sets `DOMAIN` to the main domain and `CGIT_URL`
+to `https://git.<main domain>/` in `/etc/gitreflector/config.env`, for the feeds, the
+torrent's own address and the pages' links to cgit. Every domain is a web seed in the
+torrents, and the links to cgit on the tree view, stats and archive pages go to the
+`git.` subdomain of the domain the visitor is on. To add or drop a domain, run the
+script again with the whole new list.
 
 Updates and re-running `setup.sh` keep the layout: they write one homepage per domain,
-leave the nginx config alone, and put back each `git.<domain>`'s cgit title, Home link
+leave the nginx config alone (`update.sh` only adds the redirects from `git.<domain>` to
+the pages, `tools/git-pages.sh`, where they are missing), and put back each `git.<domain>`'s cgit title, Home link
 and logo link (`tools/cgit-sites.sh`) if `/etc/cgitrc` was written for one site.
 
 ### Moving to a new computer
@@ -528,8 +532,8 @@ already there, even an empty or commented-out one, and leaves `DOMAIN` and `SCHE
 | Setting | Default | Meaning |
 |---|---|---|
 | **Site and paths** | | |
-| `DOMAIN`, `SCHEME` | | public address, used in clone URLs, web seeds and feeds |
-| `CGIT_URL` | | cgit base URL for links in the updates feed and tree view |
+| `DOMAIN`, `SCHEME` | | the main domain, where the pages are; used in web seeds and feeds |
+| `CGIT_URL` | | cgit base URL for links in the updates feed and the pages: `https://git.<domain>/`, or `https://<domain>/repos/` with everything on one name |
 | `REPO_LIST` | `/etc/gitreflector/repos.txt` | the repo list |
 | `MIRROR_ROOT` | `/srv/git/mirrors` | the mirrors, one `<owner>/<repo>.git` each |
 | `SNAPSHOT_ROOT` | `/srv/snapshots` | the snapshots (same filesystem as the mirrors) |
@@ -1303,8 +1307,8 @@ new commits (on a big site this takes hours; cgit doesn't wait for it):
 The menus that list repos (projects, and dead repos) have a search box: type any part of an
 owner or repo name.
 
-Commit links open in cgit (`CGIT_URL`, linked by path when it is this server's own, so
-visitors stay on their domain). Gone projects and archived work are marked. Repos carrying the same work are spotted even
+Commit links open in cgit (`CGIT_URL`; with several domains, on the `git.` subdomain of the
+one the visitor is on). Gone projects and archived work are marked. Repos carrying the same work are spotted even
 under new hashes (same author, time and message) and labelled **same as**, **copy of** or
 **fork**; `trim` uses this. Author emails never reach published files.
 Mirrors of SHA-256 repos are left out of the tree view (git can't put SHA-1 and SHA-256
@@ -1406,6 +1410,7 @@ systemd/                  gitreflector.service + .timer (sync), gitreflector-pub
 docker/                   Dockerfile, start script, hourly runner, nginx.conf, health check, compose file
 tools/render-homepage.sh  writes the homepage with the site's address, title and donations
 tools/split-domains.sh    homepage on <domain>, cgit on git.<domain>, for several domains
+tools/git-pages.sh        sends the pages on git.<domain> to <domain> (split-domains.sh, updates run it)
 tools/cgit-sites.sh       each git.<domain>'s cgit title, Home link and logo link (setup, updates run it)
 tools/install-tree.sh     bring an older install up to date (tree view, stats, units)
 tools/install-completion.sh  installs the tab completion, with a link per command (setup, updates run it)

@@ -106,6 +106,13 @@ function sortable(id, columns, fallback, row) {
 function path(name, rest) {
   return name.split("/").concat(rest ? rest.split("/") : []).map(encodeURIComponent).join("/");
 }
+// This server's cgit, from index.json. With several domains it is a list, one address for
+// each: the one on this domain's git. subdomain, or else the first.
+function cgit(idx) {
+  const all = (typeof idx.cgit === "string" ? idx.cgit : "").split(" ");
+  const u = all.find((a) => a.includes("//git." + location.hostname + "/")) || all[0];
+  return /^(https?:\/\/|\/)/.test(u) ? u.replace(/\/?$/, "/") : "/repos/";
+}
 // A link to the git host, with "On <host>" as its text unless another is given. Only web
 // addresses: the host's own answers name them, and they could hold anything.
 function upstream(url, text) {
@@ -225,7 +232,7 @@ async function repo(name) {
     info && info.description && el("p", { class: "note", text: info.description }),
     el("div", { class: "facts" }, ...facts.map((f) => el("span", { text: f })),
       // This server's cgit, like the tree view's links; it is still there after the git host drops the repo
-      el("a", { href: "/repos/" + path(name) + "/", title: name + " in the repository browser, to read the code or clone it",
+      el("a", { href: cgit(idx) + path(name) + "/", title: name + " in the repository browser, to read the code or clone it",
         text: "In the mirror" }),
       upstream((info && info.html_url) || (entry.host || "https://github.com") + "/" + path(name)),
       info && info.homepage && /^https?:\/\//.test(info.homepage) && el("a", { href: info.homepage, rel: "noreferrer nofollow", text: "Homepage" }),

@@ -131,27 +131,32 @@ def days_setting(name, c, default, lo, hi):
 
 
 def site_cgit(url, domain):
-    """CGIT_URL as the pages link it. These pages are the same files on every domain, so
-    when CGIT_URL is this server's own cgit the link is a path, and stays on the domain the
-    visitor is on: /repos/ is cgit on a one-site install, and with several domains
-    (tools/split-domains.sh) <domain>/repos/... goes on to git.<domain>/... and
-    git.<domain>/repos/... to git.<domain>/... A cgit on another server keeps its address."""
+    """CGIT_URL as the pages link it. The pages are the same files on every domain. With
+    cgit on git.<domain> (tools/split-domains.sh) this is its address on every domain,
+    separated by spaces, the main one first: the page takes the one that goes with the
+    domain the visitor is on. With everything on one name it is a path, /repos/.
+    A cgit on another server keeps its address."""
     u = urlsplit(url)
     if not u.netloc or u.netloc.lower() != (u.hostname or "").lower():   # a path already, or a port
         return url
-    names = {domain.lower()} if domain else set()
+    domain, served = domain.lower(), []
     if Path("/etc/nginx/gitreflector-common.inc").exists():   # several domains: every name served
         try:
             conf = Path("/etc/nginx/conf.d/gitreflector.conf").read_text("utf-8", "replace")
             for m in re.finditer(r"^[ \t]*server_name[ \t]+([^;]*);", conf, re.M):
-                names.update(n.lower() for n in m.group(1).split())
+                served += [n.lower() for n in m.group(1).split()]
         except OSError:
             pass
-    if u.hostname.lower() not in names:
+    if u.hostname.lower() not in (domain, *served):
         return url
     path = u.path or "/"
     if not path.endswith("/"):
         path += "/"
+    own = [n for n in dict.fromkeys(served) if n.startswith("git.") and n[4:] in served]
+    if own:
+        own.sort(key=lambda n: n not in (domain, "git." + domain))   # the rest keep their order
+        path = path[len("/repos"):] if path.startswith("/repos/") else path
+        return " ".join(f"{u.scheme}://{n}{path}" for n in own)
     return path if path.startswith("/repos/") else "/repos" + path
 
 

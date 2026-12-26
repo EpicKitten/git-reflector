@@ -350,7 +350,6 @@ if [ ${#multi_sites[@]} -eq 0 ] && [[ "$DOMAIN" != git.* ]]; then
     extra+=$'\n'"  $n. cgit on git.$DOMAIN (what onboard.sh sets up): point its DNS here too, then"
     extra+=$'\n'"        certbot certonly --nginx --cert-name $DOMAIN -d $DOMAIN -d git.$DOMAIN --deploy-hook 'systemctl reload nginx'"
     extra+=$'\n'"        sudo tools/split-domains.sh $DOMAIN"
-    extra+=$'\n'"        and set CGIT_URL=$SCHEME://git.$DOMAIN/ in config.env here and in /etc/gitreflector/"
     split_step=$'\n'"        For cgit on git.$DOMAIN, do step $n instead of these."; n=$((n + 1))
 fi
 if [ "$selinux" = 1 ]; then
