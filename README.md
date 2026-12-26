@@ -594,6 +594,7 @@ already there, even an empty or commented-out one, and leaves `DOMAIN` and `SCHE
 | `DISK_ALERT_PERCENT` | `10` | warn in the sync's log and the doctor below this much free disk; `0` = off |
 | `MIN_FREE_MB` | `2048` | skip new repos and release files below this much free space |
 | **Torrents** | | |
+| `TORRENT` | `1` | `0` = don't make snapshots and torrents, and leave their panels, links and clone commands off the homepage; the last snapshot stays as it is |
 | `TORRENT_EVERY_HOURS` | `24` | hours between torrent snapshots, from midnight UTC |
 | `TORRENT_THREADS` | `0` | CPUs that compute the torrent's checksums at once; `0` = all (where mktorrent can use several) |
 | `KEEP_SNAPSHOTS` | `1` | snapshots to keep |
@@ -604,7 +605,7 @@ already there, even an empty or commented-out one, and leaves `DOMAIN` and `SCHE
 | `SEED_WITH_TRANSMISSION` | `0` | also seed with transmission-daemon (port 51413) |
 | `TRANSMISSION_RPC` | `localhost:9091` | where transmission-daemon listens |
 | **Repo archive** | | |
-| `SAVE_RELEASES`, `SAVE_ISSUES`, `SAVE_FORKS` | `1` | what the repo archive saves |
+| `SAVE_RELEASES`, `SAVE_ISSUES`, `SAVE_FORKS` | `1` | what the repo archive saves; with all three `0` it is off and has no panel or link on the homepage |
 | `ARCHIVE_FORGEJO` | `1` | also archive repos on Forgejo and Gitea sites; `0` = GitHub only |
 | `FORGE_TOKEN_FILE` | `/etc/gitreflector/forge-tokens` | file holding tokens for Forgejo and Gitea sites, a `host token` line each (optional), for the sync, the repo archive and `gitreflector-add` |
 | `RELEASE_MAX_MB` | `2048` | release files bigger than this are listed, not saved |
@@ -614,6 +615,7 @@ already there, even an empty or commented-out one, and leaves `DOMAIN` and `SCHE
 | `GITHUB_MAX_MINUTES` | `15` | longest a repo archive run may take |
 | `FORK_RESCUE` | `5` | forks fetched when a repo disappears (`0` = off) |
 | **Stats page** | | |
+| `STATS` | `1` | `0` = don't make the stats page's data, and leave its panel and link off the homepage; the page stays as it is |
 | `STATS_HISTORY_DAYS` | `365` | days of history the stats page keeps (1 to 3650); lowering it deletes the older history |
 | `STATS_CHART_DAYS` | `7` | days the stats page's charts show (1 to 365, no more than `STATS_HISTORY_DAYS`); over 7, failed repos are shown per day |
 | **Backups** | | |
@@ -1323,6 +1325,8 @@ read. A commit git needs over 10 minutes for, twice, is shown without files or l
 and the contributors. Pages already built stay as they are at their addresses, and `trim`
 goes by the last build when it looks for copies. `sudo gitreflector-admin config TREE 0`
 changes the homepage at once; after editing `config.env` by hand, the next update does.
+`STATS=0`, `TORRENT=0`, and `SAVE_RELEASES`, `SAVE_ISSUES` and `SAVE_FORKS` all `0` do the
+same for the stats, the torrent and the repo archive.
 
 Three optional files next to `config.env` are read at every build:
 
