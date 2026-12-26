@@ -7,7 +7,9 @@
 <meta name="robots" content="noindex">
 <link rel="icon" href="/cgit-static/favicon.ico">
 <link rel="alternate" type="application/rss+xml" title="Repository updates" href="/torrents/updates.xml">
+<!-- @TORRENT@ -->
 <link rel="alternate" type="application/rss+xml" title="Snapshot torrents" href="/torrents/feed.xml">
+<!-- @/TORRENT@ -->
 <style>
   :root {
     --bg: #f7f7f5; --fg: #1d1d1b; --muted: #6b6b66; --card: #ffffff;
@@ -194,12 +196,14 @@
       <div class="actions"><a class="btn primary" href="@SCHEME@://git.@DOMAIN@/"><span class="emo" aria-hidden="true">📂</span> Open repositories</a></div>
     </div>
 
+    <!-- @ARCHIVE@ (left out with SAVE_RELEASES, SAVE_ISSUES and SAVE_FORKS all 0) -->
     <div class="card" id="archive" hidden>
       <h2>Repo archive</h2>
       <p>What git does not carry: release downloads, issue and pull request discussions, and forks. Kept even if the git host loses them.</p>
       <div class="stat" id="archive-stat">&nbsp;</div>
       <div class="actions"><a class="btn primary" href="/archive/"><span class="emo" aria-hidden="true">🗄️</span> Open archive</a></div>
     </div>
+    <!-- @/ARCHIVE@ -->
 
     <!-- @TREE@ (left out with TREE=0 in config.env, by tools/render-homepage.sh) -->
     <div class="card">
@@ -228,13 +232,16 @@
     </div>
     <!-- @/TREE@ -->
 
+    <!-- @STATS@ (left out with STATS=0) -->
     <div class="card">
       <h2>Stats</h2>
       <p>How many repos there are and how big, the latest commit, the repos added and removed most recently, and how the last sync went.</p>
       <div class="stat" id="stats-stat">&nbsp;</div>
       <div class="actions"><a class="btn primary" href="/stats/"><span class="emo" aria-hidden="true">📊</span> Open stats</a></div>
     </div>
+    <!-- @/STATS@ -->
 
+    <!-- @TORRENT@ (left out with TORRENT=0) -->
     <div class="card">
       <h2>Torrent snapshot</h2>
       <p>Every repo as a ready-to-clone folder in one torrent. Download it all, or pick the repos you want.</p>
@@ -244,6 +251,7 @@
         <a class="btn" id="magnet" href="#" hidden title="Includes the web seed and a link to the .torrent file. If your client waits for peers, use Download .torrent instead."><span class="emo" aria-hidden="true">🧲</span> Magnet link</a>
       </div>
     </div>
+    <!-- @/TORRENT@ -->
 
     <div class="card">
       <h2>RSS feeds</h2>
@@ -252,11 +260,13 @@
         <a class="btn primary" href="/torrents/updates.xml"><span class="emo" aria-hidden="true">📰</span> Updates feed</a>
         <button class="btn copy-feed" type="button" data-feed="/torrents/updates.xml">📋 Copy</button>
       </div>
+      <!-- @TORRENT@ -->
       <p><b>Torrent snapshots:</b> add to your torrent client's RSS downloader and save every snapshot to the same folder. Each new one only downloads what changed.</p>
       <div class="actions">
         <a class="btn" href="/torrents/feed.xml"><span class="emo" aria-hidden="true">📡</span> Torrent feed</a>
         <button class="btn copy-feed" type="button" data-feed="/torrents/feed.xml">📋 Copy</button>
       </div>
+      <!-- @/TORRENT@ -->
     </div>
 
     <!-- Always shown; the links appear once /.well-known/canary.txt is signed (tools/sign-canary.sh) -->
@@ -277,11 +287,13 @@
     <h2>Using the mirrors</h2>
     <p>Clone a repository:</p>
     <pre>git clone @SCHEME@://git.@DOMAIN@/git/&lt;owner&gt;/&lt;repo&gt;.git</pre>
+    <!-- @TORRENT@ -->
     <p>Clone from the latest snapshot instead, frozen at the time it was taken (no torrent client needed):</p>
     <pre>git clone @SCHEME@://@DOMAIN@/snapshots/latest/&lt;owner&gt;/&lt;repo&gt;.git</pre>
     <p>Or use a repository from a downloaded torrent (each <code>.git</code> folder is a full repo):</p>
     <pre>git clone &lt;owner&gt;/&lt;repo&gt;.git</pre>
     <p>The snapshot's <code>MANIFEST.tsv</code> lists every repo with its original URL on its git host.</p>
+    <!-- @/TORRENT@ -->
   </section>
 
   <footer>
@@ -294,10 +306,15 @@
         <a href="/timeline/">Timeline</a>
         <a href="/contributors/">Contributors</a>
         <!-- @/TREE@ -->
+        <!-- @ARCHIVE@ -->
         <a href="/archive/">Repo archive</a>
+        <!-- @/ARCHIVE@ -->
+        <!-- @STATS@ -->
         <a href="/stats/">Stats</a>
+        <!-- @/STATS@ -->
       </nav>
     </div>
+    <!-- @TORRENT@ -->
     <div>
       <span>Download</span>
       <nav aria-label="Download">
@@ -305,11 +322,14 @@
         <a href="/snapshots/">Snapshot files</a>
       </nav>
     </div>
+    <!-- @/TORRENT@ -->
     <div>
       <span>RSS feeds</span>
       <nav aria-label="RSS feeds">
         <a href="/torrents/updates.xml">Repository updates</a>
+        <!-- @TORRENT@ -->
         <a href="/torrents/feed.xml">Torrent snapshots</a>
+        <!-- @/TORRENT@ -->
       </nav>
     </div>
     <div>
@@ -526,7 +546,8 @@
     else el.append(" · next at the next sync with changes");
     el.title += ". One every " + every + " hours, counted from midnight UTC, when something changed.";
   }
-  text("/torrents/schedule.json").then(function (t) {
+  // (no card for it with TORRENT=0)
+  if (document.getElementById("torrent-stat")) text("/torrents/schedule.json").then(function (t) {
     var sc = JSON.parse(t);
     snapshot(new Date(sc.last_snapshot), new Date(sc.next_after), sc.every_hours);
   }).catch(function () {
@@ -587,7 +608,8 @@
   }).catch(function () {});
 
   // Stats page: the latest commit across every mirror, from its data (made after each sync)
-  text("/stats/data.json").then(function (t) {
+  // (no card for it with STATS=0)
+  if (document.getElementById("stats-stat")) text("/stats/data.json").then(function (t) {
     var l = JSON.parse(t).latest, el = document.getElementById("stats-stat");
     if (!l) return;
     var at = new Date(l.t * 1000);
@@ -603,6 +625,7 @@
     repos.forEach(function (r) { files += r.files || 0; bytes += r.bytes || 0; talk += (r.issues || 0) + (r.pulls || 0); });
     sizes.releases = bytes;
     showSize();
+    if (!document.getElementById("archive")) return;   // no card for it with the archive off
     var el = document.getElementById("archive-stat"), b1 = document.createElement("b"), b2 = document.createElement("b");
     b1.textContent = files.toLocaleString(); b2.textContent = talk.toLocaleString();
     el.textContent = "";
@@ -693,7 +716,7 @@
   pick.hidden = false;
 
   // Magnet link (only exists if the server has transmission-show)
-  text("/torrents/latest.magnet").then(function (t) {
+  if (document.getElementById("magnet")) text("/torrents/latest.magnet").then(function (t) {
     t = t.trim();
     if (t.indexOf("magnet:") !== 0) return;
     var a = document.getElementById("magnet");

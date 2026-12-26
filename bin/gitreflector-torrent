@@ -15,6 +15,9 @@
 #   - object files are hard-linked from the mirrors, never copied
 #   - old snapshots are pruned (KEEP_SNAPSHOTS)
 #
+# With TORRENT=0 it does nothing: what was published stays as it is. FORCE_TORRENT=1 builds
+# one anyway.
+#
 # Run by gitreflector-torrent.service, as the gitreflector user. By hand:
 #
 #   gitreflector-torrent --due                             is a new snapshot due? changes nothing
@@ -33,6 +36,13 @@ CONFIG=${GITREFLECTOR_CONFIG:-/etc/gitreflector/config.env}
 . "$CONFIG"
 
 log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*"; }
+
+# TORRENT=0: off. --due says no, so gitreflector-publish --start never starts the service
+if [ "${TORRENT:-1}" = 0 ] && [ "${FORCE_TORRENT:-0}" != 1 ]; then
+    if [ "${1:-}" = --due ]; then echo "off (TORRENT=0 in config.env)"; exit 1; fi
+    log "torrent off (TORRENT=0 in config.env): the last snapshot stays as it is"
+    exit 0
+fi
 
 # --- 0. Once per window ---------------------------------------------------------
 # Windows are counted from midnight UTC, so builds stay on the same hours each day

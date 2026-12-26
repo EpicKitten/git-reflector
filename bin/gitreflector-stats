@@ -17,6 +17,8 @@ the commits that are new since the last one. Repos in blocklist.txt never show a
 Each run also adds a line to $STATE_DIR/stats/history.tsv (repos, size, how the last sync
 went, new commits backed up since the run before), which the page's charts are drawn from,
 and one to $STATE_DIR/stats/blocked.tsv (how many repos, owners and git hosts are blocked).
+
+With STATS=0 it does nothing: the page's last data stays as it is.
 """
 import fnmatch
 import json
@@ -92,7 +94,7 @@ def config():
     """Settings from config.env, read the way the shell scripts read it."""
     path = os.environ.get("GITREFLECTOR_CONFIG", "/etc/gitreflector/config.env")
     names = ["MIRROR_ROOT", "STATE_DIR", "TREE_ROOT", "TORRENT_ROOT", "ARCHIVE_ROOT", "REPO_LIST", "CGIT_URL", "DOMAIN", "SYNC_JOBS",
-             "STATS_HISTORY_DAYS", "STATS_CHART_DAYS"]
+             "STATS", "STATS_HISTORY_DAYS", "STATS_CHART_DAYS"]
     script = 'set -a; . "$1" >/dev/null; shift; for n; do printf "%s=%s\\0" "$n" "${!n}"; done'
     bash = shutil.which("bash") or "bash"
     out = subprocess.run([bash, "-c", script, "config", path, *names], capture_output=True, check=True).stdout
@@ -100,6 +102,7 @@ def config():
     etc = Path(path).parent
     state = Path(c.get("STATE_DIR") or "/var/lib/gitreflector")
     return {
+        "on": (c.get("STATS") or "1").strip() != "0",
         "mirrors": Path(c.get("MIRROR_ROOT") or "/srv/git/mirrors"),
         "state": state,
         "work": state / "stats",
@@ -748,6 +751,9 @@ def main():
         return 0
     try:
         cfg = config()
+        if not cfg["on"]:
+            log("off (STATS=0 in config.env): the page stays as it is")
+            return 0
         if not cfg["out"].parent.is_dir():
             log(f"no {cfg['out'].parent} yet: nothing to write the stats into")
             return 0
