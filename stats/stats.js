@@ -394,7 +394,10 @@ window.addEventListener("resize", function () {
 var data = null;
 function show() {
   var d = data, c = d.counts, s = d.size;
-  if (typeof d.cgit === "string" && /^(https?:\/\/|\/)/.test(d.cgit)) CGIT = d.cgit.replace(/\/?$/, "/");
+  // With several domains, one address for each: the one on this domain's git. subdomain, or else the first
+  var cgits = typeof d.cgit === "string" ? d.cgit.split(" ") : [];
+  var cgit = cgits.filter(function (u) { return u.indexOf("//git." + location.hostname + "/") > 0; })[0] || cgits[0] || "";
+  if (/^(https?:\/\/|\/)/.test(cgit)) CGIT = cgit.replace(/\/?$/, "/");
   document.getElementById("cgit-link").href = CGIT;
   var gen = date(d.generated);
   var up = document.getElementById("updated");

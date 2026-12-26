@@ -238,13 +238,13 @@ if [ "$SPLIT" = 1 ]; then
         split+=(--no-cert "$DOMAIN")
     fi
     if "${split[@]}"; then
-        # Links in the feeds and pages go to cgit's new address
+        # split-domains.sh set CGIT_URL too. Again here: with a proxy in front doing TLS,
+        # SCHEME is what the public uses
         for f in config.env /etc/gitreflector/config.env; do set_conf CGIT_URL "$SCHEME://git.$DOMAIN/" "$f"; done
     else
         SPLIT=failed
         echo "!!  that didn't work (above); the nginx config is as it was before. Run it again later:"
         echo "    sudo ${split[*]}"
-        echo "    then set CGIT_URL=$SCHEME://git.$DOMAIN/ in /etc/gitreflector/config.env"
     fi
 fi
 
@@ -275,7 +275,7 @@ cat <<EOF
 
 Done.
   Browse:   $SCHEME://$DOMAIN/$( [ "$SPLIT" = 1 ] && printf '\n  Repos:    %s' "$SCHEME://git.$DOMAIN/" )
-  Clone:    git clone $SCHEME://$DOMAIN/git/<owner>/<repo>.git
+  Clone:    git clone $SCHEME://$( [ "$SPLIT" = 1 ] && echo git. )$DOMAIN/git/<owner>/<repo>.git
   Add repos later:     sudo gitreflector-add <url>...
   Change settings:     sudo gitreflector-admin config
   Check the server:    gitreflector-doctor

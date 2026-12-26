@@ -1872,7 +1872,7 @@ def write_config(path, lines):
     os.replace(tmp, path)
 
 
-# Never filled in: setup writes them, and the example's values (git.example.com) would be wrong
+# Never filled in: setup writes them, and the example's values (example.com) would be wrong
 NOT_FILLED = {"DOMAIN", "SCHEME"}
 
 

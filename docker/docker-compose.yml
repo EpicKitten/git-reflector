@@ -15,7 +15,7 @@ services:
     environment:
       # Any setting from config.env can be given here; these win over the file
       # (/etc/gitreflector/config.env in the config volume, made on the first start).
-      DOMAIN: git.example.com
+      DOMAIN: example.com
       # https when a TLS proxy (Caddy, Traefik, nginx) in front of this forwards to port 80
       SCHEME: https
       # SEED_WITH_TRANSMISSION: "1"     # also open 51413 below
