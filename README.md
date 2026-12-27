@@ -746,6 +746,7 @@ sudo gitreflector-add -c tools URL                    # and put it in category [
 sudo gitreflector-add --now URL                       # and fetch it right away
 sudo gitreflector-add --source URL                    # fetch a repo already here from URL too
 sudo gitreflector-add --main URL                      # make URL its main source
+sudo gitreflector-add --waiting                       # try the repos whose git host didn't answer again now
 sudo gitreflector-add --all                           # start a full run now
 sudo gitreflector-add -n --from https://example.com/tracker.json   # the repos a page names (dry run)
 sudo gitreflector-add --user octocat                  # every repo of a GitHub user or organization
@@ -1121,7 +1122,8 @@ histories quick; mirrors without one get it at the next sync.
   wait doubles each time, up to `BACKOFF_MAX_HOURS`, and is logged as `WAIT`. The sync
   counts these repos as waiting, not failed. One answer puts it back to every hour. If no
   repo at all could be reached, this server is offline and no wait grows. To try one now:
-  `sudo gitreflector-add --now URL`.
+  `sudo gitreflector-add --now URL`; to try all of them: `sudo gitreflector-add --waiting`
+  (`-n` only lists them). One that still doesn't answer keeps the wait it had.
 - **Hosts that hang:** when three repos in a row on one host got only silence (each for half a
   minute or more, and the host's web page didn't answer either), the host is logged as `DOWN`
   and its other repos are left for the next run, counted as waiting. Otherwise every one of
