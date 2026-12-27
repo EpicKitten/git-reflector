@@ -345,7 +345,7 @@ switch_main() {
 # GONE_RECHECK_HOURS; it doesn't count as a failed repo.
 DOWN_DIR="${STATE_DIR:-/var/lib/gitreflector}/source-down"
 sync_sources() {
-    local owner=$1 repo=$2 main=$3 dir="$MIRROR_ROOT/$1/$2.git" url ns key down want lsr remote here err rc only archived specs tips_before
+    local owner=$1 repo=$2 main=$3 dir="$MIRROR_ROOT/$1/$2.git" url ns key down want lsr remote here err rc only archived specs tips_before asked
     shift 3
     is_repo "$dir" || return 0   # the main source makes the mirror
     if [ -n "$LOCK_DIR" ]; then
@@ -365,6 +365,8 @@ sync_sources() {
             specs+=("+refs/pull/*/head:$ns/pull/*/head")
             want='^refs/(heads/|tags/[^^]*$|pull/[0-9]+/head$)'
         fi
+        host_down "$url" && continue   # logged once for the host; asked again next run
+        asked=$SECONDS
         tips_before=$(tips "$dir" "$ns")
         if lsr=$(ask_host "$url" timeout -k 10 "${CHECK_TIMEOUT:-60}" git ls-remote "$url" 2>&1) ||
            { without_token "$lsr" && lsr=$(ask_host "$url" timeout -k 10 "${CHECK_TIMEOUT:-60}" git ls-remote "$url" 2>&1); }; then
@@ -372,7 +374,7 @@ sync_sources() {
             here=$(git --git-dir="$dir" for-each-ref --format='%(objectname) %(refname)' "$ns" |
                 awk -v n="${#ns}" -v w="$want" '{r = "refs" substr($2, n + 1); if (r ~ w) print $1, r}' | LC_ALL=C sort)
             if [ "$remote" = "$here" ]; then
-                rm -f "$down"; note_source "$owner" "$repo" "$url" also ok; continue
+                rm -f "$down"; host_answers "$url"; note_source "$owner" "$repo" "$url" also ok; continue
             fi
             if ! remember_refs "$dir" "$owner/$repo" "$key"; then
                 log "WARN $owner/$repo: could not save the refs of $url before fetching it (disk full?); tried again next run"
@@ -386,12 +388,15 @@ sync_sources() {
             err=${lsr:-no answer} rc=1
         fi
         if [ "$rc" -ne 0 ]; then
+            if [ $((SECONDS - asked)) -ge "$HOST_SLOW" ] && no_answer "$err"; then
+                host_silent "$url" "$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 "${url%.git}" 2>/dev/null || true)" $((SECONDS - asked))
+            fi
             [ -f "$down" ] || log "WARN $owner/$repo: could not fetch its extra source $url, asked again in ${GONE_RECHECK_HOURS:-24}h: $(printf '%s' "$err" | tail -n 2 | tr '\n' ' ')"
             mkdir -p "$DOWN_DIR"; touch "$down"
             note_source "$owner" "$repo" "$url" also failed
             continue
         fi
-        rm -f "$down"
+        rm -f "$down"; host_answers "$url"
         note_source "$owner" "$repo" "$url" also ok "$([ "$(tips "$dir" "$ns")" = "$tips_before" ] || echo changed)"
         merge_packs "$dir"
         write_graph "$dir" "$owner/$repo"
@@ -453,6 +458,35 @@ no_answer() {
     [[ $1 != *"No space left"* ]] || return 1
     [ -z "$1" ] || grep -qiE 'unable to access|could not read from remote|rpc failed|early eof|hung up|timed out|connection (refused|reset|closed)|could not resolve' <<<"$1"
 }
+# A git host that hangs costs minutes for each of its repos, every one waiting for the same
+# silence. After HOST_STRIKES of them in a row its other repos are left for the next run.
+# $HOST_DIR has a file per host with a line for each of those, and <host>.down once it is
+# skipped; any answer from the host clears both. All jobs share it.
+HOST_STRIKES=3
+HOST_SLOW=30   # seconds: a repo that failed sooner cost little, and may be a short hiccup
+HOST_DIR=""
+host_file() { local SITE; site_of "$1"; printf '%s/%s' "$HOST_DIR" "${SITE//\//_}"; }
+host_down() { [ -d "$(host_file "$1").down" ]; }
+host_answers() {
+    local f; f=$(host_file "$1")
+    [ ! -e "$f" ] || rm -f "$f"
+    [ ! -d "$f.down" ] || rmdir "$f.down" 2>/dev/null || true
+}
+# host_silent <url> <HTTP status of its web page> <seconds spent on it>: call this when git
+# got no answer. The host only counts as silent when its web page didn't answer either (000).
+host_silent() {
+    local f n
+    [[ $1 == http*://* ]] || return 0
+    if [ "$2" != 000 ]; then host_answers "$1"; return 0; fi
+    [ "$3" -ge "$HOST_SLOW" ] || return 0
+    f=$(host_file "$1")
+    echo x >> "$f"
+    n=$(wc -l < "$f" 2>/dev/null) || n=0
+    # mkdir works for one job only, so this is logged once
+    if [ "$n" -ge "$HOST_STRIKES" ] && mkdir "$f.down" 2>/dev/null; then
+        log "DOWN ${1%"${1#*://*/}"} doesn't answer ($n repos in a row); its other repos are left for the next run"
+    fi
+}
 failed=0 ok=0 gone=0 waiting=0 i=0 low_space=0
 # A gitreflector-admin task that moves or deletes mirrors (trim --apply, block --remove,
 # unpack --apply) holds this lock while it works: wait for it, up to an hour, rather than
@@ -491,7 +525,7 @@ write_status() {
 }
 # Stopped part way (the service was stopped, or the server shut down): say so, rather
 # than leave the panel saying a sync is running
-trap 'if [ "$state" = running ]; then state=interrupted st_finished=$(date -u +%FT%TZ) current=""; write_status; fi; rm -f "${RESULTS:-}"; [ -z "${RUN_DIR:-}" ] || rm -rf "$RUN_DIR"; [ -z "${LIMIT_DIR:-}" ] || rm -rf "$LIMIT_DIR"' EXIT
+trap 'if [ "$state" = running ]; then state=interrupted st_finished=$(date -u +%FT%TZ) current=""; write_status; fi; rm -f "${RESULTS:-}"; [ -z "${RUN_DIR:-}" ] || rm -rf "$RUN_DIR"; [ -z "${LIMIT_DIR:-}" ] || rm -rf "$LIMIT_DIR"; [ -z "${HOST_DIR:-}" ] || rm -rf "$HOST_DIR"' EXIT
 trap 'exit 143' TERM INT HUP
 # In a terminal (run by hand), a line under the log shows that it is still going
 for f in "$(dirname "$(readlink -f "$0")")/../tools/progress.sh" /usr/local/lib/gitreflector/progress.sh; do
@@ -533,6 +567,7 @@ result() { printf '%s\n' "$1" >> "$RESULTS"; }
 # removed when it ends. The panel's "now" is the one that has run longest: the repo the
 # sync is waiting on, not just the last one started (which may have finished long ago).
 RUN_DIR=$(mktemp -d "${TMPDIR:-/tmp}/gitreflector-running.XXXXXX")
+HOST_DIR=$(mktemp -d "${TMPDIR:-/tmp}/gitreflector-hosts.XXXXXX")
 oldest_running() { local f; f=$(ls -1tr "$RUN_DIR" 2>/dev/null | head -n 1); printf '%s' "${f/@//}"; }
 tally() {
     read -r ok gone failed waiting n < <(awk '{c[$1]++} END {printf "%d %d %d %d %d\n", c["ok"], c["gone"], c["failed"], c["waiting"], NR}' "$RESULTS")
@@ -673,6 +708,8 @@ sync_repo() {
     fi
     # Its host didn't answer the last few times: not asked again until the wait is over
     if backing_off "$owner" "$repo" "$url"; then result waiting; return; fi
+    # Its host has stopped answering during this run
+    if host_down "$url"; then result waiting; return; fi
 
     # One process at a time per repo: gitreflector-add fetching the same new repo, or the
     # torrent snapshot hard-linking this repo, wait for each other instead of clashing
@@ -683,6 +720,8 @@ sync_repo() {
             result failed; return
         fi
     fi
+
+    asked=$SECONDS   # after the wait for the lock, which isn't the host's fault
 
     # A folder that exists but isn't a valid repo (e.g. an interrupted earlier
     # run) is moved aside as a hidden folder and re-created from scratch.
@@ -731,6 +770,7 @@ sync_repo() {
             fi
             rm -f "$empty"
         fi
+        if host_down "$url"; then result waiting; return; fi
         free_mb=$(df -Pm "$MIRROR_ROOT" | awk 'NR==2 {print $4}')
         if [ "$free_mb" -lt "${MIN_FREE_MB:-2048}" ]; then
             log "SKIP $owner/$repo: only ${free_mb} MB free (MIN_FREE_MB=${MIN_FREE_MB:-2048})"
@@ -758,7 +798,7 @@ sync_repo() {
     lsr=""
     if [ "$new" = 0 ] && [ ! -f "$marker" ] && [ "${CHECK_FIRST:-1}" = 1 ]; then
         if lsr=$(ask_host "$url" timeout -k 10 "${CHECK_TIMEOUT:-60}" git --git-dir="$dir" ls-remote --symref origin 2>/dev/null); then
-            rm -f "$NO_ANSWER_DIR/$owner@$repo"
+            rm -f "$NO_ANSWER_DIR/$owner@$repo"; host_answers "$url"
             if unchanged "$dir" "$lsr"; then
                 note_source "$owner" "$repo" "$url" main ok
                 [ "${SAVE_WIKIS:-1}" = 1 ] && sync_wiki "$owner" "$repo" "$u"
@@ -767,6 +807,8 @@ sync_repo() {
             fi
         else
             lsr=""   # the fetch below finds out why (gone, taken down, or a network problem)
+            # Others found out meanwhile that the host doesn't answer: don't wait for it again
+            if host_down "$url"; then result waiting; return; fi
         fi
     fi
 
@@ -781,7 +823,7 @@ sync_repo() {
     if err=$(ask_host "$url" timeout -k 30 "${FETCH_TIMEOUT:-1800}" git --git-dir="$work" fetch --quiet --prune origin 2>&1) ||
        { without_token "$err" && err=$(ask_host "$url" timeout -k 30 "${FETCH_TIMEOUT:-1800}" git --git-dir="$work" fetch --quiet --prune origin 2>&1); }; then
         [ "$new" = 1 ] && mv "$work" "$dir"
-        rm -f "$NO_ANSWER_DIR/$owner@$repo"
+        rm -f "$NO_ANSWER_DIR/$owner@$repo"; host_answers "$url"
         note_source "$owner" "$repo" "$url" main ok "$([ "$(tips "$dir")" = "$tips_before" ] || echo changed)"
         # What this fetch downloaded, for the summary: measured before any repack
         got=$(( $(pack_bytes "$dir") - bytes_before ))
@@ -843,7 +885,7 @@ sync_repo() {
         # Was it deleted, made private or taken down? For a public repo, GitHub
         # asking for a login ("could not read Username") means it no longer
         # exists publicly. The web page status (404/451) is a second signal.
-        why=""
+        why="" code=""
         if [[ $url =~ $RADICLE_RE ]]; then
             # A Radicle seed answers git with an error of its own (HTTP 500) for a repo it
             # doesn't have, and has no web page for any: only its API tells
@@ -865,7 +907,7 @@ sync_repo() {
             fi
         fi
         if [ -n "$why" ]; then
-            rm -f "$NO_ANSWER_DIR/$owner@$repo"
+            rm -f "$NO_ANSWER_DIR/$owner@$repo"; host_answers "$url"
             if [ ! -f "$marker" ]; then
                 log "GONE $owner/$repo ($why)$( [ -d "$dir" ] && echo '; keeping your existing copy' || echo '; no copy was ever made')"
                 event gone "$owner/$repo" "$owner/$repo is no longer accessible on its git host" \
@@ -878,7 +920,10 @@ sync_repo() {
         else
             [ -d "$dir" ] && note_source "$owner" "$repo" "$url" main failed
             log "FAIL $owner/$repo ($url): $(printf '%s' "$err" | tail -n 2 | tr '\n' ' ')"
-            if no_answer "$err"; then result "failed no-answer $owner/$repo $url"; else result failed; fi
+            if no_answer "$err"; then
+                host_silent "$url" "$code" $((SECONDS - asked))
+                result "failed no-answer $owner/$repo $url"
+            else result failed; fi
         fi
     fi
 }
@@ -1074,7 +1119,7 @@ banner() {
         "new" "$n_new (first backup)" \
         "gone" "$gone (deleted or taken down upstream; the copy here is kept)" \
         "failed" "$failed$([ "$failed" -gt 0 ] && echo " (each one is logged above, with the reason)")" \
-        "waiting" "$waiting$([ "$waiting" -gt 0 ] && echo " (their git host didn't answer before, so they are asked less often)")" \
+        "waiting" "$waiting$([ "$waiting" -gt 0 ] && echo " (their git host doesn't answer, so they are asked later)")" \
         "downloaded" "$(human "$n_bytes") (new packs from the updated and new repos)"
     [ "$low_space" = 1 ] && printf '  %-12s %s\n' "stopped" "$st_skipped not checked: under MIN_FREE_PERCENT=$MIN_PCT% free disk"
     [ -n "${size_bytes:-}" ] && printf '  %-12s %s\n' "mirrors" "$(plural "$repos" repo), $(human "$size_bytes") on disk"
