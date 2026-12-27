@@ -448,9 +448,20 @@ def default_branch(path):
     return head[len("ref: refs/heads/"):] if head.startswith("ref: refs/heads/") else None
 
 
+# A Radicle repo, as gitreflector-sync fetches it: https://<seed>/<id>.git
+RADICLE_URL = re.compile(r"https://([A-Za-z0-9.-]+(?::[0-9]{1,5})?)/(z[1-9A-HJ-NP-Za-km-z]{25,29})")
+
+
+def web_page(url):
+    """The page people can open for a repo's address. A Radicle seed has none of its own:
+    its repos are shown by Radicle's web explorer."""
+    m = RADICLE_URL.fullmatch(url)
+    return f"https://radicle.network/nodes/{m[1]}/rad:{m[2]}" if m else url
+
+
 def upstream_url(path, repo):
     url = Git(path)("config", "--get", "remote.origin.url", check=False).strip()
-    url = url[:-4] if url.endswith(".git") else url
+    url = web_page(url[:-4] if url.endswith(".git") else url)
     return url if re.match(r"https://[A-Za-z0-9.-]+/", url) else f"https://github.com/{repo}"
 
 
@@ -561,7 +572,7 @@ def origin_homepage(path):
     m = re.search(r'^\s*\[remote\s+"origin"\]\s*$(.*?)(?=^\s*\[|\Z)', text, re.M | re.S)
     url = re.search(r"^\s*url\s*=\s*(\S+)\s*$", m.group(1), re.M) if m else None
     url = url.group(1).removesuffix(".git").rstrip("/") if url else ""
-    return url if HOMEPAGE.fullmatch(url) else None
+    return web_page(url) if HOMEPAGE.fullmatch(url) else None
 
 
 def cgit_sections(mirrors, sections, section_of):

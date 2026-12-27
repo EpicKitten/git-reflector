@@ -85,12 +85,15 @@ keep() {  # filters stdin: drops the links on sites to leave out
 # host/owner/repo, lower case, for a link: no scheme, no .git, no trailing path
 key() { local k=${1,,}; k=${k#*://}; k=${k%%[?#]*}; k=$(cut -d/ -f1-3 <<< "$k"); echo "${k%.git}"; }
 declare -A listed=()
+rad_re='/(z[1-9A-HJ-NP-Za-km-z]{25,29})(\.git)?(/|$)'   # a Radicle repo's id, in its address
 if [ "$all" = 0 ] && [ -r "$REPO_LIST" ]; then
     while read -r url more; do
         case "$url" in ''|'#'*) continue ;; esac
         listed[$(key "$url")]=1
+        [[ $url =~ $rad_re ]] && listed[rad:${BASH_REMATCH[1],,}]=1
         for w in ${more%%#*}; do   # its extra sources
             case "$w" in also=*) listed[$(key "${w#also=}")]=1 ;; esac
+            [[ $w =~ $rad_re ]] && listed[rad:${BASH_REMATCH[1],,}]=1
         done
     done < "$REPO_LIST"
 fi

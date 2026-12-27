@@ -94,6 +94,7 @@ unchanged() {
 WIKI_DIR="${STATE_DIR:-/var/lib/gitreflector}/no-wiki"
 sync_wiki() {
     local owner=$1 repo=$2 wurl="$3.wiki.git" wdir="$MIRROR_ROOT/$1/$2.wiki.git" none="$WIKI_DIR/$1@$2" work wlsr
+    [[ $3 =~ $RADICLE_RE ]] && return 0   # Radicle has no wikis
     if [ ! -d "$wdir" ]; then
         [ -f "$none" ] && [ -n "$(find "$none" -mmin -$(( ${GONE_RECHECK_HOURS:-24} * 60 )))" ] && return 0
         if [ -z "$(timeout -k 10 "${CHECK_TIMEOUT:-60}" git ls-remote --heads "$wurl" 2>/dev/null)" ]; then
@@ -145,6 +146,19 @@ describe() {
 # tags. An extra one is fetched into refs/sources/<host>/<owner>/<repo>/, so an outdated or
 # changed copy never overwrites them, and work that only it has is kept too.
 
+# A Radicle repo is fetched from a public seed over https, like any other: no Radicle node
+# runs here, and nothing is announced to its network. It has an id (rad:z...) and no owner,
+# so its line in repos.txt has the name of the mirror after the id:
+# https://<seed>/<id>/<owner>/<repo>. The seed itself only knows https://<seed>/<id>.git.
+RADICLE_RE='^(https?://[^/]+)/(z[1-9A-HJ-NP-Za-km-z]{25,29})(\.git)?(/[^/]+/[^/]+)?/?$'
+# fetch_url <address>: the address git asks for it
+fetch_url() {
+    if [[ $1 =~ $RADICLE_RE ]] && [ -n "${BASH_REMATCH[4]}" ]; then
+        printf '%s/%s.git\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
+    else
+        printf '%s\n' "$1"
+    fi
+}
 # same_url <a> <b>: the same address, whatever the letter case, .git or slash at the end
 same_url() {
     local a=${1,,} b=${2,,}
@@ -154,6 +168,11 @@ same_url() {
 # source_ns <url>: where an extra source's refs go, with only characters git takes in a ref
 source_ns() {
     local s=${1,,}
+    # A Radicle id differs by letter case, so it stays as it is: <seed>/rad/<id>
+    if [[ $1 =~ $RADICLE_RE ]]; then
+        s=${BASH_REMATCH[1],,}; s=${s#*://}; s=${s##*@}
+        printf 'refs/sources/%s/rad/%s\n' "${s//[^a-z0-9.-]/_}" "${BASH_REMATCH[2]}"; return
+    fi
     s=${s%/}; s=${s%.git}; s=${s#*://}; s=${s##*@}
     printf 'refs/sources/%s\n' "$(printf '%s' "$s" | sed -E 's/[^a-z0-9._/-]/_/g; s/\.\.+/_/g; s#/+#/#g; s#^/##; s#(^|/)\.#\1_#g; s#\.(/|$)#_\1#g; s#\.lock(/|$)#_lock\1#g')"
 }
@@ -666,18 +685,25 @@ sync_repo() {
         # asking for a login ("could not read Username") means it no longer
         # exists publicly. The web page status (404/451) is a second signal.
         why=""
-        case "$err" in
-            # Where a token is sent, being asked to log in can also mean that the token stopped
-            # working: there only the web page, asked without the token, tells
-            *"could not read Username"*)
-                site=${url%%://*}://$(sed -E 's|^[^:]*://([^/@]*@)?([^/]*).*|\2|' <<<"$url")
-                [ -n "${FORGE_TOKENS[${site,,}]:-}" ] || why="needs login: deleted or made private" ;;
-            *"Repository not found"*|*"repository"*"not found"*) why="needs login: deleted or made private" ;;
-            *"DMCA"*|*"unavailable due to"*|*"access to this repository has been disabled"*) why="taken down" ;;
-        esac
-        if [ -z "$why" ]; then
-            code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 "${url%.git}" 2>/dev/null || true)
-            case "$code" in 404|410) why="HTTP $code: deleted" ;; 451) why="HTTP 451: taken down" ;; esac
+        if [[ $url =~ $RADICLE_RE ]]; then
+            # A Radicle seed answers git with an error of its own (HTTP 500) for a repo it
+            # doesn't have, and has no web page for any: only its API tells
+            code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 "${BASH_REMATCH[1]}/api/v1/repos/rad:${BASH_REMATCH[2]}" 2>/dev/null || true)
+            [ "$code" = 404 ] && why="HTTP 404: the Radicle seed doesn't have it"
+        else
+            case "$err" in
+                # Where a token is sent, being asked to log in can also mean that the token stopped
+                # working: there only the web page, asked without the token, tells
+                *"could not read Username"*)
+                    site=${url%%://*}://$(sed -E 's|^[^:]*://([^/@]*@)?([^/]*).*|\2|' <<<"$url")
+                    [ -n "${FORGE_TOKENS[${site,,}]:-}" ] || why="needs login: deleted or made private" ;;
+                *"Repository not found"*|*"repository"*"not found"*) why="needs login: deleted or made private" ;;
+                *"DMCA"*|*"unavailable due to"*|*"access to this repository has been disabled"*) why="taken down" ;;
+            esac
+            if [ -z "$why" ]; then
+                code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 "${url%.git}" 2>/dev/null || true)
+                case "$code" in 404|410) why="HTTP $code: deleted" ;; 451) why="HTTP 451: taken down" ;; esac
+            fi
         fi
         if [ -n "$why" ]; then
             rm -f "$NO_ANSWER_DIR/$owner@$repo"
@@ -775,6 +801,8 @@ while IFS= read -r line || [ -n "$line" ]; do
         result "ok duplicate"; continue
     fi
     SEEN["$owner/$repo"]=$url
+    # From here on, the address git asks (a Radicle repo's line has its name in it too)
+    url=$(fetch_url "$url"); u=${url%/}; u=${u%.git}
     more=()
     for extra in "${extras[@]}"; do
         eu=${extra%/}; eu=${eu%.git}; eu=${eu#*://}; eu=${eu#*@}
@@ -784,7 +812,7 @@ while IFS= read -r line || [ -n "$line" ]; do
         elif [ "${#BLOCKED[@]}" -gt 0 ] && is_blocked "${eu%%[/:]*}/$eo/$er"; then
             log "SKIP $owner/$repo: extra source $extra is blocked in $BLOCKLIST; not fetched"
         else
-            more+=("$extra")
+            more+=("$(fetch_url "$extra")")
         fi
     done
     # Wait for a free slot

@@ -41,6 +41,7 @@ def load_admin():
 
 
 admin = load_admin()
+add = admin.load_add()
 
 
 class Copy(Exception):
@@ -60,6 +61,9 @@ def settings():
 
 def source_ns(url):
     """Where the sync puts an extra source's refs (source_ns in bin/gitreflector-sync)."""
+    if m := add.RADICLE_URL.fullmatch(url):   # a Radicle id keeps its letter case
+        seed = m[1].lower().split("://", 1)[-1].rsplit("@", 1)[-1]
+        return f"refs/sources/{re.sub(r'[^a-z0-9.-]', '_', seed)}/rad/{m[2]}"
     s = url.lower().removesuffix("/").removesuffix(".git")
     s = s.split("://", 1)[-1].rsplit("@", 1)[-1]
     for pattern, new in ((r"[^a-z0-9._/-]", "_"), (r"\.\.+", "_"), (r"/+", "/"), (r"^/", ""),
@@ -72,7 +76,7 @@ def offered(folder, url, timeout):
     """{ref: commit} that a git host has now. Asked as the mirrors' owner, like the sync does."""
     env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
     try:
-        p = subprocess.run([*admin.as_owner(folder), "git", "ls-remote", "--", url], capture_output=True,
+        p = subprocess.run([*admin.as_owner(folder), "git", "ls-remote", "--", add.fetch_url(url)], capture_output=True,
                            env=env, cwd="/", stdin=subprocess.DEVNULL, timeout=timeout)
     except subprocess.TimeoutExpired:
         raise Copy("gone, or its git host didn't answer") from None
