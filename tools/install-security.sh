@@ -14,6 +14,9 @@
 #  - BEHIND_CLOUDFLARE=1: nginx sees visitors' own addresses (tools/cloudflare.sh refresh),
 #    and the firewall's list of Cloudflare's addresses is kept up to date if it is on
 #  - ANUBIS=1: Anubis in front of cgit's pages (tools/install-anubis.sh)
+#  - FCGI_WORKERS: how many requests for cgit and clones are answered at once, and at most
+#    half of them for one visitor's clones (/etc/nginx/conf.d/gitreflector-clones.conf and
+#    /etc/nginx/gitreflector-clones.inc)
 #  - more systemd sandboxing for gitreflector.service, and a sandbox for fcgiwrap (which
 #    runs cgit and git-http-backend). If cgit or clones stop answering with it, it is
 #    taken out again and the site goes on as before.
@@ -65,6 +68,7 @@ install -m 644 nginx/home.inc "$HOME_INC"
 
 reload_nginx() { systemctl reload nginx 2>/dev/null || true; }
 
+workers=$(tools/fcgiwrap-workers.sh --count "${FCGI_WORKERS:-0}")
 # shellcheck source=tools/progress.sh
 . tools/progress.sh
 progress_start
@@ -83,7 +87,7 @@ for f in /etc/nginx/conf.d/gitreflector.conf /etc/nginx/sites-available/gitrefle
 done
 if ! nginx -t -q 2>/dev/null; then
     echo "!!  nginx rejected the security headers; putting the site back as it was:"
-    nginx -t 2>&1 | sed 's/^/    /' | head -5
+    { nginx -t 2>&1 || true; } | sed 's/^/    /' | head -5   # (its failure must not end the script here)
     echo "    (a server_tokens or add_header line of your own in the same server block can clash)"
     for f in "${changed[@]}"; do cp -p "$f.bak-sec-$stamp" "$f"; done
     changed=()
@@ -101,6 +105,44 @@ case "${BLOCK_CRAWLERS,,}/${BLOCK_AI_CRAWLERS,,}" in
         fi ;;
     */1|*/on|*/yes|*/true|*/enable|*/enabled) echo "    crawlers: AI crawlers get 403 (BLOCK_AI_CRAWLERS)" ;;
 esac
+
+# One visitor's clones get at most half of fcgiwrap's processes, so they can't keep everyone
+# else waiting. In files of their own (gitreflector-security.inc includes the second one if
+# it is there), so that both can go again when nginx doesn't accept them.
+CLONES_CONF=/etc/nginx/conf.d/gitreflector-clones.conf CLONES_INC=/etc/nginx/gitreflector-clones.inc
+per_visitor=$((workers / 2)); [ "$per_visitor" -ge 1 ] || per_visitor=1
+if [ -d /etc/nginx/conf.d ] && nginx -t -q 2>/dev/null; then
+    for f in "$CLONES_CONF" "$CLONES_INC"; do rm -f "$f.old"; [ ! -f "$f" ] || cp -p "$f" "$f.old"; done
+    cat > "$CLONES_CONF" <<'EOF'
+# Written by git-reflector (tools/install-security.sh, which update.sh runs). Who is
+# cloning: the visitor's address for a clone or fetch, and nothing (not counted) for any
+# other request. The limit is in /etc/nginx/gitreflector-clones.inc.
+map $uri $gitreflector_cloner {
+    default "";
+    ~/git-upload-pack$ $binary_remote_addr;
+}
+limit_conn_zone $gitreflector_cloner zone=gitreflector_clones:10m;
+EOF
+    cat > "$CLONES_INC" <<EOF
+# Written by git-reflector (tools/install-security.sh, which update.sh runs), from
+# FCGI_WORKERS in $CONFIG: how many clones and fetches one visitor can run at once.
+# One more is answered with 429 (too many requests).
+limit_conn gitreflector_clones $per_visitor;
+limit_conn_status 429;
+EOF
+    chmod 644 "$CLONES_CONF" "$CLONES_INC"
+    [ "$selinux" = 1 ] && restorecon "$CLONES_CONF" "$CLONES_INC" 2>/dev/null || true
+    if nginx -t -q 2>/dev/null; then
+        echo "    clones: at most $per_visitor at once for one visitor"
+    else
+        echo "!!  nginx rejected the limit on clones; putting it back as it was:"
+        { nginx -t 2>&1 || true; } | sed 's/^/    /' | head -5
+        for f in "$CLONES_CONF" "$CLONES_INC"; do
+            if [ -f "$f.old" ]; then cp -p "$f.old" "$f"; else rm -f "$f"; fi
+        done
+    fi
+    rm -f "$CLONES_CONF.old" "$CLONES_INC.old"
+fi
 reload_nginx
 
 # --- Cloudflare ---------------------------------------------------------------------
@@ -155,33 +197,8 @@ if [ -z "$tmpl" ]; then
     systemctl daemon-reload
     exit 0
 fi
-dropin=/etc/systemd/system/$tmpl.d/gitreflector-sandbox.conf
-# cgit's page cache is the only place it writes. With several domains the cache is split
-# per host (cache-root=<dir>/$HTTP_HOST): the folder above. "-": fine if it's missing.
-cache=$(sed -n 's/^cache-root=//p' /etc/cgitrc 2>/dev/null | tail -1); cache=${cache%/\$HTTP_HOST}
-cache=${cache:-/var/cache/cgit}
-# Repos under /home or /root must stay readable
-protect_home=yes
-for d in "${MIRROR_ROOT:-}" "${SNAPSHOT_ROOT:-}" "${TORRENT_ROOT:-}" "${TREE_ROOT:-}" "${ARCHIVE_ROOT:-}" "$cache"; do
-    case "$d" in /home|/home/*|/root|/root/*|/run/user/*) protect_home=read-only ;; esac
-done
-new=$(sed -e "s|@UNIT@|$tmpl|g" -e "s|@CGIT_CACHE@|-$cache|" -e "s|@PROTECT_HOME@|$protect_home|" systemd/fcgiwrap-sandbox.conf)
-if [ -f "$dropin" ] && [ "$(cat "$dropin")" = "$new" ]; then
-    systemctl daemon-reload
-    echo "    fcgiwrap: sandboxed (up to date)"
-    exit 0
-fi
-had=0
-if [ -f "$dropin" ]; then had=1; cp -p "$dropin" "$dropin.bak-$stamp"; fi
-install -d "$(dirname "$dropin")"
-printf '%s\n' "$new" > "$dropin"
-chmod 644 "$dropin"
-systemctl daemon-reload
-# Socket-activated: stopping the service is enough, the next request starts it sandboxed
-[ -n "$unit" ] && systemctl try-restart "$unit.service" 2>/dev/null || true
-
 # Does cgit still answer, and git-http-backend? Asked of nginx on this machine. A 502 or
-# no answer means fcgiwrap can't run them any more: take the sandbox out again.
+# no answer means fcgiwrap can't run them any more: what was changed is taken out again.
 works() {
     local domain=${DOMAIN:-localhost} scheme=$SCHEME port code1 code2 cgit_host cgit_path=/repos/
     cgit_host=$domain
@@ -208,6 +225,61 @@ works() {
     case "$code1" in 2??) ;; *) return 1 ;; esac
     [[ " $want " == *" $code2 "* ]]
 }
+
+# How many requests fcgiwrap answers at once (FCGI_WORKERS). Its default is one, so a
+# single slow clone held up all of cgit.
+wdrop=/etc/systemd/system/$tmpl.d/gitreflector-workers.conf
+rc=0; new=$(systemctl cat "$tmpl" 2>/dev/null | tools/fcgiwrap-workers.sh --dropin "$workers") || rc=$?
+if [ "$rc" = 3 ]; then
+    echo "    fcgiwrap: its unit sets a number of processes itself (-c); FCGI_WORKERS is not used"
+elif [ "$rc" != 0 ]; then
+    echo "!!  fcgiwrap: could not tell how it is started (above); it keeps the number of processes it has"
+elif [ -f "$wdrop" ] && [ "$(cat "$wdrop")" = "$new" ]; then
+    echo "    fcgiwrap: answers $workers requests at once (up to date)"
+else
+    old=""; [ ! -f "$wdrop" ] || old=$(cat "$wdrop")
+    install -d "$(dirname "$wdrop")"
+    printf '%s\n' "$new" > "$wdrop"
+    chmod 644 "$wdrop"
+    systemctl daemon-reload
+    [ -n "$unit" ] && systemctl try-restart "$unit.service" 2>/dev/null || true
+    if ! systemctl is-active -q nginx 2>/dev/null; then
+        echo "    fcgiwrap: answers $workers requests at once ($wdrop; nginx isn't running, so not checked)"
+    elif result=$(works); then
+        echo "    fcgiwrap: answers $workers requests at once, FCGI_WORKERS ($wdrop)"
+    else
+        echo "!!  with $workers fcgiwrap processes, $result: putting it back as it was"
+        if [ -n "$old" ]; then printf '%s\n' "$old" > "$wdrop"; else rm -f "$wdrop"; fi
+        systemctl daemon-reload
+        [ -n "$unit" ] && systemctl try-restart "$unit.service" 2>/dev/null || true
+    fi
+fi
+
+dropin=/etc/systemd/system/$tmpl.d/gitreflector-sandbox.conf
+# cgit's page cache is the only place it writes. With several domains the cache is split
+# per host (cache-root=<dir>/$HTTP_HOST): the folder above. "-": fine if it's missing.
+cache=$(sed -n 's/^cache-root=//p' /etc/cgitrc 2>/dev/null | tail -1); cache=${cache%/\$HTTP_HOST}
+cache=${cache:-/var/cache/cgit}
+# Repos under /home or /root must stay readable
+protect_home=yes
+for d in "${MIRROR_ROOT:-}" "${SNAPSHOT_ROOT:-}" "${TORRENT_ROOT:-}" "${TREE_ROOT:-}" "${ARCHIVE_ROOT:-}" "$cache"; do
+    case "$d" in /home|/home/*|/root|/root/*|/run/user/*) protect_home=read-only ;; esac
+done
+new=$(sed -e "s|@UNIT@|$tmpl|g" -e "s|@CGIT_CACHE@|-$cache|" -e "s|@PROTECT_HOME@|$protect_home|" systemd/fcgiwrap-sandbox.conf)
+if [ -f "$dropin" ] && [ "$(cat "$dropin")" = "$new" ]; then
+    systemctl daemon-reload
+    echo "    fcgiwrap: sandboxed (up to date)"
+    exit 0
+fi
+had=0
+if [ -f "$dropin" ]; then had=1; cp -p "$dropin" "$dropin.bak-$stamp"; fi
+install -d "$(dirname "$dropin")"
+printf '%s\n' "$new" > "$dropin"
+chmod 644 "$dropin"
+systemctl daemon-reload
+# Socket-activated: stopping the service is enough, the next request starts it sandboxed
+[ -n "$unit" ] && systemctl try-restart "$unit.service" 2>/dev/null || true
+
 if ! systemctl is-active -q nginx 2>/dev/null; then
     echo "    fcgiwrap: sandboxed ($dropin; nginx isn't running, so not checked)"
 elif result=$(works); then

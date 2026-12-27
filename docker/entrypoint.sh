@@ -166,7 +166,7 @@ stop() {
 trap stop TERM INT
 
 rm -f "$RUN/fcgiwrap.socket"
-fcgiwrap -c "$(( $(nproc) > 4 ? 4 : $(nproc) ))" -s "unix:$RUN/fcgiwrap.socket" &
+fcgiwrap -c "$("$SHARE/tools/fcgiwrap-workers.sh" --count "${FCGI_WORKERS:-0}")" -s "unix:$RUN/fcgiwrap.socket" &
 pids+=($!)
 nginx -g 'daemon off;' &
 pids+=($!)
