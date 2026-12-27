@@ -14,6 +14,7 @@ never changes a value already there.
 ### Added
 - [Radicle](README.md#radicle) repos can be mirrored: `gitreflector-add rad:<id>`, from a
   public seed (`RADICLE_SEED`). Pages in `REPO_SOURCES` can name them too.
+- `tools/add-keybase.sh <domain>` opens a text editor to paste the Keybase proof in.
 
 ## 2026-12-26
 

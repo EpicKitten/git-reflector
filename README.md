@@ -1447,7 +1447,8 @@ subdomain (`security.txt`, a certbot `--webroot` challenge, ...), with a sandbox
 Content-Security-Policy so nothing there runs as a page; paths with no file still go to cgit. Keybase proofs are per domain:
 
 ```sh
-sudo tools/add-keybase.sh example.com keybase.txt   # or - to paste it in
+sudo tools/add-keybase.sh example.com               # paste it in an editor, save and quit
+sudo tools/add-keybase.sh example.com keybase.txt   # or give the file, or - to read a pipe
 sudo tools/add-keybase.sh -r example.com            # take it down
 ```
 
