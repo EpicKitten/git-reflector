@@ -9,6 +9,7 @@
   sudo gitreflector-add --now URL ...          add them and fetch them right away
   sudo gitreflector-add --source URL           fetch a repo already here from URL too
   sudo gitreflector-add --main URL             make URL the main source of a repo already here
+  sudo gitreflector-add rad:ID                 a Radicle repo, from a public seed
   sudo gitreflector-add --all                  start a full sync of every repo now
   sudo gitreflector-add --from URL             the repos a web page or JSON file names
   sudo gitreflector-add --user NAME            every repo of a GitHub user or organization
@@ -73,6 +74,8 @@ Options:
   --main URL  the same, but URL becomes the main source, whose branches and tags the mirror
               shows; the one before it becomes an extra source. Nothing it had is lost
   --to REPO   with --source: the owner/repo here it belongs to, if URL has another name
+  --name OWNER/REPO  with one Radicle repo: what to call it here, instead of
+              radicle/<the name its project has>
   --check     ask each host first (git ls-remote) and skip repos it cannot find
   --now       fetch the repos given now (new ones and ones already listed), instead
               of waiting for the hourly sync; the tree view shows them after its next run
@@ -87,6 +90,14 @@ in the list, or commented out in it (gone upstream), are left as they are, and s
 repos that gitreflector-admin trim retired into another copy. Repos in blocklist.txt
 (gitreflector-admin block) are never added, from anywhere. The next hourly sync
 fetches the new ones.
+
+A Radicle repo can be given as rad:<id>, https://<seed>/<id>.git or a link to its page
+(https://radicle.network/nodes/<seed>/rad:<id>). rad:<id> alone is taken from RADICLE_SEED
+in config.env (seed.radicle.xyz). It is fetched from that seed over https like any other
+repo: no Radicle node runs here, and this server doesn't join or announce itself to the
+Radicle network. Its default branch, the project's other branches and its tags are
+mirrored; issues, patches and each contributor's own branches are not. Its line in
+repos.txt is https://<seed>/<id>/<owner>/<repo>, where the last two name the mirror.
 
 A page or file can name any address, so repos it names on a private or local one
 (localhost, 192.168.x.x, a name that leads there) are skipped, unless they are on the same
@@ -345,6 +356,82 @@ def normalize(text):
         raise ValueError("expected <host>/<owner>/<repo>")
     # The mirror is kept as <owner>/<repo>.git: the last two parts, as the sync reads them
     return f"{u.scheme}://{u.netloc.lower()}/{'/'.join(parts)}", f"{parts[-2]}/{parts[-1]}"
+
+
+# A Radicle repo's id: its address on a seed is https://<seed>/<id>.git. It has no owner, so its
+# line in the list has the name of the mirror after the id: https://<seed>/<id>/<owner>/<repo>
+RADICLE_ID = r"z[1-9A-HJ-NP-Za-km-z]{25,29}"
+RADICLE_URL = re.compile(rf"(https?://[^/\s]+)/({RADICLE_ID})(?:\.git)?(?:/([^/\s]+/[^/\s]+))?/?")
+
+
+def fetch_url(url):
+    """The address git asks for one in the list: a Radicle repo's without the mirror's name."""
+    m = RADICLE_URL.fullmatch(url)
+    return f"{m[1]}/{m[2]}.git" if m and m[3] else url
+
+
+def radicle_repo(text):
+    """(https://seed, id, owner/repo or None) for a Radicle repo as people paste it, or None
+    when it is something else. The seed is None when the text doesn't say one."""
+    text = text.strip().strip("<>\"'").replace("rad%3A", "rad:").replace("rad%3a", "rad:")
+    if m := re.fullmatch(rf"(?:rad:|rad://)({RADICLE_ID})", text):
+        return None, m[1], None
+    if not re.match(r"https?://", text):
+        text = "https://" + text
+    # A page of the web explorer names the seed it reads from
+    if m := re.match(rf"https?://[^/]+/nodes/([^/]+)/rad:({RADICLE_ID})(?=[/?#]|$)", text):
+        seed, rid, name = f"https://{m[1]}", m[2], None
+    elif m := RADICLE_URL.fullmatch(text):
+        seed, rid, name = m[1], m[2], m[3]
+    else:
+        return None
+    if not HOST.fullmatch(urlsplit(seed).netloc):
+        return None
+    return seed.lower(), rid, name.removesuffix(".git") if name else None
+
+
+def radicle_seed():
+    """RADICLE_SEED from config.env, as https://host."""
+    try:
+        seed = (config_values("RADICLE_SEED").get("RADICLE_SEED") or "").strip().rstrip("/").lower()
+    except (OSError, subprocess.CalledProcessError):
+        seed = ""
+    seed = seed or "seed.radicle.xyz"
+    seed = seed if re.match(r"https?://", seed) else "https://" + seed
+    if not HOST.fullmatch(re.sub(r"^https?://", "", seed)):
+        raise ValueError(f"RADICLE_SEED in config.env is not a host name: {seed}")
+    return seed
+
+
+def radicle_name(seed, rid):
+    """radicle/<name> for a repo, from its project's name on the seed. Raises ValueError. The
+    owner is always "radicle": the names people choose there are not checked by anyone, so
+    one could pass for a well-known owner on another host."""
+    try:
+        info = json.loads(fetch(f"{seed}/api/v1/repos/rad:{rid}", "application/json")[0])
+        name = info["payloads"]["xyz.radicle.project"]["data"]["name"]
+    except urllib.error.HTTPError as e:
+        raise ValueError(f"{seed} doesn't have it; try another seed: https://<seed>/{rid}.git" if e.code == 404
+                         else f"{seed} answered with HTTP {e.code}; try again later, or give its name with --name") from None
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        raise ValueError(f"could not ask {seed} for its name ({fetch_error(e) if isinstance(e, OSError) else 'unexpected answer'}); "
+                         "give one with --name owner/repo") from None
+    name = re.sub(r"[^A-Za-z0-9._-]+", "-", str(name)).strip(".-")[:100]
+    if not name or name.lower().endswith((".git", ".wiki", ".lock")):
+        raise ValueError("its name can't be used here; give one with --name owner/repo")
+    return f"radicle/{name}"
+
+
+def radicle_lines(path):
+    """{Radicle id: owner/repo lowered} for every line in the list with one, also as an extra source."""
+    out = {}
+    for line in path.read_text("utf-8").splitlines() if path.is_file() else []:
+        words = [w for w in re.split(r"[\s#]+|also=", line) if w]
+        ids = [m[2] for w in words if (m := RADICLE_URL.fullmatch(w))]
+        if ids and (key := parse_line(line.lstrip("# \t"))[0]):
+            for rid in ids:
+                out.setdefault(rid, key)
+    return out
 
 
 def block_rule(text):
@@ -755,6 +842,7 @@ def ask_git(cmd, url, **options):
     """subprocess.run for a git command that asks url, with the site's token if it has one.
     Git doesn't follow redirects with a token, and a renamed repo redirects: then once more
     without it."""
+    cmd = [fetch_url(url) if c == url else c for c in cmd]
     env = git_env(url)
     p = subprocess.run(cmd, capture_output=True, env=env, **options)
     if p.returncode and b"returned error: 30" in p.stderr:
@@ -1512,7 +1600,7 @@ def extra_sources(path):
 
 
 def same_url(a, b):
-    a, b = (u.rstrip("/").removesuffix(".git").lower() for u in (a, b))
+    a, b = (fetch_url(u).rstrip("/").removesuffix(".git").lower() for u in (a, b))
     return a == b
 
 
@@ -1530,7 +1618,15 @@ def set_sources(sources, mains, to, dry, now):
     problems, changed = 0, []
     for item, main in [(u, False) for u in sources] + [(u, True) for u in mains]:
         try:
-            url, key = normalize(item)
+            if rad := radicle_repo(item):
+                # It has no owner/repo of its own to go by: --to says it, or the line that has it
+                seed, rid, key = rad
+                key = to or key or radicle_lines(repo_list).get(rid)
+                if not key:
+                    raise ValueError("say which repo here it belongs to: --to owner/repo")
+                url = f"{seed or radicle_seed()}/{rid}" + (f"/{key}" if main else "")
+            else:
+                url, key = normalize(item)
         except ValueError as e:
             print(f"SKIP  {item}: {e}")
             problems += 1
@@ -1544,7 +1640,7 @@ def set_sources(sources, mains, to, dry, now):
             why = f"{want} is commented out on line {was[0]}; remove the # there first"
         elif not old:
             why = f"{want} is not in {repo_list}" + ("" if to else "; if it has another name here, add --to owner/repo")
-        elif hit := blocked(rules, url):
+        elif hit := blocked(rules, f"{url}/{key}" if RADICLE_URL.fullmatch(url) and not main else url):
             why = f"blocked ({hit[1]})"
         if why:
             print(f"SKIP  {url}: {why}")
@@ -1608,7 +1704,9 @@ def parse_line(line):
     try:
         key = normalize(url)[1].lower() if url else None
     except ValueError:
-        key = None
+        # A Radicle repo added by hand without a name: the sync names it <seed>/<id>
+        m = RADICLE_URL.fullmatch(url)
+        key = f"{urlsplit(m[1]).netloc}/{m[2]}".lower() if m else None
     return key, url, ALSO.findall(line)
 
 
@@ -1757,13 +1855,13 @@ def main(argv):
         return 0
     items, files, category, check, dry, now, everything = [], [], None, False, False, False, False
     sources, quiet, limit, origin, trim = [], False, 0, {}, False
-    also, mains, to = [], [], None
+    also, mains, to, name_as = [], [], None, None
     forks, archived, take_ignored, report = False, True, False, False
     screen_cli, screen_of, forks_of = None, {}, {}
     args = iter(argv)
     for a in args:
         if a in ("-f", "--file", "-c", "--category", "--from", "-u", "--user", "--org", "--gitlab",
-                 "--source", "--main", "--to"):
+                 "--source", "--main", "--to", "--name"):
             value = next(args, None)
             if value is None:
                 print(f"{a} needs a value (see --help)", file=sys.stderr)
@@ -1786,6 +1884,8 @@ def main(argv):
                 mains.append(value)
             elif a == "--to":
                 to = value
+            elif a == "--name":
+                name_as = value
             else:
                 category = value
         elif a == "--trim":
@@ -1838,6 +1938,13 @@ def main(argv):
             items.extend(line.split())
     if report:
         return report_rejected(sources)
+    if name_as is not None:
+        if len(items) != 1 or sources or also or mains or not radicle_repo(items[0]):
+            print("--name goes with one Radicle repo: gitreflector-add rad:<id> --name owner/repo", file=sys.stderr)
+            return 2
+        if not OWNER_REPO.fullmatch(name_as) or name_as.lower().endswith((".git", ".wiki", ".lock")):
+            print(f"--name {name_as}: give owner/repo", file=sys.stderr)
+            return 2
     if also or mains or to:
         if items or sources or everything or category is not None or not (also or mains):
             print("--source and --main go with nothing but --to, --now and -n: add new repos on their own first", file=sys.stderr)
@@ -1912,10 +2019,31 @@ def main(argv):
     gone_into = trimmed()
     block_file, rules = blocklist()
     new, keys, fetch, problems = [], [], [], 0
+    radicle = radicle_lines(repo_list)
     by_hand = set()   # of new, the ones typed or in an -f file
     for item in items:
         try:
-            url, key = normalize(item)
+            if rad := radicle_repo(item):
+                seed, rid, name = rad
+                if known := radicle.get(rid):   # also when it's from another seed, or has another name here
+                    n, old_url, active = have.get(known, (0, "", True))
+                    if not quiet:
+                        print(f"have  rad:{rid}: {known}" + (f" (line {n})" if n else "")
+                              + ("" if active else ", commented out; remove the # there to fetch it again"))
+                        if active and n:
+                            fetch.append(list_line(old_url, extras.get(n, [])))
+                            keys.append(normalize(old_url)[1])
+                    continue
+                spin.step(f"Asking for the name of rad:{rid}")
+                seed = seed or radicle_seed()
+                name = name_as or name or radicle_name(seed, rid)
+                url, key = normalize(f"{seed}/{rid}/{name}")
+                if key.lower() in have:
+                    raise ValueError(f"there is already a {key} in the list, from {have[key.lower()][1]}; "
+                                     "add it under another name with --name owner/repo")
+                radicle[rid] = key.lower()
+            else:
+                url, key = normalize(item)
         except ValueError as e:
             print(f"SKIP  {item}: {e}")
             problems += 1

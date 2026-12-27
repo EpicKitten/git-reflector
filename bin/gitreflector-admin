@@ -259,6 +259,8 @@ KEY = re.compile(r"[a-z][a-z0-9-]{0,30}")
 # owner/repo. Owners may have _ and . too: GitHub names cannot, but other git hosts allow them.
 REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}/[A-Za-z0-9._-]{1,100}")
 URL = re.compile(r"(?:https?://|git@)\S+")
+# A Radicle repo's id. Its line in repos.txt is https://<seed>/<id>/<owner>/<repo>
+RADICLE_ID = re.compile(r"z[1-9A-HJ-NP-Za-km-z]{25,29}")
 # In repos.txt, an extra source of the repo on the same line (gitreflector-add --source)
 ALSO = re.compile(r"(?<!\S)also=(\S+)")
 
@@ -713,6 +715,8 @@ def owner_repo(url):
     u = re.sub(r"^git@([^:/]+):", r"https://\1/", url).rstrip("/")
     u = u[:-4] if u.endswith(".git") else u
     parts = u.split("/")
+    if len(parts) == 4 and RADICLE_ID.fullmatch(parts[3]):
+        return f"{parts[2]}/{parts[3]}"   # a Radicle repo without a name: <seed>/<id>
     if len(parts) < 5 or not parts[-1] or not parts[-2]:
         return None
     return f"{parts[-2]}/{parts[-1]}"
@@ -1526,6 +1530,9 @@ def cmd_check(cfg, args):
         if not re.match(r"https?://", u):
             problems.append(f"repos.txt line {n}: {u} is not an http(s) address; the sync can't sign in to fetch it")
         by_key.setdefault(r.lower(), []).append((n, u))
+        if RADICLE_ID.fullmatch(r.split("/")[1]) and len(u.rstrip("/").split("/")) == 4:
+            notes.append(f"repos.txt line {n}: a Radicle repo without a name, so its mirror is called {r}. To name it, put "
+                         "/owner/repo after its id; it is then fetched again under that name")
     for key, hits in by_key.items():
         if len(hits) > 1:
             urls = {u.rstrip("/").removesuffix(".git").lower() for _, u in hits}

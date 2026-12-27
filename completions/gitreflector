@@ -315,7 +315,7 @@ _gr_add_command() {
         -f|--file) _gr_files; return ;;
         -c|--category) _gr_categories; return ;;
         --to) _gr_repos; return ;;
-        --from|-u|--user|--org|--gitlab|--source|--main) return ;;
+        --from|-u|--user|--org|--gitlab|--source|--main|--name) return ;;
     esac
     _gr_again -f "read addresses from a file (- for standard input): FILE"
     _gr_again --from "the repos a web page or JSON file names: URL"
@@ -325,6 +325,7 @@ _gr_add_command() {
     _gr_again --source "fetch a repo already here from this address too: URL"
     _gr_again --main "make this the main source of a repo already here: URL"
     _gr_add --to "with --source: the repo here it belongs to: OWNER/REPO"
+    _gr_add --name "with a Radicle repo (rad:ID): what to call it here: OWNER/REPO"
     _gr_add -c "also put the new repos in this category: KEY"
     _gr_add --trim "don't clone copies of repos already here"
     _gr_add --check "ask each host first, and skip repos it cannot find"
