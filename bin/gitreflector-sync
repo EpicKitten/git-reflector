@@ -49,7 +49,7 @@ PULL_SPEC='+refs/pull/*/head:refs/pull/*/head'
 # git can't fetch between the two ("mismatched algorithms: client sha1; server sha256").
 object_format() {
     local oid
-    oid=$(timeout -k 10 "${CHECK_TIMEOUT:-60}" git ls-remote "$1" 2>/dev/null | awk 'NR == 1 {print $1}')
+    oid=$(ask_host "$1" timeout -k 10 "${CHECK_TIMEOUT:-60}" git ls-remote "$1" 2>/dev/null | awk 'NR == 1 {print $1}')
     if [ "${#oid}" = 64 ]; then echo sha256; else echo sha1; fi
 }
 # init_mirror <dir> <url> <with tags 1|0>: an empty bare repo set up to fetch <url>, in
@@ -97,7 +97,7 @@ sync_wiki() {
     [[ $3 =~ $RADICLE_RE ]] && return 0   # Radicle has no wikis
     if [ ! -d "$wdir" ]; then
         [ -f "$none" ] && [ -n "$(find "$none" -mmin -$(( ${GONE_RECHECK_HOURS:-24} * 60 )))" ] && return 0
-        if [ -z "$(timeout -k 10 "${CHECK_TIMEOUT:-60}" git ls-remote --heads "$wurl" 2>/dev/null)" ]; then
+        if [ -z "$(ask_host "$wurl" timeout -k 10 "${CHECK_TIMEOUT:-60}" git ls-remote --heads "$wurl" 2>/dev/null)" ]; then
             mkdir -p "$WIKI_DIR"; touch "$none"; return 0
         fi
         work="$MIRROR_ROOT/$owner/.$repo.wiki.git.partial"
@@ -106,13 +106,13 @@ sync_wiki() {
     else
         work=$wdir
         # Nothing new upstream: no fetch (the same cheap check as for the repo itself)
-        if [ "${CHECK_FIRST:-1}" = 1 ] && wlsr=$(timeout -k 10 "${CHECK_TIMEOUT:-60}" git --git-dir="$wdir" ls-remote --symref origin 2>/dev/null) &&
+        if [ "${CHECK_FIRST:-1}" = 1 ] && wlsr=$(ask_host "$wurl" timeout -k 10 "${CHECK_TIMEOUT:-60}" git --git-dir="$wdir" ls-remote --symref origin 2>/dev/null) &&
            unchanged "$wdir" "$wlsr" nohead; then
             return 0
         fi
     fi
     # No prune: a wiki page history that disappears upstream stays here
-    if timeout -k 30 "${FETCH_TIMEOUT:-1800}" git --git-dir="$work" fetch --quiet origin 2>/dev/null; then
+    if ask_host "$wurl" timeout -k 30 "${FETCH_TIMEOUT:-1800}" git --git-dir="$work" fetch --quiet origin 2>/dev/null; then
         if [ "$work" != "$wdir" ]; then
             mv "$work" "$wdir"; rm -f "$none"
             log "NEW  $owner/$repo wiki"
@@ -280,15 +280,15 @@ sync_sources() {
         fi
         before=$(source_refs "$dir" "$ns")
         tips_before=$(tips "$dir" "$ns")
-        if lsr=$(timeout -k 10 "${CHECK_TIMEOUT:-60}" git ls-remote "$url" 2>&1) ||
-           { without_token "$lsr" && lsr=$(timeout -k 10 "${CHECK_TIMEOUT:-60}" git ls-remote "$url" 2>&1); }; then
+        if lsr=$(ask_host "$url" timeout -k 10 "${CHECK_TIMEOUT:-60}" git ls-remote "$url" 2>&1) ||
+           { without_token "$lsr" && lsr=$(ask_host "$url" timeout -k 10 "${CHECK_TIMEOUT:-60}" git ls-remote "$url" 2>&1); }; then
             remote=$(awk -v w="$want" '$2 ~ w {print $1, $2}' <<<"$lsr" | LC_ALL=C sort)
             here=$(git --git-dir="$dir" for-each-ref --format='%(objectname) %(refname)' "$ns" |
                 awk -v n="${#ns}" -v w="$want" '{r = "refs" substr($2, n + 1); if (r ~ w) print $1, r}' | LC_ALL=C sort)
             if [ "$remote" = "$here" ]; then
                 rm -f "$down"; note_source "$owner" "$repo" "$url" also ok; continue
             fi
-            err=$(timeout -k 30 "${FETCH_TIMEOUT:-1800}" git --git-dir="$dir" fetch --quiet --prune --no-tags "$url" "${specs[@]}" 2>&1)
+            err=$(ask_host "$url" timeout -k 30 "${FETCH_TIMEOUT:-1800}" git --git-dir="$dir" fetch --quiet --prune --no-tags "$url" "${specs[@]}" 2>&1)
         else
             err=${lsr:-no answer}; false
         fi
@@ -400,7 +400,7 @@ write_status() {
 }
 # Stopped part way (the service was stopped, or the server shut down): say so, rather
 # than leave the panel saying a sync is running
-trap 'if [ "$state" = running ]; then state=interrupted st_finished=$(date -u +%FT%TZ) current=""; write_status; fi; rm -f "${RESULTS:-}"; [ -z "${RUN_DIR:-}" ] || rm -rf "$RUN_DIR"' EXIT
+trap 'if [ "$state" = running ]; then state=interrupted st_finished=$(date -u +%FT%TZ) current=""; write_status; fi; rm -f "${RESULTS:-}"; [ -z "${RUN_DIR:-}" ] || rm -rf "$RUN_DIR"; [ -z "${LIMIT_DIR:-}" ] || rm -rf "$LIMIT_DIR"' EXIT
 trap 'exit 143' TERM INT HUP
 # In a terminal (run by hand), a line under the log shows that it is still going
 for f in "$(dirname "$(readlink -f "$0")")/../tools/progress.sh" /usr/local/lib/gitreflector/progress.sh; do
@@ -457,7 +457,11 @@ running() { jobs -rp | wc -l; }
 # A site answers a wrong or expired token with "log in", even for public repos, which would
 # look like every repo there was deleted: so each token is tried first, and left out of this
 # run when the site refuses it.
-declare -A FORGE_TOKENS=()   # https://host -> token
+# A site can have several lines, a token each: requests are spread over them, and one that is
+# answered 429 (too many requests) is asked again with the next (see ask_host).
+declare -A FORGE_TOKENS=()   # https://host -> its tokens, separated by spaces
+declare -A TOKEN_SLOT=()     # https://host -> the number of the setting that holds its header
+LIMIT_DIR=""                 # a file for each token a site limits now: until when. All jobs share it
 git_setting() {
     local n=${GIT_CONFIG_COUNT:-0}
     export GIT_CONFIG_COUNT=$((n + 1)) "GIT_CONFIG_KEY_$n=$1" "GIT_CONFIG_VALUE_$n=$2"
@@ -470,11 +474,56 @@ without_token() {
     [ "${GIT_CONFIG_COUNT:-0}" -gt "$NO_TOKEN_COUNT" ] && [[ $1 == *"returned error: 30"* ]] || return 1
     export GIT_CONFIG_COUNT=$NO_TOKEN_COUNT
 }
+basic_auth() { printf 'Authorization: Basic %s' "$(printf 'git-reflector:%s' "$1" | base64 | tr -d '\n')"; }
+# site_of <url>: sets SITE to https://host, as in FORGE_TOKENS
+site_of() {
+    SITE=${1#*://}; SITE=${SITE%%/*}; SITE=${1%%://*}://${SITE##*@}; SITE=${SITE,,}
+}
+# use_token <site>: sets TOKEN_NO to one of the site's tokens that isn't limited now, picked
+# at random so the jobs share them out, and has git send it. False when all are limited: any
+# one is sent then.
+use_token() {
+    local -a all; read -ra all <<<"${FORGE_TOKENS[$1]}"
+    local count=${#all[@]} first=$((RANDOM % ${#all[@]})) k no until now free=1
+    printf -v now '%(%s)T' -1
+    TOKEN_NO=$first
+    for ((k = 0; k < count; k++)); do
+        no=$(((first + k) % count)) until=0
+        { read -r until < "$LIMIT_DIR/${TOKEN_SLOT[$1]}.$no"; } 2>/dev/null
+        if [ "${until:-0}" -le "$now" ]; then TOKEN_NO=$no free=0; break; fi
+    done
+    export "GIT_CONFIG_VALUE_${TOKEN_SLOT[$1]}=$(basic_auth "${all[TOKEN_NO]}")"
+    return $free
+}
+# ask_host <url> <command...>: runs a git command that asks url's host. For a site with several
+# tokens, one answered 429 is left alone for five minutes and the command runs again with the
+# next, until none is left.
+ask_host() {
+    local url=$1 SITE TOKEN_NO rc=0 errors now
+    shift
+    site_of "$url"
+    if [[ ${FORGE_TOKENS[$SITE]:-} != *" "* ]] || [ "${GIT_CONFIG_COUNT:-0}" -le "$NO_TOKEN_COUNT" ] ||
+       ! errors=$(mktemp "$LIMIT_DIR/errors.XXXXXX"); then
+        "$@"; return
+    fi
+    use_token "$SITE"
+    while :; do
+        rc=0; "$@" 2>"$errors" || rc=$?
+        [ "$rc" -ne 0 ] && grep -qE 'returned error: 429|rate limited' "$errors" || break
+        printf -v now '%(%s)T' -1
+        echo $((now + 300)) > "$LIMIT_DIR/${TOKEN_SLOT[$SITE]}.$TOKEN_NO"
+        use_token "$SITE" || break
+    done
+    cat "$errors" >&2; rm -f "$errors"
+    return "$rc"
+}
 load_forge_tokens() {
-    local file=${FORGE_TOKEN_FILE:-/etc/gitreflector/forge-tokens} line site token more code
+    local file=${FORGE_TOKEN_FILE:-/etc/gitreflector/forge-tokens} line site token more code ln=0 good
+    local -A lines=()   # "https://host token" -> its line's number, to name a token without printing it
     [ -e "$file" ] || return 0
     [ -r "$file" ] || { log "WARN can't read $file, so no tokens are used (chown root:gitreflector, chmod 640)"; return 0; }
     while IFS= read -r line || [ -n "$line" ]; do
+        ln=$((ln + 1))
         read -r site token more <<<"$(tr -d '\r' <<<"${line%%#*}")"
         [ -n "$site" ] || continue
         [[ $site == *://* ]] || site="https://$site"
@@ -482,20 +531,31 @@ load_forge_tokens() {
         if [[ ! $site =~ ^https?://[a-z0-9.-]+(:[0-9]+)?$ ]] || [[ ! $token =~ ^[A-Za-z0-9._~+/=-]+$ ]] || [ -n "$more" ]; then
             log "WARN $file has a line that isn't \"host token\"; skipped"; continue   # never print it: it may hold a token
         fi
-        FORGE_TOKENS[$site]=$token
+        [ -z "${lines["$site $token"]:-}" ] || continue   # the same line twice
+        lines["$site $token"]=$ln
+        FORGE_TOKENS[$site]+="${FORGE_TOKENS[$site]:+ }$token"
     done < "$file"
     for site in "${!FORGE_TOKENS[@]}"; do
-        token=${FORGE_TOKENS[$site]}
-        code=$(printf 'Authorization: token %s\n' "$token" |
-            curl -s -o /dev/null -w '%{http_code}' --max-time 20 -H @- "$site/api/v1/repos/search?limit=1" 2>/dev/null || true)
-        case "$code" in 401|403)
-            log "WARN ${site#*://} refused its token in $file (HTTP $code: expired, wrong, or without read:repository); going on without it"
-            unset "FORGE_TOKENS[$site]"; continue ;;
-        esac
+        good=""
+        for token in ${FORGE_TOKENS[$site]}; do
+            code=$(printf 'Authorization: token %s\n' "$token" |
+                curl -s -o /dev/null -w '%{http_code}' --max-time 20 -H @- "$site/api/v1/repos/search?limit=1" 2>/dev/null || true)
+            case "$code" in 401|403)
+                log "WARN ${site#*://} refused its token on line ${lines["$site $token"]} of $file (HTTP $code: expired, wrong, or without read:repository); going on without it"
+                continue ;;
+            esac
+            good+="${good:+ }$token"
+        done
+        if [ -z "$good" ]; then unset "FORGE_TOKENS[$site]"; continue; fi
+        FORGE_TOKENS[$site]=$good
         # The empty value first drops a header set for this site in a gitconfig, so two are never sent
         git_setting "http.$site/.followRedirects" false
         git_setting "http.$site/.extraHeader" ""
-        git_setting "http.$site/.extraHeader" "Authorization: Basic $(printf 'git-reflector:%s' "$token" | base64 | tr -d '\n')"
+        TOKEN_SLOT[$site]=${GIT_CONFIG_COUNT:-0}
+        git_setting "http.$site/.extraHeader" "$(basic_auth "${good%% *}")"
+        if [[ $good == *" "* ]] && [ -z "$LIMIT_DIR" ]; then
+            LIMIT_DIR=$(mktemp -d "${TMPDIR:-/tmp}/gitreflector-limits.XXXXXX")
+        fi
     done
 }
 load_forge_tokens
@@ -548,7 +608,7 @@ sync_repo() {
         # Its wiki too, if the new address has one; if not, the old wiki stays as it is
         wiki="$parent/$repo.wiki.git"
         if [ "${SAVE_WIKIS:-1}" = 1 ] && is_repo "$wiki" &&
-           [ -n "$(timeout -k 10 "${CHECK_TIMEOUT:-60}" git ls-remote --heads "$u.wiki.git" 2>/dev/null)" ]; then
+           [ -n "$(ask_host "$u.wiki.git" timeout -k 10 "${CHECK_TIMEOUT:-60}" git ls-remote --heads "$u.wiki.git" 2>/dev/null)" ]; then
             switch_main "$wiki" "$owner/$repo wiki" "$u.wiki.git"
         fi
     fi
@@ -568,7 +628,7 @@ sync_repo() {
             fi
             # Only a clear answer counts: if the git host can't be asked, the fetch below
             # finds out why (gone, taken down, or a network problem)
-            if heads=$(timeout -k 10 "${CHECK_TIMEOUT:-60}" git ls-remote "$url" 2>/dev/null); then
+            if heads=$(ask_host "$url" timeout -k 10 "${CHECK_TIMEOUT:-60}" git ls-remote "$url" 2>/dev/null); then
                 if ! grep -qE $'\trefs/(heads|tags)/' <<<"$heads"; then
                     [ -f "$empty" ] || log "EMPTY $owner/$repo: no branches or tags upstream; not mirrored (SKIP_EMPTY=1), asked again in ${GONE_RECHECK_HOURS:-24}h"
                     mkdir -p "$EMPTY_DIR"; touch "$empty"
@@ -603,7 +663,7 @@ sync_repo() {
     # A repo marked gone takes the full path, so that its return is noticed and recorded.
     lsr=""
     if [ "$new" = 0 ] && [ ! -f "$marker" ] && [ "${CHECK_FIRST:-1}" = 1 ]; then
-        if lsr=$(timeout -k 10 "${CHECK_TIMEOUT:-60}" git --git-dir="$dir" ls-remote --symref origin 2>/dev/null); then
+        if lsr=$(ask_host "$url" timeout -k 10 "${CHECK_TIMEOUT:-60}" git --git-dir="$dir" ls-remote --symref origin 2>/dev/null); then
             rm -f "$NO_ANSWER_DIR/$owner@$repo"
             if unchanged "$dir" "$lsr"; then
                 note_source "$owner" "$repo" "$url" main ok
@@ -619,8 +679,8 @@ sync_repo() {
     old_pulls=$(pulls_of "$work")
     tips_before=$(tips "$work")
     bytes_before=$(pack_bytes "$work")
-    if err=$(timeout -k 30 "${FETCH_TIMEOUT:-1800}" git --git-dir="$work" fetch --quiet --prune origin 2>&1) ||
-       { without_token "$err" && err=$(timeout -k 30 "${FETCH_TIMEOUT:-1800}" git --git-dir="$work" fetch --quiet --prune origin 2>&1); }; then
+    if err=$(ask_host "$url" timeout -k 30 "${FETCH_TIMEOUT:-1800}" git --git-dir="$work" fetch --quiet --prune origin 2>&1) ||
+       { without_token "$err" && err=$(ask_host "$url" timeout -k 30 "${FETCH_TIMEOUT:-1800}" git --git-dir="$work" fetch --quiet --prune origin 2>&1); }; then
         [ "$new" = 1 ] && mv "$work" "$dir"
         rm -f "$NO_ANSWER_DIR/$owner@$repo"
         note_source "$owner" "$repo" "$url" main ok "$([ "$(tips "$dir")" = "$tips_before" ] || echo changed)"
@@ -638,7 +698,7 @@ sync_repo() {
         # Track upstream's default branch (handles master -> main renames)
         # (from the check above when there was one: no second trip to the git host)
         if [ -n "$lsr" ]; then head=$(awk '$1 == "ref:" && $3 == "HEAD" {print $2; exit}' <<<"$lsr")
-        else head=$(timeout -k 10 "${CHECK_TIMEOUT:-60}" git -C "$dir" ls-remote --symref origin HEAD 2>/dev/null | awk '/^ref:/ {print $2; exit}'); fi
+        else head=$(ask_host "$url" timeout -k 10 "${CHECK_TIMEOUT:-60}" git -C "$dir" ls-remote --symref origin HEAD 2>/dev/null | awk '/^ref:/ {print $2; exit}'); fi
         [ -n "$head" ] && git -C "$dir" symbolic-ref HEAD "$head"
         merge_packs "$dir"
         git -C "$dir" update-server-info
@@ -695,8 +755,8 @@ sync_repo() {
                 # Where a token is sent, being asked to log in can also mean that the token stopped
                 # working: there only the web page, asked without the token, tells
                 *"could not read Username"*)
-                    site=${url%%://*}://$(sed -E 's|^[^:]*://([^/@]*@)?([^/]*).*|\2|' <<<"$url")
-                    [ -n "${FORGE_TOKENS[${site,,}]:-}" ] || why="needs login: deleted or made private" ;;
+                    site_of "$url"
+                    [ -n "${FORGE_TOKENS[$SITE]:-}" ] || why="needs login: deleted or made private" ;;
                 *"Repository not found"*|*"repository"*"not found"*) why="needs login: deleted or made private" ;;
                 *"DMCA"*|*"unavailable due to"*|*"access to this repository has been disabled"*) why="taken down" ;;
             esac

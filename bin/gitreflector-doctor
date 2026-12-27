@@ -723,7 +723,7 @@ fi
 ftf=${FORGE_TOKEN_FILE:-/etc/gitreflector/forge-tokens}
 if [ -e "$ftf" ]; then
     if [ ! -s "$ftf" ]; then
-        bad "$ftf is empty" "put a \"host token\" line in it for each Forgejo or Gitea site, or delete the file"
+        bad "$ftf is empty" "put a \"host token\" line in it for each token of a Forgejo or Gitea site, or delete the file"
     elif ! as_user test -r "$ftf"; then
         bad "$USER_ can't read $ftf, so no token in it is used" "chown root:$USER_ $ftf; chmod 640 $ftf"
     elif [ ! -r "$ftf" ]; then
@@ -753,11 +753,11 @@ if [ -e "$ftf" ]; then
                 [ "$code" = 200 ] || break
             done
             case "$code" in
-                200) ok "${site#*://} takes its token in $ftf" ;;
-                401) bad "${site#*://} refuses its token in $ftf (expired or wrong), so it is asked without one" "make a new token there" ;;
-                403) bad "${site#*://} refuses its token in $ftf for /$api" "make a token there with read:repository and read:issue" ;;
-                429) warn "${site#*://} answers 429 (too many requests) even with its token" "its limit may be per address: a lower SYNC_JOBS asks less at once" ;;
-                *) warn "couldn't try the token for ${site#*://} (HTTP ${code:-000})" "check the host name in $ftf; only Forgejo and Gitea sites are supported" ;;
+                200) ok "${site#*://} takes its token on line $ln of $ftf" ;;
+                401) bad "${site#*://} refuses its token on line $ln of $ftf (expired or wrong), so it isn't used" "make a new token there" ;;
+                403) bad "${site#*://} refuses its token on line $ln of $ftf for /$api" "make a token there with read:repository and read:issue" ;;
+                429) warn "${site#*://} answers 429 (too many requests) even with its token on line $ln of $ftf" "another account's token may help (gitreflector-admin token ${site#*://} --add); if its limit is per address, a lower SYNC_JOBS asks less at once" ;;
+                *) warn "couldn't try the token for ${site#*://} on line $ln (HTTP ${code:-000})" "check the host name in $ftf; only Forgejo and Gitea sites are supported" ;;
             esac
         done < "$ftf"
     fi

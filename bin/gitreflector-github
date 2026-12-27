@@ -87,6 +87,8 @@ HOST_TRIES = 3
 FORGE_PAGE = 50
 FORGE_WINDOW = 1000
 FORGE_ANSWER = 64 << 20
+# A token answered 429 without a time to wait is left alone this long (seconds)
+LIMITED_FOR = 300
 FORK_NAME = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 
 
@@ -111,8 +113,8 @@ def now_iso():
 
 
 def forge_tokens(path):
-    """{https://host: token} from FORGE_TOKEN_FILE, a "host token" line for each Forgejo or
-    Gitea site. Lines that are anything else are left out (gitreflector-doctor reports them)."""
+    """{https://host: [tokens]} from FORGE_TOKEN_FILE, a "host token" line for each token of a
+    Forgejo or Gitea site. Lines that are anything else are left out (gitreflector-doctor reports them)."""
     out = {}
     try:
         lines = Path(path).read_text("utf-8", "replace").splitlines()
@@ -121,7 +123,9 @@ def forge_tokens(path):
     for line in lines:
         f = line.split("#", 1)[0].split()
         if len(f) == 2 and re.fullmatch(r"[A-Za-z0-9._~+/=-]+", f[1]):
-            out[(f[0] if "://" in f[0] else "https://" + f[0]).rstrip("/").lower()] = f[1]
+            have = out.setdefault((f[0] if "://" in f[0] else "https://" + f[0]).rstrip("/").lower(), [])
+            if f[1] not in have:
+                have.append(f[1])
     return out
 
 
@@ -363,8 +367,9 @@ class ForgeApi(Api):
     other names, which clean() puts right; paging and "since" work differently."""
     forge = True
 
-    def __init__(self, base, token=""):
-        self.base, self.token = base + "/api/v1", token
+    def __init__(self, base, tokens=()):
+        self.base, self.tokens = base + "/api/v1", list(tokens)
+        self.limited = {}   # token -> until when the site limits it
         self.home, self.web, self.label = base, base, urlsplit(base).netloc
         self.remaining, self.reset, self.calls = None, 0, 0
         self.clock = 0   # the site's own time, from its last answer
@@ -372,14 +377,37 @@ class ForgeApi(Api):
     def limit_text(self):
         return f"{self.calls} requests to {self.label}"
 
+    def next_token(self, skip=()):
+        """One of the site's tokens, or "": by turns, leaving out the ones it limits now and
+        those in skip. When it limits all of them, still the next one, unless skip is given."""
+        now = time.time()
+        free = [t for t in self.tokens if t not in skip and self.limited.get(t, 0) <= now]
+        token = (free or ([] if skip else self.tokens) or [""])[0]
+        if token:   # to the back of the queue
+            self.tokens.remove(token)
+            self.tokens.append(token)
+        return token
+
     def fetch(self, path):
-        """(status, parsed JSON or None, headers)."""
+        """(status, parsed JSON or None, headers). A request that is answered 429 (too many
+        requests) is made again with each of the site's other tokens."""
+        token, tried = self.next_token(), []
+        while True:
+            try:
+                return self.fetch_with(path, token)
+            except RateLimited:
+                tried.append(token)
+                token = self.next_token(tried)
+                if not token:
+                    raise
+
+    def fetch_with(self, path, token):
         self.check_time()
         self.calls += 1
         url = self.base + path
         req = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": "git-reflector"})
-        if self.token:   # not passed on if the site redirects somewhere else
-            req.add_unredirected_header("Authorization", f"token {self.token}")
+        if token:   # not passed on if the site redirects somewhere else
+            req.add_unredirected_header("Authorization", f"token {token}")
         try:
             with urllib.request.urlopen(req, timeout=60) as r:
                 body = r.read(FORGE_ANSWER + 1)
@@ -392,6 +420,8 @@ class ForgeApi(Api):
                 return r.status, json.loads(body or b"null"), r.headers
         except urllib.error.HTTPError as e:
             if e.code == 429:
+                wait = e.headers.get("Retry-After") or ""
+                self.limited[token] = time.time() + (int(wait) if wait.isdecimal() else LIMITED_FOR)
                 raise RateLimited()
             if e.code in (404, 410, 451):
                 return e.code, None, e.headers
@@ -401,28 +431,29 @@ class ForgeApi(Api):
         except (OSError, http.client.HTTPException) as e:   # no connection, a timeout, cut off
             raise HostDown(f"GET {url}: {e}")
 
-    def check_token(self):
-        """Tries the token on the two kinds of lists the archive reads. A site refuses every
+    def check_tokens(self):
+        """Tries each token on the two kinds of lists the archive reads. A site refuses every
         request with a wrong token, public or not, so a refused one isn't used in this run."""
-        for path in ("/repos/search?limit=1", "/repos/issues/search?limit=1") if self.token else ():
-            self.check_time()
-            self.calls += 1
-            req = urllib.request.Request(self.base + path, headers={"Accept": "application/json", "User-Agent": "git-reflector"})
-            req.add_unredirected_header("Authorization", f"token {self.token}")
-            try:
-                urllib.request.urlopen(req, timeout=60).close()
-            except urllib.error.HTTPError as e:
-                if e.code in (401, 403):
-                    log(f"{self.label} refused its token in FORGE_TOKEN_FILE (HTTP {e.code}: expired, wrong, or without "
-                        "read:repository and read:issue); going on without it")
-                    self.token = ""
-                    return
-            except (OSError, http.client.HTTPException):
-                return   # is_forge finds out whether the site is down
+        for n, token in enumerate(list(self.tokens), 1):
+            for path in ("/repos/search?limit=1", "/repos/issues/search?limit=1"):
+                self.check_time()
+                self.calls += 1
+                req = urllib.request.Request(self.base + path, headers={"Accept": "application/json", "User-Agent": "git-reflector"})
+                req.add_unredirected_header("Authorization", f"token {token}")
+                try:
+                    urllib.request.urlopen(req, timeout=60).close()
+                except urllib.error.HTTPError as e:
+                    if e.code in (401, 403):
+                        log(f"{self.label} refused its token number {n} in FORGE_TOKEN_FILE (HTTP {e.code}: expired, wrong, "
+                            "or without read:repository and read:issue); going on without it")
+                        self.tokens.remove(token)
+                        break
+                except (OSError, http.client.HTTPException):
+                    return   # is_forge finds out whether the site is down
 
     def is_forge(self):
         """Whether the site is Forgejo or Gitea: they answer this with {"version": "..."}."""
-        self.check_token()
+        self.check_tokens()
         try:
             data = self.fetch("/version")[1]
         except HostDown:
@@ -547,7 +578,7 @@ class Archiver:
         base = self.names.get(name, GITHUB)
         if base in self.apis:
             return self.apis[base]
-        api, was = ForgeApi(base, self.cfg["forge_tokens"].get(base.lower(), "")), (self.hosts.get(base) or {}).get("forge")
+        api, was = ForgeApi(base, self.cfg["forge_tokens"].get(base.lower(), [])), (self.hosts.get(base) or {}).get("forge")
         self.apis[base] = None
         try:
             forge = api.is_forge()
@@ -1015,7 +1046,7 @@ class Archiver:
             try:
                 p = subprocess.run([*git, "fetch", "--quiet", "--no-tags", "--prune", url,
                                     f"+refs/heads/*:refs/forks/{fowner}/heads/*"],
-                                   env=git_env(self.api.home, self.api.token) if self.api.forge else ENV,
+                                   env=git_env(self.api.home, self.api.next_token()) if self.api.forge else ENV,
                                    capture_output=True, timeout=self.cfg["fetch_timeout"])
             except subprocess.TimeoutExpired:
                 continue
