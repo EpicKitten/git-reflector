@@ -1454,9 +1454,10 @@ subdomain (`security.txt`, a certbot `--webroot` challenge, ...), with a sandbox
 Content-Security-Policy so nothing there runs as a page; paths with no file still go to cgit. Keybase proofs are per domain:
 
 ```sh
-sudo tools/add-keybase.sh example.com               # paste it in an editor, save and quit
-sudo tools/add-keybase.sh example.com keybase.txt   # or give the file, or - to read a pipe
-sudo tools/add-keybase.sh -r example.com            # take it down
+sudo tools/manage-keybase.sh example.com               # paste it in an editor, save and quit
+sudo tools/manage-keybase.sh example.com keybase.txt   # or give the file, or - to read a pipe
+sudo tools/manage-keybase.sh --overwrite example.com   # replace the one there is
+sudo tools/manage-keybase.sh --delete example.com      # take it down
 ```
 
 ## Layout
@@ -1518,7 +1519,7 @@ tools/clone-server.sh     make a second running server like this one
 tools/move-fetchable.py   which repos a move can leave out (move-server.sh --skip-fetchable)
 tools/import-mirrors.sh   import bare mirrors made elsewhere
 tools/sign-canary.sh      sign the warrant canary (on your own computer)
-tools/add-keybase.sh      publish a Keybase proof for a domain
+tools/manage-keybase.sh   publish, change or delete a domain's Keybase proof
 tools/check-os.sh         stop setup early on a release too old
 tools/progress.sh         the "still running" line with a spinner under a shell script's output, in a terminal
 tools/gitreflector_progress.py  the same for the Python commands
