@@ -203,7 +203,8 @@ async function repo(name) {
   const [info, releases, forks, rescue, idx] = await Promise.all([
     json(path(name, "repo.json"), null), json(path(name, "releases.json"), []),
     json(path(name, "forks.json"), []), json(path(name, "rescue.json"), null), json("index.json", { repos: [] })]);
-  let issues = null;  // loaded when its tab opens: it can be large
+  let saved = null;   // the list of issues, loaded when its tab opens: it can be large
+  const issues = () => (saved = saved || savedIssues(name));
   const entry = idx.repos.find((r) => r.name === name) || {}, gone = entry.gone;
   const facts = info ? [
     info.language, info.license && "License " + info.license, `★ ${num(info.stargazers_count)}`,
@@ -213,8 +214,8 @@ async function repo(name) {
   const tabs = el("div", { class: "tabs" });
   const views = {
     releases: ["Releases", releases.length, () => releaseList(name, releases)],
-    issues: ["Issues", null, async () => threads(name, (issues = issues || await json(path(name, "issues.json"), [])), false)],
-    pulls: ["Pull requests", null, async () => threads(name, (issues = issues || await json(path(name, "issues.json"), [])), true)],
+    issues: ["Issues", null, async () => threads(name, await issues(), false)],
+    pulls: ["Pull requests", null, async () => threads(name, await issues(), true)],
     forks: ["Forks", forks.length, () => forkList(forks)],
   };
   if (rescue) views.rescue = ["Fork rescue", rescue.forks.length, () => rescueList(name, rescue)];
@@ -477,8 +478,33 @@ function releaseList(name, releases) {
   return el("div", {}, el("div", { class: "tools" }, hideBare, count), box, foot);
 }
 
-function threads(name, all, pulls) {
-  const items = all.filter((i) => !!i.pull === pulls && i.title);
+// A repo's issues and pull requests: a list without their text, and the text in pieces (numbers
+// n to n + per - 1 in issues/<n>.json), read when it is needed. Gives { items, bytes (of all
+// the text), start(i) (the piece an item is in), piece(start) }.
+const SMALL = 20 << 20;   // up to this much text is searched, and kept, without asking
+async function savedIssues(name) {
+  const list = await json(path(name, "issues/list.json"), null);
+  if (!list) {   // saved before they were in pieces: one file with everything
+    const all = await json(path(name, "issues.json"), []);
+    return { items: all.map((i) => ({ ...i, comments: i.comments.length })), bytes: 0, start: () => 0, piece: async () => all };
+  }
+  const kept = new Map();
+  return {
+    items: list.issues, bytes: list.bytes, start: (i) => Math.floor(i.number / list.per) * list.per,
+    piece(start) {
+      if (!kept.has(start)) {
+        if (list.bytes > SMALL && kept.size >= 4) kept.delete(kept.keys().next().value);
+        const p = json(path(name, `issues/${start}.json`), null);
+        kept.set(start, p);
+        p.then((got) => { if (!got) kept.delete(start); });   // failed: asked for again next time
+      }
+      return kept.get(start);
+    },
+  };
+}
+
+function threads(name, saved, pulls) {
+  const items = saved.items.filter((i) => !!i.pull === pulls && i.title);
   if (!items.length) return el("p", { class: "note", text: pulls ? "No pull requests saved." : "No issues saved." });
   const state = el("select", { "aria-label": "State" }, el("option", { value: "", text: "Open and closed" }),
     el("option", { value: "open", text: "Open" }), el("option", { value: "closed", text: "Closed" }));
@@ -489,26 +515,57 @@ function threads(name, all, pulls) {
     const d = el("details", { class: "card" }, el("summary", {},
       el("b", { text: `#${i.number} ` }), i.title,
       el("span", { class: "badge", text: i.state || "?" }),
-      i.comments.length && el("span", { class: "badge", text: `${i.comments.length} comment${i.comments.length === 1 ? "" : "s"}` })),
+      i.comments > 0 && el("span", { class: "badge", text: plural(i.comments, "comment") })),
       el("div", { class: "who", text: [i.user && "by " + i.user, day(i.created_at), i.closed_at && "closed " + day(i.closed_at),
         (i.labels || []).join(", ")].filter(Boolean).join(" · ") }), body);
-    d.addEventListener("toggle", () => {
+    d.addEventListener("toggle", async () => {
       if (!d.open || body.childElementCount) return;
-      body.append(...[el("div", { class: "text", text: i.body || "(no description)" }),
-        ...i.comments.map((c) => el("div", { class: "thread" },
+      body.append(el("div", { class: "who", role: "status", text: "Loading…" }));
+      const whole = (await saved.piece(saved.start(i)) || []).find((x) => x.number === i.number);
+      body.replaceChildren();
+      if (!whole) {
+        if (d.open) body.append(el("p", { class: "who", text: "Could not load the text." }));
+        d.addEventListener("toggle", () => body.replaceChildren(), { once: true });   // closed: try again when it opens
+        return;
+      }
+      body.append(...[el("div", { class: "text", text: whole.body || "(no description)" }),
+        ...whole.comments.map((c) => el("div", { class: "thread" },
           el("div", { class: "who", text: `${c.user || "?"} · ${day(c.created_at)}` }), el("div", { class: "text", text: c.body }))),
-        i.html_url && el("p", { class: "who" }, upstream(i.html_url)),
+        whole.html_url && el("p", { class: "who" }, upstream(whole.html_url)),
         pulls && el("p", { class: "who", text: `Its commits are in the mirror as refs/pull/${i.number}/head: ` +
           `git fetch <mirror URL> pull/${i.number}/head` })].filter(Boolean));
     });
     return d;
   }
-  function update() {
-    const s = state.value, t = q.value.trim().toLowerCase();
-    const shown = items.filter((i) => (!s || i.state === s) && (!t || i.title.toLowerCase().includes(t) ||
-      (i.body || "").toLowerCase().includes(t)));
+  let turn = 0, timer = 0;   // a newer search ends the one still going
+  function draw(shown, note) {
     box.replaceChildren();
-    foot.replaceChildren(el("p", { class: "note", text: `${num(shown.length)} shown` }), more(shown, render, box));
+    foot.replaceChildren(el("p", { class: "note" }, `${num(shown.length)} shown`, note || null), more(shown, render, box));
+  }
+  function update() {
+    const mine = ++turn, s = state.value, t = q.value.trim().toLowerCase();
+    clearTimeout(timer);
+    const some = items.filter((i) => !s || i.state === s), found = new Set(some.filter((i) => i.title.toLowerCase().includes(t)));
+    const rest = some.filter((i) => !found.has(i));
+    if (!t || !rest.length) { draw([...found]); return; }
+    // The titles are here; the text is read a piece at a time
+    async function text() {
+      const by = Map.groupBy ? Map.groupBy(rest, saved.start) : rest.reduce((m, i) => m.set(saved.start(i), [...(m.get(saved.start(i)) || []), i]), new Map());
+      const status = el("span", { role: "status" });
+      draw([...found], status);
+      let done = 0, failed = 0;
+      for (const [start, wanted] of by) {
+        status.textContent = ` so far, searching the text: ${Math.floor(100 * done++ / by.size)}%`;
+        const got = await saved.piece(start);
+        if (mine !== turn) return;
+        if (!got) { failed++; continue; }
+        const hits = new Set(got.filter((x) => (x.body || "").toLowerCase().includes(t)).map((x) => x.number));
+        for (const i of wanted) if (hits.has(i.number)) found.add(i);
+      }
+      draw(some.filter((i) => found.has(i)), failed ? " (some of the text could not be loaded)" : null);
+    }
+    if (saved.bytes <= SMALL) { draw([...found]); timer = setTimeout(text, 250); return; }
+    draw([...found], [" by title. ", el("button", { class: "btn", type: "button", text: `Search the text too (reads ${size(saved.bytes)})`, onclick: text })]);
   }
   state.addEventListener("change", update);
   q.addEventListener("input", update);

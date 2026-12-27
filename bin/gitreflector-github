@@ -18,7 +18,9 @@ Writes to ARCHIVE_ROOT (default /srv/archive), served at /archive/:
   <owner>/<repo>/repo.json      description, topics, homepage, stars, license, dates
   <owner>/<repo>/releases.json  every release with its notes and files
   <owner>/<repo>/releases/<tag>/<file>   the release files themselves
-  <owner>/<repo>/issues.json    issues and pull requests, with their comments
+  <owner>/<repo>/issues/        issues and pull requests, with their comments: list.json names
+                                them all, <n>.json holds numbers n to n+49 (see
+                                tools/gitreflector_issues.py)
   <owner>/<repo>/forks.json     forks, most recently pushed first
   <owner>/<repo>/rescue.json    once a repo is gone from its host: which forks still
                                 have it, and how many commits they have that the last
@@ -28,6 +30,9 @@ Writes to ARCHIVE_ROOT (default /srv/archive), served at /archive/:
 Nothing is ever deleted: releases, issues and comments removed upstream stay here,
 marked with when they were found missing. Files are only replaced whole (written
 to a new file, then renamed): torrent snapshots hard-link them and must not change.
+
+It uses at most GITHUB_MAX_MEMORY_MB of memory. A repo that needs more is skipped, and one
+during which the last run was killed goes to the end of the queue: neither holds up the others.
 
 A token (GITHUB_TOKEN_FILE, read-only access to public repos is enough) raises
 GitHub's limit from 60 to 5000 requests an hour. Answers that did not change since
@@ -46,6 +51,7 @@ import http.client
 import json
 import os
 import re
+import resource
 import shutil
 import subprocess
 import sys
@@ -54,6 +60,7 @@ import time
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
@@ -63,6 +70,7 @@ from urllib.parse import urlsplit
 sys.dont_write_bytecode = True   # no __pycache__ next to it
 sys.path += [str(Path(__file__).resolve().parent.parent / "tools"), "/usr/local/lib/gitreflector"]
 import gitreflector_progress as spin  # noqa: E402
+from gitreflector_issues import Store  # noqa: E402
 
 ENV = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"}
 SAFE = re.compile(r"[^A-Za-z0-9._+@=-]")
@@ -148,7 +156,7 @@ def config():
     names = ["MIRROR_ROOT", "STATE_DIR", "REPO_LIST", "ARCHIVE_ROOT", "GITHUB_TOKEN_FILE", "GITHUB_API", "GITHUB_WEB",
              "GITHUB_EVERY_HOURS", "GITHUB_MAX_MINUTES", "SAVE_RELEASES", "SAVE_ISSUES", "SAVE_FORKS",
              "RELEASE_MAX_MB", "GITHUB_DOWNLOAD_JOBS", "MIN_FREE_MB", "MIN_FREE_PERCENT", "FORK_RESCUE", "FETCH_TIMEOUT",
-             "ARCHIVE_FORGEJO", "FORGE_TOKEN_FILE", "CGIT_URL", "DOMAIN"]
+             "ARCHIVE_FORGEJO", "FORGE_TOKEN_FILE", "GITHUB_MAX_MEMORY_MB", "CGIT_URL", "DOMAIN"]
     script = 'set -a; . "$1" >/dev/null; shift; for n; do printf "%s=%s\\0" "$n" "${!n}"; done'
     bash = shutil.which("bash") or "bash"
     out = subprocess.run([bash, "-c", script, "config", path, *names], capture_output=True, check=True).stdout
@@ -173,6 +181,7 @@ def config():
         "out": Path(c.get("ARCHIVE_ROOT") or "/srv/archive"),
         "state": state / "github" / "state.json",
         "hosts": state / "github" / "hosts.json",
+        "checking": state / "github" / "checking",
         "events": state / "events.tsv",
         "gone": state / "gone",
         "cgit": site_cgit(c.get("CGIT_URL") or "/repos/", c.get("DOMAIN", "")),
@@ -183,6 +192,7 @@ def config():
         "forgejo": (c.get("ARCHIVE_FORGEJO") or "1") != "0",
         "every": num("GITHUB_EVERY_HOURS", 24) * 3600,
         "minutes": num("GITHUB_MAX_MINUTES", 15),
+        "memory": num("GITHUB_MAX_MEMORY_MB", 0) * 1024 * 1024 or half_the_memory(),
         "releases": c.get("SAVE_RELEASES", "1") != "0",
         "issues": c.get("SAVE_ISSUES", "1") != "0",
         "forks": c.get("SAVE_FORKS", "1") != "0",
@@ -193,6 +203,36 @@ def config():
         "rescue": num("FORK_RESCUE", 5),
         "fetch_timeout": num("FETCH_TIMEOUT", 1800),
     }
+
+
+def half_the_memory():
+    """Half of the server's memory (or of what the container may use), at least 256 MB."""
+    total = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+    try:
+        total = min(total, int(Path("/sys/fs/cgroup/memory.max").read_text()))
+    except (OSError, ValueError):   # no limit ("max"), or not in a container
+        pass
+    return max(total // 2, 256 << 20)
+
+
+def limit_memory(most):
+    """From here on, asking for more memory than this is a MemoryError, which costs one repo,
+    instead of the kernel killing something when the whole server runs out."""
+    _, hard = resource.getrlimit(resource.RLIMIT_DATA)
+    if hard != resource.RLIM_INFINITY:
+        most = min(most, hard)
+    resource.setrlimit(resource.RLIMIT_DATA, (most, hard))
+
+
+@contextmanager
+def no_memory_limit():
+    """For git, which would take over the limit and manages its own memory."""
+    soft, hard = resource.getrlimit(resource.RLIMIT_DATA)
+    resource.setrlimit(resource.RLIMIT_DATA, (hard, hard))
+    try:
+        yield
+    finally:
+        resource.setrlimit(resource.RLIMIT_DATA, (soft, hard))
 
 
 def site_cgit(url, domain):
@@ -553,6 +593,24 @@ class Archiver:
         self.reserved = 0               # bytes of downloads under way, for the disk check
         self.started = time.time()
 
+    def killed_before(self):
+        """The last run was killed while it checked a repo (out of memory, or a restart): that
+        repo goes to the end of the queue, so it can't stop every run at the same place."""
+        try:
+            name = self.cfg["checking"].read_text("utf-8").strip()
+        except OSError:
+            return
+        self.cfg["checking"].unlink(missing_ok=True)
+        if name in self.names:
+            log(f"the last run was stopped while it checked {name}; that one goes last this time")
+            self.state.setdefault(name, {})["tried"] = int(time.time())
+            self.save_state()
+
+    def queued(self, name):
+        """When a repo was last checked, or last tried and not finished: the oldest goes first."""
+        st = self.state.get(name, {})
+        return max(st.get("checked", 0), st.get("tried", 0))
+
     def save_state(self):
         write_json(self.cfg["state"], self.state)
 
@@ -607,8 +665,11 @@ class Archiver:
             to, n = base.with_name(f"{base.name}~{n}"), n + 1
         lists = [p for p in d.glob("*.json") if not p.name.startswith(".")]
         files = [p for p in (d / "releases").glob("*") if not p.name.startswith("~")]
-        if lists or files:
+        issues = d / "issues"
+        if lists or files or issues.is_dir():
             (to / "releases").mkdir(parents=True)
+            if issues.is_dir():
+                os.rename(issues, to / "issues")
             for p in lists:
                 os.rename(p, to / p.name)
             for p in files:
@@ -640,7 +701,8 @@ class Archiver:
             if not st.get("gone"):
                 log(f"{name}: gone from {api.label} (HTTP {status}); keeping what was saved")
             st["gone"] = True
-            self.rescue(name, d, st)
+            with no_memory_limit():
+                self.rescue(name, d, st)
             st["checked"] = int(time.time())
             return
         st.pop("gone", None)
@@ -929,10 +991,20 @@ class Archiver:
         if left:
             st["announce"] = left
 
+    def issue_store(self, name, d, st):
+        """The repo's saved issues. Where the old single file was damaged, the times up to
+        which everything was read are dropped, so all of it is read again."""
+        store = Store(d)
+        if store.damaged:
+            log(f"{name}: its issues.json was damaged; kept as issues.json.damaged, reading its issues again")
+            for key in ("issues_since", "comments_since", "issues_to", "comments_to"):
+                st.pop(key, None)
+        return store
+
     def issues(self, name, d, st):
         owner, repo = name.split("/")
-        saved = {i["number"]: i for i in read_json(d / "issues.json", [])}
-        changed, read, shown = False, 0, time.time()
+        store, upto = self.issue_store(name, d, st), {}
+        read, shown = 0, time.time()
         try:
             # Oldest change first, so a run that stops halfway still moves "since" forward.
             for kind in ("issues", "comments"):
@@ -944,70 +1016,75 @@ class Archiver:
                     if time.time() - shown >= PROGRESS_EVERY:   # thousands of issues on a first pass
                         shown = time.time()
                         log(f"{name}: {read} issues and comments read so far ({kind} updated to "
-                            f"{st.get(f'{kind}_since') or 'the start'}), {self.api.limit_text()}")
+                            f"{upto.get(f'{kind}_since') or since or 'the start'}), {self.api.limit_text()}")
                     status, data, _, url = self.api.get(url)
                     if status != 200:
                         break
                     read += len(data or [])
                     for x in data or []:
-                        changed = True
-                        if kind == "issues":
-                            self.add_issue(saved, x)
-                        else:
-                            self.add_comment(saved, x)
-                        st[f"{kind}_since"] = x.get("updated_at") or since
+                        (self.add_issue if kind == "issues" else self.add_comment)(store, x)
+                        upto[f"{kind}_since"] = x.get("updated_at") or since
         finally:
-            if changed or not (d / "issues.json").exists():
-                self.finish_issues(d, st, saved)
+            self.finish_issues(st, store, upto)
 
     def forge_issues(self, name, d, st):
         """The same from a Forgejo or Gitea site. st["issues_to"] and st["comments_to"] are the
         times (seconds, by the site's clock) up to which everything has been read."""
-        saved = {i["number"]: i for i in read_json(d / "issues.json", [])}
-        changed, read, shown = False, 0, time.time()
+        store, upto = self.issue_store(name, d, st), {}
+        read, shown = 0, time.time()
         try:
             for kind, path in (("issues", "issues?state=all"), ("comments", "issues/comments")):
-                for items, upto in self.api.changed(f"/repos/{name}/{path}", st.get(f"{kind}_to", 0)):
+                for items, to in self.api.changed(f"/repos/{name}/{path}", st.get(f"{kind}_to", 0)):
                     for x in items:
-                        changed = True
-                        (self.add_issue if kind == "issues" else self.add_comment)(saved, x)
+                        (self.add_issue if kind == "issues" else self.add_comment)(store, x)
                     read += len(items)
-                    if upto:
-                        st[f"{kind}_to"] = upto
+                    if to:
+                        upto[f"{kind}_to"] = to
                     if time.time() - shown >= PROGRESS_EVERY:
                         shown = time.time()
                         log(f"{name}: {read} issues and comments read so far, {self.api.limit_text()}")
         finally:
-            if changed or not (d / "issues.json").exists():
-                self.finish_issues(d, st, saved)
+            self.finish_issues(st, store, upto)
 
     @staticmethod
-    def finish_issues(d, st, saved):
-        items = sorted(saved.values(), key=lambda i: -i["number"])
-        write_json(d / "issues.json", items)
-        st["summary"] = {**st.get("summary", {}), "issues": sum(not i.get("pull") for i in items),
-                         "pulls": sum(bool(i.get("pull")) for i in items)}
+    def finish_issues(st, store, upto):
+        """Up to when everything was read is only noted once all of it is written, so what
+        could not be saved is asked for again."""
+        store.close()
+        st.update(upto)
+        issues, pulls = store.counts()
+        st["summary"] = {**st.get("summary", {}), "issues": issues, "pulls": pulls}
+
+    def convert_issues(self):
+        """Repos saved when all their issues were in one file, and not checked since (gone from
+        their host, off the list, ...): theirs go into pieces here."""
+        for old in sorted(self.cfg["out"].glob("*/*/issues.json")):
+            self.github.check_time()
+            name = f"{old.parent.parent.name}/{old.parent.name}"
+            spin.step(f"Splitting saved issues into smaller files: {name}")
+            try:
+                self.issue_store(name, old.parent, self.state.get(name, {}))
+            except MemoryError:
+                log(f"{name}: not enough memory to split its issues.json; left as it is")
+            except (OSError, RuntimeError, ValueError) as e:
+                log(f"{name}: could not split its issues.json: {e}")
 
     @staticmethod
-    def add_issue(saved, x):
-        i = saved.setdefault(x["number"], {"comments": []})
-        i.update({"number": x["number"], "title": x.get("title") or "", "state": x.get("state"),
-                  "pull": x.get("pull_request") is not None, "user": (x.get("user") or {}).get("login"),
-                  "labels": [l.get("name") for l in x.get("labels") or [] if isinstance(l, dict)],
-                  "created_at": x.get("created_at"), "updated_at": x.get("updated_at"),
-                  "closed_at": x.get("closed_at"), "body": x.get("body") or "",
-                  "html_url": x.get("html_url")})
+    def add_issue(store, x):
+        store.issue({"number": x["number"], "title": x.get("title") or "", "state": x.get("state"),
+                     "pull": x.get("pull_request") is not None, "user": (x.get("user") or {}).get("login"),
+                     "labels": [l.get("name") for l in x.get("labels") or [] if isinstance(l, dict)],
+                     "created_at": x.get("created_at"), "updated_at": x.get("updated_at"),
+                     "closed_at": x.get("closed_at"), "body": x.get("body") or "",
+                     "html_url": x.get("html_url")})
 
     @staticmethod
-    def add_comment(saved, x):
+    def add_comment(store, x):
         # Forgejo names the issue or the pull request, and leaves the other one empty
         num = int((x.get("issue_url") or x.get("pull_request_url") or "0").rsplit("/", 1)[-1] or 0)
-        i = saved.setdefault(num, {"number": num, "title": "", "comments": []})
-        comments = {c["id"]: c for c in i["comments"]}
-        comments[x["id"]] = {"id": x["id"], "user": (x.get("user") or {}).get("login"),
-                             "created_at": x.get("created_at"), "updated_at": x.get("updated_at"),
-                             "body": x.get("body") or ""}
-        i["comments"] = sorted(comments.values(), key=lambda c: c["created_at"] or "")
+        store.comment(num, {"id": x["id"], "user": (x.get("user") or {}).get("login"),
+                            "created_at": x.get("created_at"), "updated_at": x.get("updated_at"),
+                            "body": x.get("body") or ""})
 
     def forks(self, name, d, st):
         owner, repo = name.split("/")
@@ -1098,6 +1175,7 @@ def main():
     if not (cfg["releases"] or cfg["issues"] or cfg["forks"]):
         return 0
     cfg["out"].mkdir(parents=True, exist_ok=True)
+    limit_memory(cfg["memory"])
     start = time.time()
     names = listed_repos(cfg["repos"])
     arch = Archiver(cfg, names)
@@ -1108,7 +1186,8 @@ def main():
         Api.deadline = start + cfg["minutes"] * 60
         ours = [n for n in names if arch.readable(n)]
         due = [n for n in ours if start - arch.state.get(n, {}).get("checked", 0) >= cfg["every"]]
-        todo = sorted(due, key=lambda n: arch.state.get(n, {}).get("checked", 0))
+        arch.killed_before()
+        todo = sorted(due, key=arch.queued)
     if not cfg["token"] and any(names.get(n, GITHUB) == GITHUB for n in todo):
         log("no token (GITHUB_TOKEN_FILE): limited to 60 requests an hour, so GitHub repos go slowly")
     if picked:
@@ -1132,6 +1211,9 @@ def main():
             if not api:
                 elsewhere += 1
                 continue
+            if not picked:
+                cfg["checking"].parent.mkdir(parents=True, exist_ok=True)
+                cfg["checking"].write_text(n + "\n", "utf-8")
             try:
                 arch.repo(n, api)
                 done += 1
@@ -1145,6 +1227,10 @@ def main():
                 if silent[base] >= HOST_TRIES:
                     off[base] = f"{api.label} doesn't answer"
                     log(f"{off[base]}; its other repos wait for the next run")
+            except MemoryError:
+                log(f"{n}: needs more memory than the {cfg['memory'] >> 20} MB this step may use "
+                    "(GITHUB_MAX_MEMORY_MB); going on with the others")
+                arch.state.setdefault(n, {})["tried"] = int(time.time())
             except RuntimeError as e:
                 log(f"{n}: {e}")
             except (AttributeError, KeyError, TypeError, ValueError) as e:
@@ -1159,14 +1245,23 @@ def main():
                     f"({arch.saved_bytes / 1e6:.1f} MB), {calls()} requests, {api.limit_text()}, "
                     f"{(shown - start) / 60:.0f} of {cfg['minutes']} min" if not picked else
                     f"{i} of {len(todo)} repos ({n}), {calls()} requests, {api.limit_text()}")
+        if not picked:
+            cfg["checking"].unlink(missing_ok=True)   # no repo is to blame for what comes next
+            arch.convert_issues()
     except OutOfTime:
         stopped = f"time limit reached ({cfg['minutes']} min); carrying on next run"
+    if not picked:
+        cfg["checking"].unlink(missing_ok=True)
     arch.save_state()
     # Then the release files, with the time that is left (they need no API requests)
     files_left = 0
     if cfg["releases"] and not stopped:
         spin.step("Fetching release files")
-        files_left = arch.files([n for n in picked or names if picked or cfg["forgejo"] or names[n] == GITHUB])
+        try:
+            files_left = arch.files([n for n in picked or names if picked or cfg["forgejo"] or names[n] == GITHUB])
+        except MemoryError:
+            log(f"release files: listing them needs more memory than the {cfg['memory'] >> 20} MB this step may use "
+                "(GITHUB_MAX_MEMORY_MB); skipped")
         arch.save_state()
     arch.index(sorted(set(names) | set(picked), key=str.lower))
     left = len(todo) - done - elsewhere

@@ -130,9 +130,9 @@ install -m 644 config.env /etc/gitreflector/config.env
 # Lets the web user (cgit/git-http-backend) read repos owned by the gitreflector user,
 # and allows partial clones (--filter=blob:none only)
 bash tools/www-gitconfig.sh /etc/gitreflector/www-gitconfig
-# The progress lines the commands show in a terminal: first, as the commands load them
+# What the commands load: the progress lines they show in a terminal, and the saved issues' files
 install -d /usr/local/lib/gitreflector
-install -m 644 tools/progress.sh tools/gitreflector_progress.py /usr/local/lib/gitreflector/
+install -m 644 tools/progress.sh tools/gitreflector_progress.py tools/gitreflector_issues.py /usr/local/lib/gitreflector/
 install -m 755 bin/gitreflector-sync bin/gitreflector-github bin/gitreflector-torrent bin/gitreflector-tree bin/gitreflector-stats bin/gitreflector-publish bin/gitreflector-backup bin/gitreflector-doctor bin/gitreflector-add bin/gitreflector-admin bin/gitreflector-links /usr/local/bin/
 # Tab completion for the commands above, with help text
 tools/install-completion.sh

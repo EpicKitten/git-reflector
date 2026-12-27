@@ -28,6 +28,9 @@ IPAccounting=yes
 # the end. A failed step doesn't stop it; the unit is marked failed when any step failed.
 # (Where there is no gitreflector-torrent.service, as in Docker, the torrent runs last here.)
 ExecStart=/usr/local/bin/gitreflector-publish
+# When the server runs out of memory and the kernel kills a step, that step has failed and
+# the next ones still run; by default systemd would stop all of them
+OOMPolicy=continue
 
 NoNewPrivileges=yes
 PrivateTmp=yes
