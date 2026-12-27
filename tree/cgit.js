@@ -11,6 +11,7 @@
 //     have (refs/sources/), as cgit lists only the repo's own branches and tags
 //   - an archive tab on every repo: its page in the repo archive (/archive/). Left out
 //     when the archive is off (data-no-archive on this script)
+//   - a line on each of a repo's tabs that says what is there, shown on hover
 "use strict";
 (() => {
   const here = document.currentScript?.src;   // cgit may have a cgit.js of its own on the page
@@ -216,7 +217,6 @@
     const archive = document.createElement("a");
     archive.setAttribute("href", `/archive/#${repo.replace(/\.wiki$/, "")}`);
     archive.textContent = "archive";
-    archive.title = "Releases, issues and pull requests saved from the git host";
     if (!archiveOff) tab.after(archive);
     if (refs.classList.contains("active") && new URLSearchParams(location.search).get("view") === "sources") {
       refs.classList.remove("active");
@@ -232,6 +232,26 @@
       }
       showSources(repo, base, home?.href);
     }
+  }
+  // What each tab shows, as its hover text. Blame and stats are only there when cgitrc
+  // turns them on; the list of repos has no tab named here.
+  const TAB_HELP = {
+    about: "The repo's README: what the project is, in its authors' words",
+    summary: "An overview: branches, tags, the newest commits and the address to clone",
+    refs: "Every branch and tag, with its newest commit",
+    log: "The history: every commit on this branch, newest first",
+    tree: "The files and folders on this branch",
+    commit: "One commit: its message, author, date and the files it changed",
+    diff: "The lines a commit added and removed",
+    blame: "Who last changed each line of this file, and in which commit",
+    stats: "How many commits each author made over time",
+    sources: "Where this mirror gets the repo from, and when it last checked",
+    archive: "Releases, issues and pull requests saved from the git host",
+    homepage: "The original repo on its git host (another site)",
+  };
+  for (const a of root.querySelectorAll("table.tabs a")) {
+    const name = a.textContent.trim();
+    if (!a.title && Object.hasOwn(TAB_HELP, name)) a.title = TAB_HELP[name];
   }
   async function showSources(repo, base, home) {
     content.replaceChildren();
