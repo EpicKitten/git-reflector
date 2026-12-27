@@ -231,6 +231,21 @@ merge_packs() {
         git -C "$1" repack -d -q --geometric=2 && git -C "$1" prune-packed
     fi
 }
+# write_graph <dir> <name for the log>: git's commit-graph, a small index of every commit and
+# its parents. cgit's log pages draw their graph from it, instead of reading the whole
+# history for each page. A fetch adds a small file to it (--split), and git merges those by
+# itself. A mirror works the same without one, only slower.
+write_graph() {
+    # A lock left by a run that was killed; only this job writes here (the repo's lock)
+    find "$1/objects/info" -name 'commit-graph*.lock' -mmin +1440 -delete 2>/dev/null
+    git --git-dir="$1" commit-graph write --reachable --split --no-progress 2>/dev/null ||
+        log "WARN $2: could not write its commit-graph; its log pages stay slower"
+}
+# first_graph <dir> <name for the log>: write it for a mirror that has none yet
+first_graph() {
+    [ -f "$1/objects/info/commit-graph" ] || [ -f "$1/objects/info/commit-graphs/commit-graph-chain" ] ||
+        write_graph "$1" "$2"
+}
 # keep_lost <dir> <name for the log> <refs before> <refs now> <prefix> <place>: a ref under
 # <prefix> that is gone, or moved to where its old tip isn't part of it, keeps that tip
 # under <place>. Sets $archived to how many were kept. Run before any repack, while the
@@ -379,6 +394,7 @@ sync_sources() {
         rm -f "$down"
         note_source "$owner" "$repo" "$url" also ok "$([ "$(tips "$dir" "$ns")" = "$tips_before" ] || echo changed)"
         merge_packs "$dir"
+        write_graph "$dir" "$owner/$repo"
         git -C "$dir" update-server-info
         describe "$dir" "$main" "$([ -f "$GONE_DIR/$owner@$repo" ] && echo 1 || echo 0)"
         only=$(git --git-dir="$dir" rev-list --count --glob="$ns/heads/*" --glob="$ns/tags/*" --not --branches --tags 2>/dev/null || echo 0)
@@ -746,6 +762,7 @@ sync_repo() {
             if unchanged "$dir" "$lsr"; then
                 note_source "$owner" "$repo" "$url" main ok
                 [ "${SAVE_WIKIS:-1}" = 1 ] && sync_wiki "$owner" "$repo" "$u"
+                first_graph "$dir" "$owner/$repo"
                 result "ok unchanged"; return
             fi
         else
@@ -780,6 +797,7 @@ sync_repo() {
         else head=$(ask_host "$url" timeout -k 10 "${CHECK_TIMEOUT:-60}" git -C "$dir" ls-remote --symref origin HEAD 2>/dev/null | awk '/^ref:/ {print $2; exit}'); fi
         [ -n "$head" ] && git -C "$dir" symbolic-ref HEAD "$head"
         merge_packs "$dir"
+        write_graph "$dir" "$owner/$repo"
         git -C "$dir" update-server-info
         describe "$dir" "$url" 0
         new_refs=$(refs_of "$dir")
@@ -856,6 +874,7 @@ sync_repo() {
             fi
             touch "$marker"; result gone
             [ -d "$dir" ] && note_source "$owner" "$repo" "$url" main gone
+            [ -d "$dir" ] && first_graph "$dir" "$owner/$repo"
         else
             [ -d "$dir" ] && note_source "$owner" "$repo" "$url" main failed
             log "FAIL $owner/$repo ($url): $(printf '%s' "$err" | tail -n 2 | tr '\n' ' ')"
