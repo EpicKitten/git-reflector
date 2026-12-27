@@ -34,7 +34,8 @@ a per-repo lock (`$STATE_DIR/locks/<owner>@<repo>.lock`, flock) around fetching 
   (packages, paths, SELinux, firewall) is detected there, and package names live in
   `tools/distro.sh`. `update.sh`: updates a running
   server. `tools/install-tree.sh`: brings an older install up to date (config, nginx,
-  folders). `tools/`: one-off helpers.
+  folders). `tools/`: the rest of what setup and updates run, one-off helpers, and code the
+  commands share (`progress.sh`, `gitreflector_progress.py`, `gitreflector_issues.py`).
 
 ## Pushing `main` deploys
 
@@ -123,7 +124,9 @@ Never commit or push to `main` directly.
 - **Docs move with the code.** A new setting goes in `config.env` (commented) and in
   README's settings table; a new file goes in README's Layout list; a new address goes
   in the "What you get" table. A new or changed command or option goes in
-  `completions/gitreflector` too, with a short help text.
+  `completions/gitreflector` too, with a short help text. A change that an operator or visitor
+  would notice gets a line in `CHANGELOG.md`, under the day it was written, marked **Check** if
+  it changes how a running server behaves or needs something from the operator.
 
 ## Checking a change
 
@@ -131,7 +134,7 @@ There is no test suite. Before committing:
 
 ```sh
 for f in bin/gitreflector-sync bin/gitreflector-torrent bin/gitreflector-publish bin/gitreflector-backup bin/gitreflector-doctor bin/gitreflector-links update.sh setup*.sh onboard.sh tools/*.sh completions/gitreflector; do bash -n "$f"; done
-python3 -B -m py_compile bin/gitreflector-tree bin/gitreflector-github bin/gitreflector-stats bin/gitreflector-add bin/gitreflector-admin tools/nginx-well-known.py tools/move-fetchable.py tools/gitreflector_progress.py tools/gitreflector_issues.py cgit/gitreflector-highlight cgit/gitreflector-about cgit/gitreflector-commit
+python3 -B -m py_compile bin/gitreflector-tree bin/gitreflector-github bin/gitreflector-stats bin/gitreflector-add bin/gitreflector-admin tools/nginx-well-known.py tools/nginx-security.py tools/nginx-anubis.py tools/move-fetchable.py tools/gitreflector_progress.py tools/gitreflector_issues.py cgit/gitreflector-highlight cgit/gitreflector-about cgit/gitreflector-commit
 node --check tree/*.js contributors/contributors.js archive/archive.js stats/stats.js
 ```
 
