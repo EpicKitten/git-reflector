@@ -26,6 +26,8 @@ Options:
               to a repo's front page anywhere counts (GitHub, GitLab, Codeberg, Bitbucket).
               A link to any git host counts in those fields and in "repo_url" or "repoUrl",
               and in a "url" field when it is just <host>/<owner>/<repo> (or its /releases).
+              Radicle repos count anywhere: rad:<id>, a link to a repo's page on a web explorer
+              (https://radicle.network/nodes/<seed>/rad:<id>) or https://<seed>/<id>.git.
               In a web page or text, those links. On a Gitea or Forgejo site, the front
               page or /explore/repos takes every public repo on the site, and /<owner>
               that user's or organization's, read from its API. Lists named like ignored, flagged,
@@ -114,7 +116,7 @@ number is a setting in config.env (default in brackets; 0 turns that rule off). 
   - a fork with under SCREEN_FORK_MIN_STARS [10] stars (unless --forks or ?forks=1)
   - a re-upload: a README SCREEN_COPY_PERCENT [60] % the same as an older repo found with
     it, or SCREEN_SAME_NAME_PERCENT [30] % the same as a same-named mirror here
-  - under SCREEN_MIN_STARS [0] stars (not one of the scout's rules; off unless set)
+  - under SCREEN_MIN_STARS [0] stars, where the host has stars: Radicle has none (not one of the scout's rules; off unless set)
   - a README under SCREEN_MIN_README [400] characters
   - a substance score (0-100, from code, size, README and the last week's commits) under
     SCREEN_MIN_SUBSTANCE [35]
@@ -394,6 +396,57 @@ def radicle_repo(text):
     return seed.lower(), rid, name.removesuffix(".git") if name else None
 
 
+# A Radicle repo in the text of a page: a web explorer's link, its address on a seed, or rad:<id>
+RADICLE_IN = re.compile(rf"https?://[A-Za-z0-9.:-]+/nodes/(?P<node>[A-Za-z0-9.:-]+)/rad(?::|%3A)(?P<a>{RADICLE_ID})(?![A-Za-z0-9])"
+                        rf"|(?P<seed>https?://[A-Za-z0-9.:-]+)/(?P<b>{RADICLE_ID})(?![A-Za-z0-9])"
+                        rf"|(?<![A-Za-z0-9])rad:(?://)?(?P<c>{RADICLE_ID})(?![A-Za-z0-9])", re.I)
+
+
+def radicle_in(text):
+    """Every Radicle repo a text names, as https://<seed>/<id>, or rad:<id> where it names no
+    seed. A name the page gives it after the id is left out: this server picks its own."""
+    out = []
+    for m in RADICLE_IN.finditer(text):
+        rid = m["a"] or m["b"] or m["c"]
+        if re.fullmatch(RADICLE_ID, rid):   # the search ignores letter case; an id doesn't
+            seed = f"https://{m['node']}" if m["node"] else m["seed"]
+            out.append(f"{seed.lower()}/{rid}" if seed else f"rad:{rid}")
+    return out
+
+
+def radicle_names(items, origin, typed, known):
+    """{item: radicle/<name>, or the ValueError that says why there is none} for the Radicle repos
+    in items that are not known yet. One a source names on a private or local address is not
+    asked for. A seed that doesn't answer is not asked again for the rest."""
+    ask, out, down = {}, {}, {}
+    for item in items:
+        rad = radicle_repo(item)
+        if rad and not rad[2] and rad[1] not in known:
+            try:
+                ask[item] = (rad[0] or radicle_seed(), rad[1])
+            except ValueError as e:
+                out[item] = e
+    private = on_private_host({f"{s}/{r}": origin[i] for i, (s, r) in ask.items() if origin.get(i) and i not in typed})
+    for item, (s, r) in list(ask.items()):
+        if f"{s}/{r}" in private and item not in typed:
+            out[item] = ValueError(f"on a private or local address, named by {origin[item]}; add it by hand to mirror it anyway")
+            del ask[item]
+
+    def look(at):
+        seed, rid = at
+        if seed in down:
+            return down[seed]
+        try:
+            return radicle_name(seed, rid)
+        except ValueError as e:
+            if isinstance(e.__context__, OSError) and not isinstance(e.__context__, urllib.error.HTTPError):
+                down[seed] = e
+            return e
+    with ThreadPoolExecutor(8) as pool:
+        out.update(zip(ask, spin.track(pool.map(look, ask.values()), len(ask), "Asking the Radicle seeds")))
+    return out
+
+
 def radicle_seed():
     """RADICLE_SEED from config.env, as https://host."""
     try:
@@ -431,10 +484,11 @@ def radicle_lines(path):
     out = {}
     for line in path.read_text("utf-8").splitlines() if path.is_file() else []:
         words = [w for w in re.split(r"[\s#]+|also=", line) if w]
-        ids = [m[2] for w in words if (m := RADICLE_URL.fullmatch(w))]
-        if ids and (key := parse_line(line.lstrip("# \t"))[0]):
-            for rid in ids:
-                out.setdefault(rid, key)
+        main = parse_line(line)[0]
+        for m in filter(None, map(RADICLE_URL.fullmatch, words)):
+            # Commented out, maybe after a note: the name is in the address itself
+            if key := main or (m[3] or f"{urlsplit(m[1]).netloc}/{m[2]}").lower():
+                out.setdefault(m[2], key)
     return out
 
 
@@ -551,7 +605,7 @@ def entry_reason(d):
 
 
 def repo_keys_in(v):
-    """owner/repo (lowered) of every repo a JSON value names, at any depth."""
+    """owner/repo (lowered) of every repo a JSON value names, at any depth, and rad:<id> of Radicle ones."""
     out = []
 
     def walk(x, key=None):
@@ -563,6 +617,7 @@ def repo_keys_in(v):
                 walk(y, key)
         elif isinstance(x, str):
             s = x.strip()
+            out.extend("rad:" + u.rsplit("/", 1)[-1].removeprefix("rad:") for u in radicle_in(s))
             if key in REPO_KEYS and OWNER_REPO.fullmatch(s):
                 out.append(s.lower())
             else:
@@ -650,7 +705,9 @@ def repos_in(text, only=None, take_ignored=False):
                 walk(x, key)
         elif isinstance(v, str):
             s = v.strip()
-            if key in REPO_KEYS and OWNER_REPO.fullmatch(s):
+            if rads := radicle_in(s):
+                found.extend(rads + [m.group(0) for m in REPO_LINK.finditer(s)])
+            elif key in REPO_KEYS and OWNER_REPO.fullmatch(s):
                 found.append(f"https://github.com/{s}")
             elif key in REPO_KEYS and re.match(r"https?://", s) and " " not in s:
                 found.append(s)
@@ -664,14 +721,15 @@ def repos_in(text, only=None, take_ignored=False):
     elif data is not None:
         walk(data)
     else:
-        found = [m.group(0) for m in REPO_LINK.finditer(text)]
+        found = [m.group(0) for m in REPO_LINK.finditer(text)] + radicle_in(text)
     out, seen = [], set()
     for u in found:
         m = REPO_LINK.match(u + " ")
         if m and m[2].lower() in NOT_OWNERS:
             continue
         try:
-            key = normalize(u)[1].lower()
+            rad = radicle_repo(u)
+            key = f"rad:{rad[1]}" if rad else normalize(u)[1].lower()
         except ValueError:
             continue
         if key in bad:
@@ -1226,7 +1284,7 @@ def api_get(url, headers, raw=False):
 
 def repo_info(url, since, hosts):
     """What the screen needs to know about a repo, from its host's API: name, description,
-    language, size (KB, or None), stars, fork, created, pushed, readme and commits (in the week
+    language, size (KB, or None), stars (None where there are none), fork, created, pushed, readme and commits (in the week
     to since, or None). GitHub, GitLab (gitlab.com and GITLAB_HOSTS) and Gitea or Forgejo
     sites are asked; None for a host whose API can't be read, or a repo it doesn't have.
     hosts: (github_settings(), gitlab_settings()). Raises RateLimited or OSError."""
@@ -1236,6 +1294,31 @@ def repo_info(url, since, hosts):
     parts = [p for p in u.path.split("/") if p]
     owner, name = parts[-2], parts[-1]
     q = urllib.parse.quote
+    if rad := RADICLE_URL.fullmatch(url):
+        # Its seed's API. Radicle has no stars or forks, and doesn't say the language or size.
+        # How many nodes seed a repo says little: many seed everything.
+        h, base = {"Accept": "application/json"}, f"{rad[1]}/api/v1/repos/rad:{rad[2]}"
+        d = api_get(base, h)
+        if not isinstance(d, dict):
+            return None
+        try:
+            project = d["payloads"]["xyz.radicle.project"]["data"]
+            refs, br = d["refs"]["refs"], str(project["defaultBranch"])
+            head = refs.get(br) or refs.get(f"refs/heads/{br}")
+        except (KeyError, TypeError, AttributeError):
+            return None
+        readme = api_get(f"{base}/readme/{q(str(head))}", h) if head else None
+        last = api_get(f"{base}/commits?perPage=1", h)
+        c = api_get(f"{base}/commits?" + urllib.parse.urlencode({
+            "since": int(datetime.fromisoformat(since.replace("Z", "+00:00")).timestamp()), "perPage": 100}), h)
+        try:
+            pushed = datetime.fromtimestamp(last[0]["committer"]["time"], timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        except (LookupError, TypeError, ValueError, OverflowError, OSError):
+            pushed = ""
+        text = readme.get("content") if isinstance(readme, dict) and not readme.get("binary") else ""
+        return {"name": str(project.get("name") or name), "description": str(project.get("description") or ""),
+                "language": "?", "size": None, "stars": None, "fork": False, "created": "", "pushed": pushed,
+                "readme": text if isinstance(text, str) else "", "commits": len(c) if isinstance(c, list) else None}
     if host in {"github.com", "www.github.com", web}:
         if len(parts) != 2:
             return None
@@ -1323,6 +1406,8 @@ def substance(info):
         score -= 25
     if JOKE.search(text):
         score -= 20
+    if info["size"] is None and info["stars"] is None:   # Radicle doesn't say the size: out of the points left
+        score = round(score * 100 / 86)
     return max(0, min(100, score))
 
 
@@ -1405,7 +1490,7 @@ def screen_batch(infos, forks_ok, mirrors, active, rules, settled=False):
             why = "download lure (its description)"
         elif i["fork"] and i["stars"] < fork_stars and not forks_ok.get(u):
             why = f"fork with {i['stars']} stars (needs {fork_stars})"
-        elif i["stars"] < rules["SCREEN_MIN_STARS"]:
+        elif i["stars"] is not None and i["stars"] < rules["SCREEN_MIN_STARS"]:
             why = f"{i['stars']} stars (needs {rules['SCREEN_MIN_STARS']})"
         if not why and same_pct and settled:
             for v in sorted(by_name[name.lower()], key=lambda v: infos[v]["created"] or "9"):
@@ -1438,7 +1523,7 @@ def screen_batch(infos, forks_ok, mirrors, active, rules, settled=False):
             why = f"clone network (the same name under {len(owners[name.lower()])} owners)"
         if not why and name == ".github":
             why = "organization profile, not a project"
-        popular = rules["SCREEN_PASS_STARS"] and i["stars"] >= rules["SCREEN_PASS_STARS"]
+        popular = rules["SCREEN_PASS_STARS"] and (i["stars"] or 0) >= rules["SCREEN_PASS_STARS"]
         if not why and not popular and len(readme) < min_readme:
             why = f"no real README (under {min_readme} characters)"
         if not why and not popular and sub < least:
@@ -1829,6 +1914,7 @@ def report_rejected(sources):
         return 2
     repo_list = config()[0]
     have = {k: v for k, v in listed(repo_list).items() if v[2]}
+    radicle = radicle_lines(repo_list)
     found, failed = {}, 0
     for src in sources:
         address = src.partition("#")[0]
@@ -1839,6 +1925,7 @@ def report_rejected(sources):
             failed += 1
             continue
         for key, (cat, why) in rejected_in(data).items():
+            key = radicle.get(key[4:], key) if key.startswith("rad:") else key
             if key in have:
                 found.setdefault(key, (cat, why, address))
     print(f"# Repos in {repo_list} that {', '.join(s.partition('#')[0] for s in sources)} reject{'s' * (len(sources) == 1)}: "
@@ -2026,6 +2113,8 @@ def main(argv):
     block_file, rules = blocklist()
     new, keys, fetch, problems = [], [], [], 0
     radicle = radicle_lines(repo_list)
+    names = {} if name_as is not None else radicle_names(items, origin, typed, radicle)
+    nameless = 0   # Radicle repos a source names whose seed didn't say what they are called
     by_hand = set()   # of new, the ones typed or in an -f file
     for item in items:
         try:
@@ -2040,9 +2129,17 @@ def main(argv):
                             fetch.append(list_line(old_url, extras.get(n, [])))
                             keys.append(normalize(old_url)[1])
                     continue
-                spin.step(f"Asking for the name of rad:{rid}")
+                name = name_as or name or names[item]
+                if isinstance(name, ValueError):
+                    if quiet:
+                        nameless += 1
+                        continue
+                    raise name
                 seed = seed or radicle_seed()
-                name = name_as or name or radicle_name(seed, rid)
+                # Two projects can have the same name. For one a source names there is nobody to
+                # ask for another, so part of its id goes after it
+                if item not in typed and name.lower() in have:
+                    name = f"{name[:90]}-{rid[1:9]}"
                 url, key = normalize(f"{seed}/{rid}/{name}")
                 if key.lower() in have:
                     raise ValueError(f"there is already a {key} in the list, from {have[key.lower()][1]}; "
@@ -2100,6 +2197,8 @@ def main(argv):
         screen_of[url] = screen_of.get(item, screen_cli is True)   # by hand: only with --screen
         forks_of[url] = forks_of.get(item, True)
         keys.append(key)
+    if nameless:
+        print(f"{nameless} named Radicle repos skipped: their seed doesn't have them, or didn't answer")
     # Before anything asks the hosts: a source can't send this server to private addresses
     private = on_private_host({u: origin[u] for u in new if origin.get(u) and u not in by_hand})
     if private:

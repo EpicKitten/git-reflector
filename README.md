@@ -562,7 +562,7 @@ already there, even an empty or commented-out one, and leaves `DOMAIN` and `SCHE
 | `REPO_SOURCES` | | pages or JSON files (space-separated) whose repos are added to `repos.txt` before each sync; `URL#key,key` takes only those lists of a JSON file; `https://github.com/NAME` or `https://gitlab.com/NAME` takes every repo of that user, organization or group; `https://github.com/search?q=WORDS&type=repositories` the repos a search finds |
 | `GITLAB_HOSTS` | | self-hosted GitLab sites (host names, space-separated) whose user and group pages `gitreflector-add` reads like gitlab.com's |
 | `GITLAB_TOKEN_FILE` | `/etc/gitreflector/gitlab-token` | file holding a GitLab token for `gitreflector-add` (optional) |
-| `RADICLE_SEED` | `seed.radicle.xyz` | the public seed `gitreflector-add rad:<id>` takes Radicle repos from (see [Radicle](#radicle)) |
+| `RADICLE_SEED` | `seed.radicle.xyz` | the public seed Radicle repos are taken from when only `rad:<id>` is given, by hand or by a page in `REPO_SOURCES` (see [Radicle](#radicle)) |
 | `SOURCE_MAX_NEW` | `50` | most new repos `REPO_SOURCES` adds in one run |
 | `SOURCE_IGNORED` | `0` | `1`: `REPO_SOURCES` also takes ignored entries whose reason passes the filter |
 | `SOURCE_SCREEN` | `1` | screen new repos from sources before adding them (see [Repo Screening](#repo-screening)); `0` = off; `?screen=0` on one source's address turns it off for that one |
@@ -763,7 +763,7 @@ one. Write such a line yourself to date repos you add by hand.
   `repo`, `repository` or `full_name` field, and links to a repo's front page on GitHub,
   GitLab, Codeberg or Bitbucket. A link to any git host counts in those fields and in
   `repo_url` or `repoUrl`, and in a `url` field when it is just `<host>/<owner>/<repo>`
-  (or its `/releases` page). Lists named like `ignored`, `flagged`, `blocked`, `spam`
+  (or its `/releases` page). [Radicle](#radicle) repos count anywhere. Lists named like `ignored`, `flagged`, `blocked`, `spam`
   or `malware` are never taken, and neither is a repo those lists name anywhere else in the
   file, or an entry whose reason says off-topic, thin, no real README, empty, placeholder,
   no code, spam, lure, fake or malware. `--ignored` (or `SOURCE_IGNORED=1`) also takes
@@ -832,7 +832,7 @@ This rule is not the scout's. The scout's score is tuned to its own topic, and o
 own it turns away real projects with short READMEs.
 
 The repo's host is asked through its API: GitHub (with `GITHUB_TOKEN_FILE`), GitLab
-(`GITLAB_HOSTS`, `GITLAB_TOKEN_FILE`), Gitea and Forgejo (`FORGE_TOKEN_FILE`). Repos on other hosts pass as they
+(`GITLAB_HOSTS`, `GITLAB_TOKEN_FILE`), Gitea and Forgejo (`FORGE_TOKEN_FILE`), and Radicle seeds. Repos on other hosts pass as they
 are. At most 200 repos are looked up in a run; the rest, and any left when an API limit
 runs out, are screened next run. Repos turned away go in `$STATE_DIR/screened.json` and are
 looked at again after a week, then only if they were pushed since.
@@ -1177,7 +1177,11 @@ https://seed.radicle.xyz/z3gqcJUoA1n9HaHKufZs5FCSGazv5/radicle/heartwood
   requests) and each contributor's own branches are not.
 - **Names** are `radicle/<project name>`. Anyone can pick any project name there, so check the id.
   If the name is taken, choose another with `--name owner/repo`.
-- **Other seeds:** `RADICLE_SEED` sets the one to use. `gitreflector-add --source
+- **From a page:** `--from` and `REPO_SOURCES` take every `rad:<id>`, `https://<seed>/<id>.git` and
+  link to a repo on `radicle.network` that a page or JSON file has. A link says which seed to
+  use. If the name is taken, part of the id is put after it. They are screened like other repos,
+  without the rules on stars and forks, which Radicle doesn't have.
+- **Other seeds:** `RADICLE_SEED` sets the one to use when only `rad:<id>` is given. `gitreflector-add --source
   https://<other seed>/<id>.git` fetches a listed repo from a second one too.
 - **Gone** means that the seed no longer has the repo. Another seed may: `--main
   https://<other seed>/<id>.git` switches to it.
