@@ -211,7 +211,7 @@ merge_packs() {
 # keep_lost <dir> <name for the log> <refs before> <refs now> <prefix> <place>: a ref under
 # <prefix> that is gone, or moved to where its old tip isn't part of it, keeps that tip
 # under <place>. Sets $archived to how many were kept. Run before any repack, while the
-# old objects are still there.
+# old objects are still there. False when git could not write them; doing it again is safe.
 keep_lost() {
     local dir=$1 name=$2 prefix=$5 place=$6 cmds="" oid ref cur
     local -A now=()
@@ -226,7 +226,12 @@ keep_lost() {
            git --git-dir="$dir" merge-base --is-ancestor "$oid" "$cur" 2>/dev/null; then
             continue
         fi
-        cmds+="create $place/${ref#"$prefix"} $oid"$'\n'
+        # In a damaged mirror the old tip itself may be missing: there is nothing to keep
+        if ! git --git-dir="$dir" cat-file -e "$oid" 2>/dev/null; then
+            log "WARN $name: $ref pointed to $oid, which is missing here, so it can't be kept"
+            continue
+        fi
+        cmds+="update $place/${ref#"$prefix"} $oid"$'\n'
     done <<<"$3"
     [ -n "$cmds" ] || return 0
     if printf '%s' "$cmds" | git --git-dir="$dir" update-ref --stdin; then
@@ -234,7 +239,49 @@ keep_lost() {
         log "KEPT $name: $(plural "$archived" "rewritten or deleted ref") under $place"
     else
         log "WARN $name: could not keep rewritten refs"
+        return 1
     fi
+}
+# A fetch deletes and moves refs, and git does that even when the fetch then fails, or is
+# stopped halfway. So what the refs were is saved in the mirror before each fetch, in
+# refs-before/<source>, and that file only goes once keep_lost has kept what was lost: right
+# after the fetch, however it went, or in the next run when this one was killed.
+# <source> is "main", or an extra source's namespace without refs/sources/, with @ for /.
+#
+# refs_for <dir> <source>: its branches and tags now
+refs_for() {
+    if [ "$2" = main ]; then refs_of "$1"; else source_refs "$1" "refs/sources/${2//@//}"; fi
+}
+# settle_refs <dir> <name for the log> <source>: keep what was lost since refs-before/<source>
+# was saved. Sets $archived. False, and the file stays for the next try, when that didn't work.
+settle_refs() {
+    local f="$1/refs-before/$3" prefix=refs/ place=refs/archive
+    archived=0
+    [ -f "$f" ] || return 0
+    [ "$3" = main ] || { prefix="refs/sources/${3//@//}/"; place="${prefix}archive"; }
+    # Named after when the file was saved, so that a second try writes the same refs again
+    keep_lost "$1" "$2" "$(cat "$f")" "$(refs_for "$1" "$3")" "$prefix" "$place/$(date -u -r "$f" +%Y%m%dT%H%M%SZ)" &&
+        rm -f "$f"
+}
+# settle_all <dir> <name for the log>: the same for every source a killed run left a file for
+settle_all() {
+    local f archived ok=0
+    for f in "$1"/refs-before/*; do
+        [ -f "$f" ] || continue
+        if [[ $f == *.tmp ]]; then rm -f "$f"; continue; fi   # half written: its fetch never began
+        settle_refs "$1" "$2" "${f##*/}" || ok=1
+    done
+    return $ok
+}
+# remember_refs <dir> <name for the log> <source>: save its refs before a fetch. False when
+# they can't be saved: then don't fetch.
+remember_refs() {
+    local f="$1/refs-before/$3" refs archived
+    [ "${KEEP_REWRITTEN:-1}" = 1 ] || return 0
+    settle_refs "$1" "$2" "$3" || return 1
+    refs=$(refs_for "$1" "$3")
+    [ -n "$refs" ] || return 0
+    mkdir -p "$1/refs-before" && printf '%s\n' "$refs" > "$f.tmp" && mv "$f.tmp" "$f"
 }
 # switch_main <dir> <name for the log> <new url>: repos.txt has another main address for
 # this mirror than it was fetching. What the old one gave it (branches, tags and pull
@@ -260,17 +307,19 @@ switch_main() {
 # GONE_RECHECK_HOURS; it doesn't count as a failed repo.
 DOWN_DIR="${STATE_DIR:-/var/lib/gitreflector}/source-down"
 sync_sources() {
-    local owner=$1 repo=$2 main=$3 dir="$MIRROR_ROOT/$1/$2.git" url ns down want lsr remote here before err only archived specs tips_before
+    local owner=$1 repo=$2 main=$3 dir="$MIRROR_ROOT/$1/$2.git" url ns key down want lsr remote here err rc only archived specs tips_before
     shift 3
     is_repo "$dir" || return 0   # the main source makes the mirror
     if [ -n "$LOCK_DIR" ]; then
         exec 9>"$LOCK_DIR/$owner@$repo.lock"
         flock -w "${LOCK_WAIT:-600}" 9 || { log "WARN $owner/$repo: busy; its extra sources are tried again next run"; return 0; }
     fi
+    settle_all "$dir" "$owner/$repo" || return 0   # logged; tried again next run
     for url in "$@"; do
         same_url "$url" "$main" && continue
         ns=$(source_ns "$url")
-        down="$DOWN_DIR/$owner@$repo@$(printf '%s' "${ns#refs/sources/}" | tr / @)"
+        key=${ns#refs/sources/}; key=${key//\//@}
+        down="$DOWN_DIR/$owner@$repo@$key"
         [ -f "$down" ] && [ -n "$(find "$down" -mmin -$(( ${GONE_RECHECK_HOURS:-24} * 60 )))" ] && continue
         specs=("+refs/heads/*:$ns/heads/*" "+refs/tags/*:$ns/tags/*")
         want='^refs/(heads/|tags/[^^]*$)'
@@ -278,7 +327,6 @@ sync_sources() {
             specs+=("+refs/pull/*/head:$ns/pull/*/head")
             want='^refs/(heads/|tags/[^^]*$|pull/[0-9]+/head$)'
         fi
-        before=$(source_refs "$dir" "$ns")
         tips_before=$(tips "$dir" "$ns")
         if lsr=$(ask_host "$url" timeout -k 10 "${CHECK_TIMEOUT:-60}" git ls-remote "$url" 2>&1) ||
            { without_token "$lsr" && lsr=$(ask_host "$url" timeout -k 10 "${CHECK_TIMEOUT:-60}" git ls-remote "$url" 2>&1); }; then
@@ -288,12 +336,18 @@ sync_sources() {
             if [ "$remote" = "$here" ]; then
                 rm -f "$down"; note_source "$owner" "$repo" "$url" also ok; continue
             fi
-            err=$(ask_host "$url" timeout -k 30 "${FETCH_TIMEOUT:-1800}" git --git-dir="$dir" fetch --quiet --prune --no-tags "$url" "${specs[@]}" 2>&1)
+            if ! remember_refs "$dir" "$owner/$repo" "$key"; then
+                log "WARN $owner/$repo: could not save the refs of $url before fetching it (disk full?); tried again next run"
+                continue
+            fi
+            rc=0
+            err=$(ask_host "$url" timeout -k 30 "${FETCH_TIMEOUT:-1800}" git --git-dir="$dir" fetch --quiet --prune --no-tags "$url" "${specs[@]}" 2>&1) || rc=$?
+            # Also when it failed: it may have deleted refs before that
+            settle_refs "$dir" "$owner/$repo" "$key"
         else
-            err=${lsr:-no answer}; false
+            err=${lsr:-no answer} rc=1
         fi
-        # shellcheck disable=SC2181  # the status of whichever of the two ran last
-        if [ $? -ne 0 ]; then
+        if [ "$rc" -ne 0 ]; then
             [ -f "$down" ] || log "WARN $owner/$repo: could not fetch its extra source $url, asked again in ${GONE_RECHECK_HOURS:-24}h: $(printf '%s' "$err" | tail -n 2 | tr '\n' ' ')"
             mkdir -p "$DOWN_DIR"; touch "$down"
             note_source "$owner" "$repo" "$url" also failed
@@ -301,8 +355,6 @@ sync_sources() {
         fi
         rm -f "$down"
         note_source "$owner" "$repo" "$url" also ok "$([ "$(tips "$dir" "$ns")" = "$tips_before" ] || echo changed)"
-        [ "${KEEP_REWRITTEN:-1}" = 1 ] &&
-            keep_lost "$dir" "$owner/$repo" "$before" "$(source_refs "$dir" "$ns")" "$ns/" "$ns/archive/$(date -u +%Y%m%dT%H%M%SZ)"
         merge_packs "$dir"
         git -C "$dir" update-server-info
         describe "$dir" "$main" "$([ -f "$GONE_DIR/$owner@$repo" ] && echo 1 || echo 0)"
@@ -601,6 +653,9 @@ sync_repo() {
         log "BROKEN $owner/$repo: moved to $aside, re-creating"
     fi
 
+    # A run that was killed in the middle of a fetch: keep what that fetch deleted
+    if ! settle_all "$dir" "$owner/$repo"; then result failed; return; fi
+
     if [ "$switch" = 1 ] && is_repo "$dir"; then
         if ! switch_main "$dir" "$owner/$repo" "$url"; then result failed; return; fi
         [ -f "$marker" ] && touch -d @0 "$marker"   # the old address was gone: ask the new one now
@@ -679,6 +734,10 @@ sync_repo() {
     old_pulls=$(pulls_of "$work")
     tips_before=$(tips "$work")
     bytes_before=$(pack_bytes "$work")
+    if [ "$new" = 0 ] && ! remember_refs "$dir" "$owner/$repo" main; then
+        log "FAIL $owner/$repo: could not save its refs before the fetch (disk full?); trying again next run"
+        result failed; return
+    fi
     if err=$(ask_host "$url" timeout -k 30 "${FETCH_TIMEOUT:-1800}" git --git-dir="$work" fetch --quiet --prune origin 2>&1) ||
        { without_token "$err" && err=$(ask_host "$url" timeout -k 30 "${FETCH_TIMEOUT:-1800}" git --git-dir="$work" fetch --quiet --prune origin 2>&1); }; then
         [ "$new" = 1 ] && mv "$work" "$dir"
@@ -691,10 +750,7 @@ sync_repo() {
         # removed, or a tag that moved, keeps its old tip under refs/archive/<UTC time>/.
         # Done before any repack, while the old objects are still there. The fetch
         # refspecs and prune only touch refs/heads and refs/tags, so these stay.
-        archived=0
-        if [ "$new" = 0 ] && [ "${KEEP_REWRITTEN:-1}" = 1 ] && [ -n "$old_refs" ]; then
-            keep_lost "$dir" "$owner/$repo" "$old_refs" "$(refs_of "$dir")" refs/ "refs/archive/$(date -u +%Y%m%dT%H%M%SZ)"
-        fi
+        settle_refs "$dir" "$owner/$repo" main
         # Track upstream's default branch (handles master -> main renames)
         # (from the check above when there was one: no second trip to the git host)
         if [ -n "$lsr" ]; then head=$(awk '$1 == "ref:" && $3 == "HEAD" {print $2; exit}' <<<"$lsr")
@@ -741,6 +797,8 @@ sync_repo() {
         if [ "$new" = 1 ]; then result "ok new $got"; else result "ok fetched $got"; fi
     else
         [ "$new" = 1 ] && rm -rf "$work"
+        # It may have deleted refs before it failed: keep those too
+        settle_refs "$dir" "$owner/$repo" main
         # Was it deleted, made private or taken down? For a public repo, GitHub
         # asking for a login ("could not read Username") means it no longer
         # exists publicly. The web page status (404/451) is a second signal.

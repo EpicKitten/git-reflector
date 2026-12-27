@@ -1103,6 +1103,8 @@ merged geometrically so the big pack is never rewritten.
 
 - **Rewritten work:** when upstream force-pushes over a branch, deletes it or moves a
   tag, the old tip is kept as `refs/archive/<UTC time>/heads/<branch>` (or `tags/...`).
+  This also holds when the fetch fails halfway or the sync is killed: what the refs were is
+  in the mirror's `refs-before/` folder until the old tips are kept.
 - **Gone repos:** a repo that now needs a login or shows a takedown is logged as `GONE`
   once, kept, and rechecked every `GONE_RECHECK_HOURS`. To freeze a dead repo yourself,
   comment it out of `repos.txt`; it stays in cgit and the torrent.
