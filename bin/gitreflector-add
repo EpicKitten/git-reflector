@@ -10,6 +10,7 @@
   sudo gitreflector-add --source URL           fetch a repo already here from URL too
   sudo gitreflector-add --main URL             make URL the main source of a repo already here
   sudo gitreflector-add rad:ID                 a Radicle repo, from a public seed
+  sudo gitreflector-add --waiting              try the repos whose git host didn't answer again now
   sudo gitreflector-add --all                  start a full sync of every repo now
   sudo gitreflector-add --from URL             the repos a web page or JSON file names
   sudo gitreflector-add --user NAME            every repo of a GitHub user or organization
@@ -82,6 +83,9 @@ Options:
   --check     ask each host first (git ls-remote) and skip repos it cannot find
   --now       fetch the repos given now (new ones and ones already listed), instead
               of waiting for the hourly sync; the tree view shows them after its next run
+  --waiting   fetch every listed repo whose git host didn't answer when last asked, without
+              waiting for its next try (BACKOFF_MAX_HOURS). Adds nothing to the list. One
+              that still doesn't answer keeps the wait it had. Goes with nothing but -n
   --all       start the whole hourly run now (every repo, then the tree view, archive
               and torrent), in the background: follow it with journalctl -fu gitreflector
   -n          only show what would be added and fetched
@@ -1933,6 +1937,40 @@ def sync_all():
     return 0
 
 
+def retry_waiting(dry):
+    """--waiting: fetches the listed repos whose git host didn't answer when last asked, which
+    gitreflector-sync notes in STATE_DIR/no-answer/<owner>@<repo>. Files of repos not in the
+    list any more are passed over. Returns the exit status."""
+    repo_list, _, pending, _ = config()
+    folder = pending.parent / "no-answer"
+    try:
+        noted = {n.lower() for n in os.listdir(folder)}
+    except FileNotFoundError:
+        noted = set()
+    except PermissionError:
+        print(f"cannot read {folder}: run it with sudo", file=sys.stderr)
+        return 1
+    extras = extra_sources(repo_list)
+    _, rules = blocklist()
+    fetch = []
+    for key, (n, url, active) in listed(repo_list).items():
+        if active and key.replace("/", "@") in noted and not blocked(rules, url):
+            print(f"waiting  {url} (line {n})")
+            fetch.append(list_line(url, extras.get(n, [])))
+    if not fetch:
+        print("No repos are waiting for their git host to answer.")
+        return 0
+    if dry:
+        print(f"\n{len(fetch)} would be fetched now")
+        return 0
+    if sync_running():
+        print("A sync is running now, so nothing was tried: run this again when it ends. "
+              "Follow it with: journalctl -fu gitreflector", file=sys.stderr)
+        return 1
+    print(f"Fetching {len(fetch)} now:", flush=True)
+    return fetch_now(fetch)
+
+
 def add_to_category(path, key, repos):
     """Puts owner/repo lines at the end of category [key]. Returns the ones added."""
     lines = path.read_text("utf-8").splitlines()
@@ -1991,6 +2029,11 @@ def main(argv):
     if any(a in ("-h", "--help") for a in argv):
         print(__doc__.strip())
         return 0
+    if "--waiting" in argv:
+        if any(a not in ("--waiting", "--now", "-n", "--dry-run") for a in argv):
+            print("--waiting goes with nothing but -n (see --help)", file=sys.stderr)
+            return 2
+        return retry_waiting("-n" in argv or "--dry-run" in argv)
     items, files, category, check, dry, now, everything = [], [], None, False, False, False, False
     sources, quiet, limit, origin, trim = [], False, 0, {}, False
     also, mains, to, name_as = [], [], None, None

@@ -333,6 +333,7 @@ _gr_add_command() {
     _gr_add --trim "don't clone copies of repos already here"
     _gr_add --check "ask each host first, and skip repos it cannot find"
     _gr_add --now "fetch the repos given right away"
+    _gr_add --waiting "try the repos whose git host didn't answer again now"
     _gr_add --all "start a full run of every repo now"
     _gr_add --forks "with --user or --gitlab: take their forks too"
     _gr_add --no-archived "with --user or --gitlab: leave out archived repos"

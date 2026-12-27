@@ -598,7 +598,7 @@ PY
     fi
     if [ "${waiting:-0}" -gt 0 ]; then
         warn "$(plural "$waiting" repo) not asked this time: the git host didn't answer before, so the wait grows, up to ${BACKOFF_MAX_HOURS:-24}h" \
-            "sudo ls ${STATE_DIR:-/var/lib/gitreflector}/no-answer; to try one now: sudo gitreflector-add --now URL"
+            "sudo ls ${STATE_DIR:-/var/lib/gitreflector}/no-answer; to try them now: sudo gitreflector-add --waiting"
     fi
 else
     warn "no stats yet ($stats): the first sync has not finished" "systemctl start --no-block gitreflector.service; journalctl -fu gitreflector"
