@@ -528,7 +528,7 @@ already there, even an empty or commented-out one, and leaves `DOMAIN` and `SCHE
 - `SITE_TITLE`, `SITE_SUBTITLE`, `DONATIONS` and `DONATE_*`: `config` puts a new homepage
   up at once. After a hand edit, run
   `sudo /usr/local/share/gitreflector/tools/render-homepage.sh`.
-- `HSTS_MAX_AGE`, `BEHIND_CLOUDFLARE`, `BLOCK_CRAWLERS`, `BLOCK_AI_CRAWLERS`,
+- `HSTS_MAX_AGE`, `BEHIND_CLOUDFLARE`, `FCGI_WORKERS`, `BLOCK_CRAWLERS`, `BLOCK_AI_CRAWLERS`,
   `ALLOW_ARCHIVE_CRAWLERS`, `ANUBIS`, `ANUBIS_PORT`, `ANUBIS_ALLOW_ARCHIVES`,
   `ANUBIS_ARCHIVES_FIRST`: applied by `sudo tools/install-security.sh` (every update
   runs it).
@@ -554,6 +554,7 @@ already there, even an empty or commented-out one, and leaves `DOMAIN` and `SCHE
 | `HSTS_MAX_AGE` | `0` | with `SCHEME=https`, seconds browsers come back over HTTPS only (`0` = no HSTS) |
 | `BEHIND_CLOUDFLARE` | `0` | `1` = take visitors' own addresses from Cloudflare, and keep Anubis's challenge easy for them; see [Security](#security) for the firewall |
 | `BLOCK_CRAWLERS` | `0` | `1` = every known crawler gets 403: search engines, SEO tools, web archives and AI crawlers |
+| `FCGI_WORKERS` | `0` | how many cgit pages and clones are answered at once; `0` = two per CPU, from 4 to 16. On a server (not in Docker), one visitor can run half that many clones at once |
 | `BLOCK_AI_CRAWLERS` | `0` | `1` = crawlers that gather pages for AI companies get 403; search engines still get in |
 | `ALLOW_ARCHIVE_CRAWLERS` | `0` | `1` = with `BLOCK_CRAWLERS=1`, web archives' crawlers (archive.org and others) still get in |
 | `ANUBIS` | `0` | `1` = browsers solve [Anubis](#security)'s challenge before cgit's pages (install Anubis first) |
@@ -1321,8 +1322,8 @@ downloads only, so an uploaded `.html` or `.svg` can never run as a page of the 
 Each release on the archive page shows how many files it has and their size together, and
 has a button for all of them as one zip. The visitor's browser makes that zip when the
 button is clicked, from the same files nginx serves: the server stores no zips and does no
-work for them (cgit and clones share fcgiwrap, often a single process, which one slow
-download would block). Files that aren't saved yet are left out. From 512 MB on, Chrome and
+work for them (cgit and clones share fcgiwrap's few processes, which slow downloads would
+block). Files that aren't saved yet are left out. From 512 MB on, Chrome and
 Edge ask where to save it and write straight to disk (this needs HTTPS); other browsers hold
 the whole zip until it is done.
 
@@ -1478,6 +1479,7 @@ tools/install-tree.sh     bring an older install up to date (tree view, stats, u
 tools/install-completion.sh  installs the tab completion, with a link per command (setup, updates run it)
 tools/install-page.sh     installs the stats and archive pages, their scripts and styles linked by hash
 tools/install-security.sh security headers, HSTS and sandboxing (setup and updates run it)
+tools/fcgiwrap-workers.sh how many fcgiwrap processes answer cgit and clones (FCGI_WORKERS)
 tools/crawlers-inc.sh     the crawler lists, and nginx's rules for BLOCK_CRAWLERS, BLOCK_AI_CRAWLERS
                           and ALLOW_ARCHIVE_CRAWLERS
 tools/install-anubis.sh   Anubis in front of cgit with ANUBIS=1 (setup and updates run it)

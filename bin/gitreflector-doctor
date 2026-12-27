@@ -1326,6 +1326,13 @@ if [ "$in_docker" = 0 ] && have systemctl && [ -d /run/systemd/system ]; then
         else
             warn "fcgiwrap, which runs cgit and clones, has no sandbox" "sudo tools/install-security.sh in the checkout (update.sh runs it); it says why if it has to leave it out"
         fi
+        # One process answers one request at a time, and one is fcgiwrap's default
+        fn=$(systemctl show -P ExecStart "$fu.service" 2>/dev/null | sed -nE 's/.*fcgiwrap .*-c ?([0-9]+).*/\1/p' | head -n 1)
+        if [ "${fn:-1}" -gt 1 ]; then
+            ok "fcgiwrap answers $fn requests at once (FCGI_WORKERS)"
+        else
+            info "fcgiwrap may answer only one request at a time, so a slow clone holds up cgit; run update.sh, or set FCGI_WORKERS"
+        fi
     fi
 fi
 

@@ -22,3 +22,6 @@ add_header Referrer-Policy strict-origin-when-cross-origin always;
 add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'" always;
 include /etc/nginx/gitreflector-hsts.inc;
 include /etc/nginx/gitreflector-crawlers.inc;
+# How many clones one visitor can run at once. Written by tools/install-security.sh; the *
+# lets nginx start when it isn't there.
+include /etc/nginx/gitreflector-clones*.inc;
