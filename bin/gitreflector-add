@@ -24,7 +24,8 @@ Options:
   --from URL  fetch URL and take the repos in it; can be given twice. In JSON, owner/repo
               in a "repo" (or "repository", "full_name") field is a GitHub repo, and a link
               to a repo's front page anywhere counts (GitHub, GitLab, Codeberg, Bitbucket).
-              A link to any git host counts in those fields and in "repo_url" or "repoUrl".
+              A link to any git host counts in those fields and in "repo_url" or "repoUrl",
+              and in a "url" field when it is just <host>/<owner>/<repo> (or its /releases).
               In a web page or text, those links. On a Gitea or Forgejo site, the front
               page or /explore/repos takes every public repo on the site, and /<owner>
               that user's or organization's, read from its API. Lists named like ignored, flagged,
@@ -168,6 +169,9 @@ NOT_OWNERS = {"orgs", "sponsors", "topics", "features", "settings", "marketplace
               "about", "pricing", "login", "search", "notifications", "explore", "trending", "site", "security",
               "enterprise", "solutions", "resources", "readme", "events", "codespaces", "issues", "pulls", "dashboard"}
 REPO_KEYS = {"repo", "repository", "full_name", "repo_url", "repourl", "repository_url", "html_url", "clone_url", "git", "repos"}
+# A plain "url" field can link to anything, so there a link on any git host only counts when its
+# whole path is owner/repo, or that repo's releases page; git ls-remote then says if it is a repo
+URL_REPO = re.compile(r"https?://[A-Za-z0-9.-]+(?::[0-9]{1,5})?/([A-Za-z0-9][A-Za-z0-9._-]*)/[A-Za-z0-9._-]+(?:/releases)?/?")
 # Lists a page keeps of repos it rejects or warns about (spam, malware, copies): never taken
 SKIP_KEYS = {"ignored", "ignore", "flagged", "blocked", "blocklist", "denylist", "blacklist", "spam", "malware",
              "excluded", "exclude", "rejected", "banned", "hidden"}
@@ -649,6 +653,8 @@ def repos_in(text, only=None, take_ignored=False):
             if key in REPO_KEYS and OWNER_REPO.fullmatch(s):
                 found.append(f"https://github.com/{s}")
             elif key in REPO_KEYS and re.match(r"https?://", s) and " " not in s:
+                found.append(s)
+            elif key == "url" and (m := URL_REPO.fullmatch(s)) and m[1].lower() not in NOT_OWNERS:
                 found.append(s)
             else:
                 found.extend(m.group(0) for m in REPO_LINK.finditer(s))
