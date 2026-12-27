@@ -138,6 +138,11 @@ alone for a while (as long as the site says, or five minutes) and the request is
 with the next. This helps only where the site counts requests per token or per account; for
 the latter the tokens must be from different accounts. Check that the site's rules allow it.
 
+A `FAIL` line in the log ends with the token that was used, by its number and its line in the
+file, never the token itself: `[token 2 of 3 for git.example.org, line 7 of
+/etc/gitreflector/forge-tokens]`. With several tokens and a 429, that is the last one tried:
+the others were limited too. A 429 without any token says `[sent without a token]`.
+
 The sync, the repo archive and `gitreflector-add` (`REPO_SOURCES` too) send each token to its own site only, over
 HTTPS (write `http://host` for a site without it). Each is tried first: when a site refuses
 one, the log says so and the run goes on without it. `gitreflector-doctor` tries them too.

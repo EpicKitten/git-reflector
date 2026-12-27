@@ -391,7 +391,7 @@ sync_sources() {
             if [ $((SECONDS - asked)) -ge "$HOST_SLOW" ] && no_answer "$err"; then
                 host_silent "$url" "$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 "${url%.git}" 2>/dev/null || true)" $((SECONDS - asked))
             fi
-            [ -f "$down" ] || log "WARN $owner/$repo: could not fetch its extra source $url, asked again in ${GONE_RECHECK_HOURS:-24}h: $(printf '%s' "$err" | tail -n 2 | tr '\n' ' ')"
+            [ -f "$down" ] || log "WARN $owner/$repo: could not fetch its extra source $url, asked again in ${GONE_RECHECK_HOURS:-24}h: $(printf '%s' "$err" | tail -n 2 | tr '\n' ' ')$(token_note "$url" "$err")"
             mkdir -p "$DOWN_DIR"; touch "$down"
             note_source "$owner" "$repo" "$url" also failed
             continue
@@ -586,6 +586,7 @@ running() { jobs -rp | wc -l; }
 # A site can have several lines, a token each: requests are spread over them, and one that is
 # answered 429 (too many requests) is asked again with the next (see ask_host).
 declare -A FORGE_TOKENS=()   # https://host -> its tokens, separated by spaces
+declare -A TOKEN_NAMES=()    # https://host -> what the log calls each of those tokens, a line each
 declare -A TOKEN_SLOT=()     # https://host -> the number of the setting that holds its header
 LIMIT_DIR=""                 # a file for each token a site limits now: until when. All jobs share it
 git_setting() {
@@ -621,6 +622,30 @@ use_token() {
     export "GIT_CONFIG_VALUE_${TOKEN_SLOT[$1]}=$(basic_auth "${all[TOKEN_NO]}")"
     return $free
 }
+# token_used <url>: which token the last request to url was sent with, for the log, such as
+# " [token 2 of 3 for git.example.org, line 7 of /etc/gitreflector/forge-tokens]". Never the
+# token itself. Says nothing when that isn't known.
+token_used() {
+    local SITE no=0
+    local -a names
+    site_of "$1"
+    if [ -z "${FORGE_TOKENS[$SITE]:-}" ] || [ "${GIT_CONFIG_COUNT:-0}" -le "$NO_TOKEN_COUNT" ]; then
+        printf ' [sent without a token]'; return 0
+    fi
+    # With several, ask_host noted which one it used
+    if [[ ${FORGE_TOKENS[$SITE]} == *" "* ]]; then
+        { read -r no < "$LIMIT_DIR/used.${1//\//@}"; } 2>/dev/null || return 0
+    fi
+    mapfile -t names <<<"${TOKEN_NAMES[$SITE]}"
+    printf ' [%s]' "${names[no]}"
+}
+# token_note <url> <git's error>: token_used, for a failed request. Where no token was sent
+# that is only said for a 429 (too many requests), which a token may help with.
+token_note() {
+    local used; used=$(token_used "$1")
+    [[ $used == *"without a token"* ]] && ! grep -qE "$LIMITED_RE" <<<"$2" || printf '%s' "$used"
+}
+LIMITED_RE='returned error: 429|rate limited'   # what git says when a host limits requests
 # ask_host <url> <command...>: runs a git command that asks url's host. For a site with several
 # tokens, one answered 429 is left alone for five minutes and the command runs again with the
 # next, until none is left.
@@ -634,8 +659,9 @@ ask_host() {
     fi
     use_token "$SITE"
     while :; do
+        echo "$TOKEN_NO" > "$LIMIT_DIR/used.${url//\//@}"   # for token_used: this runs in a subshell
         rc=0; "$@" 2>"$errors" || rc=$?
-        [ "$rc" -ne 0 ] && grep -qE 'returned error: 429|rate limited' "$errors" || break
+        [ "$rc" -ne 0 ] && grep -qE "$LIMITED_RE" "$errors" || break
         printf -v now '%(%s)T' -1
         echo $((now + 300)) > "$LIMIT_DIR/${TOKEN_SLOT[$SITE]}.$TOKEN_NO"
         use_token "$SITE" || break
@@ -644,7 +670,7 @@ ask_host() {
     return "$rc"
 }
 load_forge_tokens() {
-    local file=${FORGE_TOKEN_FILE:-/etc/gitreflector/forge-tokens} line site token more code ln=0 good
+    local file=${FORGE_TOKEN_FILE:-/etc/gitreflector/forge-tokens} line site token more code ln=0 good n total
     local -A lines=()   # "https://host token" -> its line's number, to name a token without printing it
     [ -e "$file" ] || return 0
     [ -r "$file" ] || { log "WARN can't read $file, so no tokens are used (chown root:gitreflector, chmod 640)"; return 0; }
@@ -662,14 +688,16 @@ load_forge_tokens() {
         FORGE_TOKENS[$site]+="${FORGE_TOKENS[$site]:+ }$token"
     done < "$file"
     for site in "${!FORGE_TOKENS[@]}"; do
-        good=""
+        good="" n=0 total=$(wc -w <<<"${FORGE_TOKENS[$site]}")
         for token in ${FORGE_TOKENS[$site]}; do
+            n=$((n + 1))   # counted as gitreflector-admin token does, refused ones too
             code=$(printf 'Authorization: token %s\n' "$token" |
                 curl -s -o /dev/null -w '%{http_code}' --max-time 20 -H @- "$site/api/v1/repos/search?limit=1" 2>/dev/null || true)
             case "$code" in 401|403)
                 log "WARN ${site#*://} refused its token on line ${lines["$site $token"]} of $file (HTTP $code: expired, wrong, or without read:repository); going on without it"
                 continue ;;
             esac
+            TOKEN_NAMES[$site]+="${good:+$'\n'}token$([ "$total" = 1 ] || echo " $n of $total") for ${site#*://}, line ${lines["$site $token"]} of $file"
             good+="${good:+ }$token"
         done
         if [ -z "$good" ]; then unset "FORGE_TOKENS[$site]"; continue; fi
@@ -919,7 +947,7 @@ sync_repo() {
             [ -d "$dir" ] && first_graph "$dir" "$owner/$repo"
         else
             [ -d "$dir" ] && note_source "$owner" "$repo" "$url" main failed
-            log "FAIL $owner/$repo ($url): $(printf '%s' "$err" | tail -n 2 | tr '\n' ' ')"
+            log "FAIL $owner/$repo ($url): $(printf '%s' "$err" | tail -n 2 | tr '\n' ' ')$(token_note "$url" "$err")"
             if no_answer "$err"; then
                 host_silent "$url" "$code" $((SECONDS - asked))
                 result "failed no-answer $owner/$repo $url"
