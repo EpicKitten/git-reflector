@@ -1127,7 +1127,8 @@ merged geometrically so the big pack is never rewritten.
   name their zone. Click a line number on a file page to link to that line; shift-click
   another to link to the lines between (`#n10-n20`). Clone addresses and commit hashes
   get a copy button. Every repo has a "sources" tab: the address it is mirrored from, and any
-  [extra sources](#several-sources). These are `tree/cgit.css` and `tree/cgit.js`, which
+  [extra sources](#several-sources). An "archive" tab opens the repo's page in the
+  [repo archive](#repo-archive); it is left out when the archive is off. These are `tree/cgit.css` and `tree/cgit.js`, which
   `gitreflector-tree` puts in the tree view's folder along with
   `.cgit-head.html`, the file `/etc/cgitrc` includes in every page (`head-include`).
   So they show once the tree view's pages are written: at the first build, or by update.sh.

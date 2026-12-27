@@ -128,7 +128,7 @@ async function json(url, fallback) {
     return await r.json();
   } catch (e) { return fallback; }
 }
-function show(...kids) { main.replaceChildren(...kids); window.scrollTo(0, 0); }
+function show(...kids) { main.replaceChildren(...kids.filter(Boolean)); window.scrollTo(0, 0); }
 // "Loading…" with a spinner, while the files are fetched
 const loadingNote = () => el("p", { class: "note busy", text: "Loading…" });
 
@@ -205,6 +205,13 @@ async function repo(name) {
     json(path(name, "forks.json"), []), json(path(name, "rescue.json"), null), json("index.json", { repos: [] })]);
   let issues = null;  // loaded when its tab opens: it can be large
   const entry = idx.repos.find((r) => r.name === name) || {}, gone = entry.gone;
+  if (!info && !entry.name && !releases.length && !forks.length && !rescue) {
+    // cgit's archive tab links here for every repo, also those on hosts the archive does not read
+    show(el("h2", {}, name),
+      el("div", { class: "facts" }, el("a", { href: cgit(idx) + path(name) + "/", text: "In the mirror" })),
+      el("p", { class: "note", text: "Nothing is saved for this repo. It may not have been its turn yet, or its git host is not one the archive can read." }));
+    return;
+  }
   const facts = info ? [
     info.language, info.license && "License " + info.license, `★ ${num(info.stargazers_count)}`,
     info.created_at && "Created " + day(info.created_at), info.pushed_at && "Last push " + day(info.pushed_at),
