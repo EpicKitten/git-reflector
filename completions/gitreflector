@@ -261,7 +261,10 @@ _gr_admin() {
             elif _gr_has --sources; then
                 _gr_add --force "save it even if the site doesn't take it"
             elif [ "$COMP_CWORD" -eq 3 ]; then
-                _gr_add --remove "forget this site's token"
+                _gr_add --add "give this site one more token; they are used by turns"
+                _gr_add --remove "forget this site's token (all of them, or add its number)"
+                _gr_add --force "save it even if the site doesn't take it"
+            elif [ "$COMP_CWORD" -eq 4 ] && [ "$prev" = --add ]; then
                 _gr_add --force "save it even if the site doesn't take it"
             fi ;;
         config)

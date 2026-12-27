@@ -116,19 +116,26 @@ read is mirrored in public. Then:
 
 ```sh
 sudo gitreflector-admin token git.example.org            # add its token, or replace it (asks for it)
+sudo gitreflector-admin token git.example.org --add      # one more token for it
 sudo gitreflector-admin token --sources                  # each site in REPO_SOURCES without one
 sudo gitreflector-admin token                            # which sites have one
-sudo gitreflector-admin token git.example.org --remove
+sudo gitreflector-admin token git.example.org --remove   # all of them; --remove 2 for only the second
 ```
 
 It tries a token before saving it. Scripts can send one on standard input. The tokens are in
-`/etc/gitreflector/forge-tokens`, a line per site, which can be edited by hand too:
+`/etc/gitreflector/forge-tokens`, a line per token, which can be edited by hand too:
 
 ```
 # host            token
 git.example.org   0123456789abcdef
 codeberg.org      fedcba9876543210
 ```
+
+When one token isn't enough and a site still answers 429, give it more with `--add`: a line
+each, with the same host. Requests are spread over them. One that is answered 429 is left
+alone for a while (as long as the site says, or five minutes) and the request is made again
+with the next. This helps only where the site counts requests per token or per account; for
+the latter the tokens must be from different accounts. Check that the site's rules allow it.
 
 The sync, the repo archive and `gitreflector-add` (`REPO_SOURCES` too) send each token to its own site only, over
 HTTPS (write `http://host` for a site without it). Each is tried first: when a site refuses
@@ -608,7 +615,7 @@ already there, even an empty or commented-out one, and leaves `DOMAIN` and `SCHE
 | **Repo archive** | | |
 | `SAVE_RELEASES`, `SAVE_ISSUES`, `SAVE_FORKS` | `1` | what the repo archive saves; with all three `0` it is off and has no panel or link on the homepage |
 | `ARCHIVE_FORGEJO` | `1` | also archive repos on Forgejo and Gitea sites; `0` = GitHub only |
-| `FORGE_TOKEN_FILE` | `/etc/gitreflector/forge-tokens` | file holding tokens for Forgejo and Gitea sites, a `host token` line each (optional), for the sync, the repo archive and `gitreflector-add` |
+| `FORGE_TOKEN_FILE` | `/etc/gitreflector/forge-tokens` | file holding tokens for Forgejo and Gitea sites, a `host token` line each, several for one site if needed (optional), for the sync, the repo archive and `gitreflector-add` |
 | `RELEASE_MAX_MB` | `2048` | release files bigger than this are listed, not saved |
 | `GITHUB_DOWNLOAD_JOBS` | `4` | release files downloaded at once |
 | `GITHUB_TOKEN_FILE` | `/etc/gitreflector/github-token` | file holding a GitHub token |

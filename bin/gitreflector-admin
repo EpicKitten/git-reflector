@@ -100,9 +100,13 @@
                                                         it (or reads stdin), and tries it before
                                                         saving (--force saves it anyway). HOST can
                                                         be any address on the site
+  sudo gitreflector-admin token HOST --add [--force]    give a site one more token, when one isn't
+                                                        enough to stop it answering 429 (too many
+                                                        requests): they are used by turns
   sudo gitreflector-admin token --sources               the same for each site in REPO_SOURCES
                                                         that has none
-  sudo gitreflector-admin token HOST --remove           forget a site's token
+  sudo gitreflector-admin token HOST --remove [N]       forget a site's token (all of them, or only
+                                                        number N in the list)
   gitreflector-admin config                             every setting in config.env
   gitreflector-admin config KEY                         one setting: what it does and its value
   sudo gitreflector-admin config KEY on|off|toggle      turn a setting on or off (1 or 0)
@@ -4723,20 +4727,28 @@ def try_token(site, token):
     return True, f"{host} takes it"
 
 
-def save_token(cfg, path, parse, site, token):
-    """Puts the site's line in FORGE_TOKEN_FILE, or takes it out (token None). Other lines and
+def token_end(token):
+    """The last characters of a token, enough to tell one from another."""
+    return "ends in " + token[-4:] if len(token) >= 16 else "short"
+
+
+def save_token(cfg, path, parse, site, token, drop=()):
+    """Takes the site's lines with the tokens in drop out of FORGE_TOKEN_FILE, and puts token (or
+    None) in the place of the first, or else after the site's last line. Other lines and
     comments stay. A new file can be read by root and the service only."""
     path = path.resolve()
     lines = path.read_text("utf-8").splitlines() if path.exists() else ["# Tokens for Forgejo and Gitea sites, one \"host token\" line each"]
-    out, done = [], token is None
+    out, at, last = [], None, None
     for line in lines:
-        if (parse(line) or ("",))[0] != site:
-            out.append(line)
-        elif not done:
-            out.append(f"{site.removeprefix('https://')} {token}")
-            done = True
-    if not done:
-        out.append(f"{site.removeprefix('https://')} {token}")
+        have = parse(line)
+        if have and have[0] == site and have[1] in drop:
+            at = len(out) if at is None else at
+            continue
+        out.append(line)
+        if have and have[0] == site:
+            last = len(out)
+    if token:
+        out.insert(next((n for n in (at, last) if n is not None), len(out)), f"{site.removeprefix('https://')} {token}")
     old = path.stat() if path.exists() else None
     tmp = path.with_name(f".{path.name}.tmp")
     tmp.unlink(missing_ok=True)
@@ -4749,13 +4761,14 @@ def save_token(cfg, path, parse, site, token):
 
 
 def cmd_token(cfg, args):
-    usage = "usage: gitreflector-admin token [HOST [--force | --remove] | --sources [--force]]"
+    usage = "usage: gitreflector-admin token [HOST [--add] [--force] | HOST --remove [N] | --sources [--force]]"
     flags, names = {a for a in args if a.startswith("-")}, [a for a in args if not a.startswith("-")]
+    number = names.pop() if "--remove" in flags and len(names) == 2 and re.fullmatch(r"[0-9]{1,3}", names[1]) else ""
     if len(names) > 1:
         die("don't put the token on the command line, where the shell's history keeps it: give only the host, and "
             "paste the token when asked (or send it on stdin)\n" + usage, 2)
-    if flags - {"--force", "--remove", "--sources"} or "--sources" in flags and (names or "--remove" in flags) \
-            or "--sources" not in flags and flags and not names or {"--force", "--remove"} <= flags:
+    if flags - {"--add", "--force", "--remove", "--sources"} or "--sources" in flags and (names or flags & {"--add", "--remove"}) \
+            or "--sources" not in flags and flags and not names or "--remove" in flags and len(flags) > 1:
         die(usage, 2)
     add = load_add()
     path = add.forge_token_file()
@@ -4773,12 +4786,16 @@ def cmd_token(cfg, args):
 
     if not args:
         for site in sorted(have):
-            print(f"{site.removeprefix('https://')}  has a token")
+            print(f"{site.removeprefix('https://')}  has {'a token' if len(have[site]) == 1 else f'{len(have[site])} tokens, used by turns:'}")
+            for n, token in enumerate(have[site] if len(have[site]) > 1 else [], 1):
+                print(f"  {n}  {token_end(token)}")
         for site in wanted:
             print(f"{site.removeprefix('https://')}  in REPO_SOURCES, no token (only Forgejo and Gitea sites can use one)")
         if not have and not wanted:
             print(f"no tokens in {path}")
         print("Add or replace one: sudo gitreflector-admin token HOST")
+        if have:
+            print("Give a site one more: sudo gitreflector-admin token HOST --add")
         return 0
 
     if "--sources" in flags:
@@ -4794,13 +4811,20 @@ def cmd_token(cfg, args):
         if "--remove" in flags:
             if site not in have:
                 die(f"no token for {host} in {path}")
-            save_token(cfg, path, add.forge_token_line, site, None)
-            print(f"{host}: token removed. It still works on the site itself until it is deleted there")
+            if number and not 1 <= int(number) <= len(have[site]):
+                die(f"{host} has no token number {number} (sudo gitreflector-admin token lists them)")
+            drop = [have[site][int(number) - 1]] if number else have[site]
+            save_token(cfg, path, add.forge_token_line, site, None, drop)
+            print(f"{host}: token removed. It still works on the site itself until it is deleted there" if len(drop) == 1 else
+                  f"{host}: {len(drop)} tokens removed. They still work on the site itself until they are deleted there")
             return 0
         if host in own:
             die(f"{host}'s token goes in GITHUB_TOKEN_FILE, not here (see the README)")
         if host in gitlab:
             die(f"{host} is a GitLab site: its token goes in GITLAB_TOKEN_FILE, not here (see the README)")
+        if "--add" not in flags and len(have.get(site, [])) > 1:
+            die(f"{host} has {len(have[site])} tokens. Give it one more with --add, or take one out first with --remove N "
+                "(sudo gitreflector-admin token lists them)")
         sites = [site]
 
     if not sys.stdin.isatty() and len(sites) > 1:
@@ -4827,14 +4851,18 @@ def cmd_token(cfg, args):
             print(f"{host}: that isn't a token (letters, digits and . _ ~ + / = - only); nothing changed", file=sys.stderr)
             failed += 1
             continue
+        if "--add" in flags and token in have.get(site, []):
+            print(f"{host} has that token already; nothing changed")
+            continue
         spin.step(f"Asking {host}")
         good, why = try_token(site, token)
         if not good and "--force" not in flags:
             print(f"{why}. Nothing changed (--force saves it anyway)", file=sys.stderr)
             failed += 1
             continue
-        save_token(cfg, path, add.forge_token_line, site, token)
-        print(f"{why}. {'Replaced' if site in have else 'Saved'} in {path}; used from the next run on")
+        drop = [] if "--add" in flags else have.get(site, [])
+        save_token(cfg, path, add.forge_token_line, site, token, drop)
+        print(f"{why}. {'Replaced' if drop else 'Saved'} in {path}; used from the next run on")
     return 1 if failed else 0
 
 
