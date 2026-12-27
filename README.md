@@ -1133,7 +1133,8 @@ histories quick; mirrors without one get it at the next sync.
   another to link to the lines between (`#n10-n20`). Clone addresses and commit hashes
   get a copy button. Every repo has a "sources" tab: the address it is mirrored from, and any
   [extra sources](#several-sources). An "archive" tab opens the repo's page in the
-  [repo archive](#repo-archive); it is left out when the archive is off. These are `tree/cgit.css` and `tree/cgit.js`, which
+  [repo archive](#repo-archive); it is left out when the archive is off. Hover over
+  a repo's tab to read what it shows. These are `tree/cgit.css` and `tree/cgit.js`, which
   `gitreflector-tree` puts in the tree view's folder along with
   `.cgit-head.html`, the file `/etc/cgitrc` includes in every page (`head-include`).
   So they show once the tree view's pages are written: at the first build, or by update.sh.
