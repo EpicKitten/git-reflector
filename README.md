@@ -39,7 +39,8 @@ the short form `gitreflector` (`gitreflector-sync`, `gitreflector.service`,
 
 **Contents:** [Install](#install) · [What you get](#what-you-get) ·
 [Settings](#settings) · [Admin commands](#admin-commands) · [How it works](#how-it-works) ·
-[Warrant canary and `/.well-known/`](#warrant-canary-and-well-known) · [Layout](#layout)
+[Warrant canary and `/.well-known/`](#warrant-canary-and-well-known) · [Layout](#layout) ·
+[Changelog](CHANGELOG.md)
 
 ## Install
 
@@ -215,8 +216,8 @@ anything you set yourself (and takes back whatever nginx rejects):
   Cloudflare, turn on Always Use HTTPS there instead.
 - **Sandboxing:** fcgiwrap, which runs cgit and git-http-backend, gets a systemd drop-in
   that leaves the system read-only to it except cgit's cache, with no network and no new
-  privileges (taken out again at once if cgit or clones stop answering). Both hourly
-  services are sandboxed too.
+  privileges (taken out again at once if cgit or clones stop answering). The sync, publish
+  and torrent services are sandboxed too.
 - **Requests for other names:** `tools/install-default-server.sh` makes nginx refuse any
   name it doesn't serve, the bare IP address included, before sending a certificate, so
   scanners can't tie the server's address to the domain. A name not in a `server_name`
@@ -252,7 +253,7 @@ sudo ./update.sh --ignore-anubis   # go on when Anubis has a problem, instead of
 An update pulls, reinstalls scripts, pages and settings, and swaps in new tree view pages
 over the data already built; nothing is rebuilt, and the next hourly run updates the data.
 `--refresh` also starts a full run with the tree view, timeline and contributors rebuilt
-from scratch.
+from scratch. What each update brings is in [CHANGELOG.md](CHANGELOG.md).
 
 In a terminal, a line under the output shows the step, how long it has taken and the
 command it is waiting for, so a slow step can be told from a stuck one.
@@ -693,7 +694,7 @@ fetching, unless you add `--force`, and never kills the self-update. The next ho
 still starts; `sudo systemctl stop gitreflector.timer` prevents that until you start the
 timer again. In Docker: `docker exec gitreflector gitreflector-admin kill`.
 
-The log shows `NEW`, `GONE`, `EMPTY`, `FAIL`, `WAIT` and `HEAD` (a missing default branch, repaired) lines per repo, progress every
+The log shows `NEW`, `GONE`, `EMPTY`, `FAIL`, `WAIT` and `HEAD` (a missing default branch, repaired) lines per repo, `DOWN` for a git host that hangs, progress every
 `PROGRESS_EVERY` repos, and ends each sync with a **SYNC DONE** banner, after the stats
 and feed are written: how long it took, repos checked per minute, how many were
 unchanged, updated, new, gone, failed and waiting, how much the fetches downloaded, the mirrors'
@@ -820,8 +821,9 @@ uses on what its searches find.
 > **Credit:** Repo Screening's rules and default numbers come from port-watch
 > ([github.com/4lwayz/portwatch-vi](https://github.com/4lwayz/portwatch-vi)), from its
 > scout (`scripts/scout.mjs`, `scripts/lib/pipeline.mjs` and `scripts/lib/core.mjs`). So
-> does the GitHub search source with `{since}`. Thanks to its authors. Each rule's number is a setting (see the settings table), and `0`
-turns that rule off. A repo is turned away if:
+> does the GitHub search source with `{since}`. Thanks to its authors.
+
+Each rule's number is a setting (see the settings table), and `0` turns that rule off. A repo is turned away if:
 
 - its name or description promises a download (`SCREEN_LURES`)
 - its description is on 3 or more new repos (the oldest passes), or its name is under 3 or
@@ -881,6 +883,9 @@ sudo gitreflector-admin screen [-n] [--list] [--forks] [--again]   # screen the 
 sudo gitreflector-admin unpack owner/archive [--map FILE] [--apply]   # split an archive of several projects
 sudo gitreflector-admin unpack owner/archive --remove-source --apply  # ...then delete the archive
 sudo gitreflector-admin unpack owner/archive --block-source --apply   # ...then block and delete it
+sudo gitreflector-admin token [HOST] [--add|--remove]     # Forgejo and Gitea tokens (see Install)
+sudo gitreflector-admin log [SERVICE]                     # every service in one log (see above)
+sudo gitreflector-admin kill [JOB]                        # stop the sync, or another job (see above)
 sudo gitreflector-admin config KEY VALUE                  # see Settings
 ```
 
@@ -1121,6 +1126,9 @@ histories quick; mirrors without one get it at the next sync.
   minute or more, and the host's web page didn't answer either), the host is logged as `DOWN`
   and its other repos are left for the next run, counted as waiting. Otherwise every one of
   them would hold up the sync for minutes.
+- **Default branch:** when a mirror's default branch doesn't exist, the sync points it at `main`,
+  else `master`, else the branch with the newest commit, and logs `HEAD`. Without that the repo
+  looks empty in cgit.
 - **Pull requests and wikis:** every pull request's commits are fetched as
   `refs/pull/<n>/head` where the host publishes them, and a wiki is mirrored beside its
   repo as `<repo>.wiki.git`.
@@ -1453,6 +1461,8 @@ config.env                settings, installed to /etc/gitreflector/config.env
 repos.txt                 example repo list
 categories.txt, milestones.txt, news.txt   example tree view lists
 canary-statement.txt      the warrant canary's wording
+CHANGELOG.md              what changed, by day
+AGENTS.md                 how to change git-reflector safely, for AI agents and people
 .claude/skills/scan-repos/  a skill for AI agents (and a guide for people): how to scan new repos,
                           what to block, which category fits
 bin/gitreflector-sync     hourly: fetch what changed, record events, write stats and the updates feed
@@ -1463,7 +1473,7 @@ bin/gitreflector-stats    publish run: the stats page's data (TREE_ROOT/stats/da
 bin/gitreflector-torrent  its own service, every 24h: snapshot, torrent, magnet link, torrent feed
 bin/gitreflector-backup   its own service, with BACKUP=1: the restic backup
 bin/gitreflector-add      add repos to the list
-bin/gitreflector-admin    categories, news, list check, banner, trim, blocklist, settings, log, kill
+bin/gitreflector-admin    categories, news, list check, banner, trim, blocklist, tokens, settings, log, kill
 bin/gitreflector-doctor   health check with a fix for each problem
 bin/gitreflector-links    chat links and backup places named in the mirrors' READMEs
 completions/gitreflector  tab completion in bash for the commands above, with help text
