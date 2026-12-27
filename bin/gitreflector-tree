@@ -240,7 +240,8 @@ def config():
     path = os.environ.get("GITREFLECTOR_CONFIG", "/etc/gitreflector/config.env")
     names = ["MIRROR_ROOT", "STATE_DIR", "TREE_ROOT", "TREE_ASSETS", "CGIT_URL", "TORRENT_ROOT",
              "CATEGORIES", "MILESTONES", "NEWS", "DOMAIN", "SCHEME", "ARCHIVE_ROOT",
-             "GITHUB_API", "GITHUB_TOKEN_FILE", "TREE", "TREE_JOBS"]
+             "GITHUB_API", "GITHUB_TOKEN_FILE", "TREE", "TREE_JOBS",
+             "SAVE_RELEASES", "SAVE_ISSUES", "SAVE_FORKS"]
     script = 'set -a; . "$1" >/dev/null; shift; for n; do printf "%s=%s\\0" "$n" "${!n}"; done'
     bash = shutil.which("bash") or "bash"  # by PATH: on Windows, System32 would otherwise win
     out = subprocess.run([bash, "-c", script, "config", path, *names], capture_output=True, check=True).stdout
@@ -263,6 +264,8 @@ def config():
         "news": Path(c.get("NEWS") or etc / "news.txt"),
         "moved": etc / "moved.txt",
         "archive": Path(c.get("ARCHIVE_ROOT") or "/srv/archive"),
+        # Off when it saves nothing, as on the homepage (tools/render-homepage.sh)
+        "archive_on": any((c.get(k) or "1").strip() != "0" for k in ("SAVE_RELEASES", "SAVE_ISSUES", "SAVE_FORKS")),
         "api": (c.get("GITHUB_API") or "https://api.github.com").rstrip("/"),
         "token": Path(c.get("GITHUB_TOKEN_FILE") or "/etc/gitreflector/github-token"),
     }
@@ -1557,9 +1560,10 @@ def source(cfg, name):
 
 
 def page_hash(cfg):
-    """Changes when the installed pages or scripts change (a gitreflector update)."""
-    return hashlib.sha1("".join(hashlib.sha1(source(cfg, n).read_bytes()).hexdigest()
-                                for n in (*ASSETS, *PAGES)).encode()).hexdigest()[:12]
+    """Changes when the installed pages or scripts change (a gitreflector update), or when
+    the repo archive is turned on or off (cgit's archive tab)."""
+    return hashlib.sha1(("".join(hashlib.sha1(source(cfg, n).read_bytes()).hexdigest() for n in (*ASSETS, *PAGES))
+                         + ("" if cfg["archive_on"] else "no archive")).encode()).hexdigest()[:12]
 
 
 def write_pages(cfg, dest):
@@ -1569,9 +1573,10 @@ def write_pages(cfg, dest):
     for page, folder in PAGES.items():
         html = static_page(source(cfg, page).read_text("utf-8"), BASE, ver, cfg["cgit"])
         files[f"{folder}/index.html" if folder else "index.html"] = html.encode("utf-8")
+    off = "" if cfg["archive_on"] else " data-no-archive"   # cgit.js: no archive tab
     files[CGIT_HEAD] = (f'<meta name="viewport" content="width=device-width, initial-scale=1">\n'
                         f'<link rel="stylesheet" href="{BASE}cgit.css?v={ver["cgit.css"]}">\n'
-                        f'<script src="{BASE}cgit.js?v={ver["cgit.js"]}" defer></script>\n').encode("utf-8")
+                        f'<script src="{BASE}cgit.js?v={ver["cgit.js"]}" defer{off}></script>\n').encode("utf-8")
     for name, body in files.items():
         f = dest / name
         f.parent.mkdir(parents=True, exist_ok=True)

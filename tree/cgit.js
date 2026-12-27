@@ -9,9 +9,12 @@
 //   - copy buttons beside clone addresses and a commit's hash
 //   - a sources tab on every repo: where it is mirrored from, and what its extra sources
 //     have (refs/sources/), as cgit lists only the repo's own branches and tags
+//   - an archive tab on every repo: its page in the repo archive (/archive/). Left out
+//     when the archive is off (data-no-archive on this script)
 "use strict";
 (() => {
   const here = document.currentScript?.src;   // cgit may have a cgit.js of its own on the page
+  const archiveOff = document.currentScript?.hasAttribute("data-no-archive");
   const root = document.getElementById("cgit");
   if (!root) return;
 
@@ -206,6 +209,15 @@
     tab.setAttribute("href", to.pathname + to.search);   // cgit.css marks a full address as another site's
     tab.textContent = "sources";
     if (home) home.before(tab); else tabs.at(-1).after(tab);
+    // The archive tab: the repo's releases, issues and pull requests in the repo archive.
+    // A wiki has no page there: its tab opens its repo's. On git.<domain>, nginx sends
+    // /archive/ to <domain>, and the browser keeps the #owner/repo.
+    const repo = decodeURIComponent(base).split("/").slice(-3, -1).join("/");
+    const archive = document.createElement("a");
+    archive.setAttribute("href", `/archive/#${repo.replace(/\.wiki$/, "")}`);
+    archive.textContent = "archive";
+    archive.title = "Releases, issues and pull requests saved from the git host";
+    if (!archiveOff) tab.after(archive);
     if (refs.classList.contains("active") && new URLSearchParams(location.search).get("view") === "sources") {
       refs.classList.remove("active");
       tab.classList.add("active");
@@ -218,12 +230,11 @@
         view.value = "sources";
         form.append(view);
       }
-      showSources(base, home?.href);
+      showSources(repo, base, home?.href);
     }
   }
-  async function showSources(base, home) {
+  async function showSources(repo, base, home) {
     content.replaceChildren();
-    const repo = decodeURIComponent(base).split("/").slice(-3, -1).join("/");
     let list = null, times = null;
     try {
       const r = await fetch(new URL("cgit-sources.json", here));
