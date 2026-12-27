@@ -1099,7 +1099,9 @@ it compares upstream's refs with the mirror's and fetches only when they differ,
 hour with little new takes minutes for 1000 repos. New repos are built in a hidden
 folder and moved into place when complete; damaged ones are set aside and re-created.
 Repos that use SHA-256 object ids upstream are mirrored in that format. Small packs are
-merged geometrically so the big pack is never rewritten.
+merged geometrically so the big pack is never rewritten. Each fetch also updates the mirror's
+commit-graph, git's index of commits and their parents, which makes cgit's log pages of long
+histories quick; mirrors without one get it at the next sync.
 
 - **Rewritten work:** when upstream force-pushes over a branch, deletes it or moves a
   tag, the old tip is kept as `refs/archive/<UTC time>/heads/<branch>` (or `tags/...`).
