@@ -89,6 +89,29 @@ unchanged() {
     [ -z "$head" ] || [ "$head" = "$(git --git-dir="$dir" symbolic-ref -q HEAD)" ]
 }
 
+# fix_head <dir> <name>: when a mirror's default branch (HEAD) names a branch it does not
+# have, cgit and the tree view show the repo as empty though its branches are here. Points
+# HEAD at main, else master, else the branch with the newest commit. A HEAD that works is
+# never changed, and neither is a repo with no branches. Nothing is asked of the git host.
+fix_head() {
+    local dir=$1 name=$2 was ref
+    git --git-dir="$dir" rev-parse -q --verify 'HEAD^{commit}' >/dev/null 2>&1 && return 0
+    was=$(git --git-dir="$dir" symbolic-ref -q HEAD) || return 0
+    # A branch that is there but can't be read is damage, not a wrong name: leave it
+    git --git-dir="$dir" show-ref --verify --quiet "$was" && return 0
+    for ref in refs/heads/main refs/heads/master \
+               "$(git --git-dir="$dir" for-each-ref --sort=-committerdate --count=1 --format='%(refname)' refs/heads 2>/dev/null)"; do
+        [ -n "$ref" ] && git --git-dir="$dir" show-ref --verify --quiet "$ref" || continue
+        if git --git-dir="$dir" symbolic-ref HEAD "$ref"; then
+            log "HEAD $name: its default branch ${was#refs/heads/} does not exist; now ${ref#refs/heads/}"
+        else
+            log "WARN $name: could not change its default branch to ${ref#refs/heads/}"
+        fi
+        return 0
+    done
+    return 0
+}
+
 # sync_wiki <owner> <repo> <url without .git>: mirror the repo's wiki if it has one.
 # Most repos have none; that is checked once every GONE_RECHECK_HOURS, not hourly.
 WIKI_DIR="${STATE_DIR:-/var/lib/gitreflector}/no-wiki"
@@ -996,6 +1019,9 @@ rm -f "$RESULTS"
 shopt -s nullglob
 for d in "$MIRROR_ROOT"/*/*.git; do
     [ -f "$d/HEAD" ] || continue
+    # Every mirror, wikis and repos gone upstream too: the loop above can't set a default
+    # branch for those, nor where the git host names none
+    n=${d#"$MIRROR_ROOT"/}; fix_head "$d" "${n%.git}"
     desc=$(head -n 1 "$d/description" 2>/dev/null)
     case "$d" in *.wiki.git) continue ;; esac   # wikis keep their own description
     case "$desc" in "Mirror of http"*" · "*|"Archived copy of http"*" · "*" (upstream gone)") continue ;; esac

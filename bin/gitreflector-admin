@@ -3806,7 +3806,7 @@ LOG_PROGRAMS = {"gitreflector-sync": "36", "gitreflector-tree": "35", "gitreflec
                 "gitreflector-github": "94", "gitreflector-stats": "96", "gitreflector-torrent": "95", "gitreflector-backup": "92",
                 "gitreflector-admin": "33", "gitreflector-add": "33", "update.sh": "32"}
 LOG_WORDS = {"FAIL": "1;31", "FAILED": "1;31", "BROKEN": "1;31", "STOP": "1;31", "WARN": "33", "GONE": "33",
-             "NEW": "32", "BACK": "32", "KEPT": "36", "MAIN": "36", "ALSO": "36", "SKIP": "2", "EMPTY": "2", "WAIT": "2"}
+             "NEW": "32", "BACK": "32", "KEPT": "36", "MAIN": "36", "ALSO": "36", "HEAD": "36", "SKIP": "2", "EMPTY": "2", "WAIT": "2"}
 LOG_BAD = re.compile(r"Traceback \(|(\w+\.)*\w*(Error|Exception)\b|ERROR\b|(fatal|error): |✗"
                      r"|(\[\d+/\d+\] )?[\w-]+:? +FAILED\b|\S+: (Failed with result|Main process exited)|Failed to start ")
 LOG_GOOD = re.compile(r"(sync|publish|backup) done in |\[\d+/\d+\] [\w-]+: done in |published |updated to |✓")

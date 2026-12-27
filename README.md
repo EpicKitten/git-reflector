@@ -692,7 +692,7 @@ fetching, unless you add `--force`, and never kills the self-update. The next ho
 still starts; `sudo systemctl stop gitreflector.timer` prevents that until you start the
 timer again. In Docker: `docker exec gitreflector gitreflector-admin kill`.
 
-The log shows `NEW`, `GONE`, `EMPTY`, `FAIL` and `WAIT` lines per repo, progress every
+The log shows `NEW`, `GONE`, `EMPTY`, `FAIL`, `WAIT` and `HEAD` (a missing default branch, repaired) lines per repo, progress every
 `PROGRESS_EVERY` repos, and ends each sync with a **SYNC DONE** banner, after the stats
 and feed are written: how long it took, repos checked per minute, how many were
 unchanged, updated, new, gone, failed and waiting, how much the fetches downloaded, the mirrors'
