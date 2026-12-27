@@ -621,6 +621,7 @@ already there, even an empty or commented-out one, and leaves `DOMAIN` and `SCHE
 | `GITHUB_TOKEN_FILE` | `/etc/gitreflector/github-token` | file holding a GitHub token |
 | `GITHUB_EVERY_HOURS` | `24` | how often each repo is checked, on every host |
 | `GITHUB_MAX_MINUTES` | `15` | longest a repo archive run may take |
+| `GITHUB_MAX_MEMORY_MB` | `0` | most memory it may use (MB); `0` = half of the server's. A repo that needs more is skipped |
 | `FORK_RESCUE` | `5` | forks fetched when a repo disappears (`0` = off) |
 | **Stats page** | | |
 | `STATS` | `1` | `0` = don't make the stats page's data, and leave its panel and link off the homepage; the page stays as it is |
@@ -1005,7 +1006,7 @@ sudo gitreflector-admin config KEY VALUE                  # see Settings
   archived copy if not. A project already mirrored gets only the refs it lacks, under
   `refs/imported/<archive owner>/<archive repo>/<project>/` (hidden in cgit; `git clone
   --mirror` has them). Issues and comments the repo archive lacks are added to its
-  `issues.json`, never replacing what's there. Blocked addresses are skipped. Without
+  `issues/`, never replacing what's there. Blocked addresses are skipped. Without
   `--apply` it only shows the plan; it waits for a running sync (see below), and it changes nothing
   in the archive itself, so afterwards the archive can be blocked without losing what it
   carried. Running it again only adds what's new.
@@ -1325,6 +1326,18 @@ the whole zip until it is done.
 
 Forgejo and Gitea sites are recognized by their API, which needs no token (`FORGE_TOKEN_FILE` can hold one per site). All hosts share
 the time limit, and one that is down or has had enough requests doesn't hold up the others.
+Issues and pull requests are kept in pieces, so a repo with a very long history can be updated,
+and read on the archive page, without loading all of it: `issues/list.json` names them all
+without their text, and `issues/<n>.json` holds numbers n to n+49 whole, with their comments.
+Searching looks at titles and text; from 20 MB of text on, only at titles until you ask for the
+rest. Older installs had one `issues.json` per repo. The publish run moves each into pieces by
+itself, and removes the old file once everything in it was found in them; one that is damaged is
+kept as `issues.json.damaged`, and its issues are read again.
+
+The step uses at most `GITHUB_MAX_MEMORY_MB`. A repo that needs more is skipped and named in the
+log, and one during which a run was killed goes last in the next, so one repo can't keep the
+others from being checked.
+
 A big repo's first pass reads its issues and comments in pieces, over several runs if it has
 to. Not saved: files attached to issues and comments, code review comments (GitHub's
 neither), and release entries that are only links to another site, which are listed. If
@@ -1480,6 +1493,7 @@ tools/add-keybase.sh      publish a Keybase proof for a domain
 tools/check-os.sh         stop setup early on a release too old
 tools/progress.sh         the "still running" line with a spinner under a shell script's output, in a terminal
 tools/gitreflector_progress.py  the same for the Python commands
+tools/gitreflector_issues.py    how the repo archive's issues are kept on disk (gitreflector-github, gitreflector-admin)
 tools/distro.sh           package manager helpers (apt, dnf, pacman, zypper)
 tools/selinux-fix.sh      show (and optionally allow) SELinux denials
 ```

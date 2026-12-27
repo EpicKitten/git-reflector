@@ -180,7 +180,7 @@ repos.txt, so the sync follows it if it's still up and keeps it as an archived c
 project already mirrored gets the archive's refs it lacks under
 refs/imported/<archive owner>/<archive repo>/<project>/ (cgit shows only branches and tags;
 git clone --mirror gets them). Issues and comments the repo archive lacks are added to
-<ARCHIVE_ROOT>/<owner>/<repo>/issues.json. Nothing is removed, from the archive or anywhere
+<ARCHIVE_ROOT>/<owner>/<repo>/issues/. Nothing is removed, from the archive or anywhere
 else, so once it's done the archive can be blocked without losing anything it carried.
 
 unpack --remove-source deletes the archive for good once every project is unpacked, as block
@@ -250,6 +250,7 @@ from urllib.parse import urlsplit
 sys.dont_write_bytecode = True   # no __pycache__ next to it
 sys.path += [str(Path(__file__).resolve().parent.parent / "tools"), "/usr/local/lib/gitreflector"]
 import gitreflector_progress as spin  # noqa: E402
+from gitreflector_issues import Store  # noqa: E402
 
 
 def input(prompt=""):
@@ -4113,24 +4114,20 @@ def export_items(folder, project, refs):
     return [], []
 
 
-def merge_issues(path, issues, comments):
-    """Adds to issues.json (gitreflector-github's form) the issues and comments it lacks; what
-    it already has is left as it is. Returns (items, issues added, comments added)."""
-    try:
-        saved = {i["number"]: i for i in json.loads(path.read_text("utf-8"))}
-    except (OSError, ValueError, KeyError, TypeError):
-        saved = {}
-    new_i = new_c = 0
+def merge_issues(folder, issues, comments):
+    """Adds to a repo's saved issues (in its folder in the repo archive) the issues and comments
+    they lack; what is already there is left as it is. Returns the store they are in."""
+    store = Store(folder)
     for x in issues:
-        if not isinstance(x, dict) or not isinstance(x.get("number"), int) or x["number"] in saved:
+        if not isinstance(x, dict) or not isinstance(x.get("number"), int):
             continue
-        saved[x["number"]] = {"comments": [], "number": x["number"], "title": x.get("title") or "",
-                              "state": x.get("state"), "pull": "pull_request" in x,
-                              "user": (x.get("user") or {}).get("login"),
-                              "labels": [l.get("name") for l in x.get("labels") or [] if isinstance(l, dict)],
-                              "created_at": x.get("created_at"), "updated_at": x.get("updated_at"),
-                              "closed_at": x.get("closed_at"), "body": x.get("body") or "", "html_url": x.get("html_url")}
-        new_i += 1
+        store.issue({"number": x["number"], "title": x.get("title") or "",
+                     "state": x.get("state"), "pull": "pull_request" in x,
+                     "user": (x.get("user") or {}).get("login"),
+                     "labels": [l.get("name") for l in x.get("labels") or [] if isinstance(l, dict)],
+                     "created_at": x.get("created_at"), "updated_at": x.get("updated_at"),
+                     "closed_at": x.get("closed_at"), "body": x.get("body") or "", "html_url": x.get("html_url")},
+                    only_new=True)
     for x in comments:
         if not isinstance(x, dict) or "id" not in x:
             continue
@@ -4138,15 +4135,10 @@ def merge_issues(path, issues, comments):
             num = int((x.get("issue_url") or "0").rsplit("/", 1)[-1] or 0)
         except ValueError:
             continue
-        i = saved.setdefault(num, {"number": num, "title": "", "comments": []})
-        have = {c.get("id") for c in i.setdefault("comments", [])}
-        if x["id"] in have:
-            continue
-        i["comments"].append({"id": x["id"], "user": (x.get("user") or {}).get("login"), "created_at": x.get("created_at"),
-                              "updated_at": x.get("updated_at"), "body": x.get("body") or ""})
-        i["comments"].sort(key=lambda c: c.get("created_at") or "")
-        new_c += 1
-    return sorted(saved.values(), key=lambda i: -i["number"]), new_i, new_c
+        store.comment(num, {"id": x["id"], "user": (x.get("user") or {}).get("login"), "created_at": x.get("created_at"),
+                            "updated_at": x.get("updated_at"), "body": x.get("body") or ""}, only_new=True)
+    store.close()
+    return store
 
 
 def write_new_json(path, data, like):
@@ -4322,11 +4314,11 @@ def cmd_unpack(cfg, args):
         issues, comments = export_items(src, p, refs)
         if issues or comments:
             d = cfg["archive"] / key
-            items, ni, nc = merge_issues(d / "issues.json", issues, comments)
-            if ni or nc:
-                try:
-                    write_new_json(d / "issues.json", items, cfg["archive"])
-                    chown_like(d, cfg["archive"])
+            try:
+                store = merge_issues(d, issues, comments)
+                ni, nc = store.new_issues, store.new_comments
+                chown_like(d, cfg["archive"])
+                if ni or nc:
                     state_path = cfg["state"] / "github" / "state.json"
                     try:
                         state = json.loads(state_path.read_text("utf-8"))
@@ -4334,14 +4326,14 @@ def cmd_unpack(cfg, args):
                         state = None
                     if isinstance(state, dict) and isinstance(state.get(key, {}), dict):
                         st = state.setdefault(key, {})
-                        st["summary"] = {**st.get("summary", {}), "issues": sum(not i.get("pull") for i in items),
-                                         "pulls": sum(bool(i.get("pull")) for i in items)}
+                        issue_count, pull_count = store.counts()
+                        st["summary"] = {**st.get("summary", {}), "issues": issue_count, "pulls": pull_count}
                         write_new_json(state_path, state, state_path if state_path.exists() else cfg["state"])
                     print(f"       {p} -> {key}: {plural(ni, 'issue or pull request', 'issues and pull requests')} and "
                           f"{plural(nc, 'comment', 'comments')} added to the repo archive")
-                except OSError as e:
-                    problems += 1
-                    print(f"PROBLEM  {p} -> {key}: issues not saved: {e}")
+            except (OSError, RuntimeError, ValueError) as e:
+                problems += 1
+                print(f"PROBLEM  {p} -> {key}: issues not saved: {e}")
     if added_urls:
         text = cfg["repos"].read_text("utf-8") if cfg["repos"].is_file() else ""
         with open(cfg["repos"], "a", encoding="utf-8", newline="\n") as f:
