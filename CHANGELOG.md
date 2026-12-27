@@ -16,6 +16,7 @@ never changes a value already there.
   public seed (`RADICLE_SEED`). Pages in `REPO_SOURCES` can name them too.
 - The sync's `FAIL` lines name the token that was used, by its number and line in
   `forge-tokens`, and a 429 (too many requests) without one says so.
+- `tools/add-keybase.sh <domain>` opens a text editor to paste the Keybase proof in.
 
 ## 2026-12-26
 
