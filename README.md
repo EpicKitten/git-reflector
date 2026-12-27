@@ -1114,6 +1114,10 @@ merged geometrically so the big pack is never rewritten.
   counts these repos as waiting, not failed. One answer puts it back to every hour. If no
   repo at all could be reached, this server is offline and no wait grows. To try one now:
   `sudo gitreflector-add --now URL`.
+- **Hosts that hang:** when three repos in a row on one host got only silence (each for half a
+  minute or more, and the host's web page didn't answer either), the host is logged as `DOWN`
+  and its other repos are left for the next run, counted as waiting. Otherwise every one of
+  them would hold up the sync for minutes.
 - **Pull requests and wikis:** every pull request's commits are fetched as
   `refs/pull/<n>/head` where the host publishes them, and a wiki is mirrored beside its
   repo as `<repo>.wiki.git`.
