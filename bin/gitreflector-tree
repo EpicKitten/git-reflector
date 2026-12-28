@@ -332,6 +332,32 @@ class Git:
             raise RuntimeError(f"git {args[0]}: {p.stderr.decode('utf-8', 'replace').strip()[-300:]}")
         return p.stdout.decode("utf-8", "replace")
 
+    def fields(self, *args, stdin):
+        """The NUL-ended fields of git's output, one at a time as git writes them: for output
+        too big to hold in memory all at once."""
+        cmd = ["git", "--git-dir", str(self.path), "-c", "core.quotePath=false", "-c", "gc.auto=0", "-c", "core.longpaths=true", *args]
+        with tempfile.TemporaryFile() as asked, tempfile.TemporaryFile() as err:
+            asked.write(stdin.encode())
+            asked.seek(0)
+            with subprocess.Popen(cmd, env=ENV, stdin=asked, stdout=subprocess.PIPE, stderr=err) as p:
+                timer = threading.Timer(3600, p.kill)
+                timer.start()
+                try:
+                    rest = b""
+                    while chunk := p.stdout.read(1 << 20):
+                        *whole, rest = (rest + chunk).split(b"\0")
+                        for f in whole:
+                            yield f.decode("utf-8", "replace")
+                    yield rest.decode("utf-8", "replace")
+                except BaseException:
+                    p.kill()
+                    raise
+                finally:
+                    timer.cancel()
+            if p.returncode:
+                err.seek(0)
+                raise RuntimeError(f"git {args[0]}: {err.read().decode('utf-8', 'replace').strip()[-300:]}")
+
     def ok(self, *args):
         return subprocess.run(["git", "--git-dir", str(self.path), "-c", "core.longpaths=true", *args], env=ENV, capture_output=True).returncode == 0
 
@@ -1027,14 +1053,18 @@ def duplicates(commits, at, groups, tip_of):
     return out
 
 
-def read_commits(git, tips):
-    f = git("log", "-z", "--date-order", "--no-show-signature", "--stdin",
-            "--format=tformat:%H%x00%P%x00%an%x00%ct%x00%cn%x00%at%x00%s%x00%B", stdin=tips).split("\0")
+def read_commits(git, tips, have=()):
+    """Every commit reachable from `tips`. The messages of the commits in `have` are left
+    out: the last build saved them. On a big site they would not all fit in memory, so git's
+    output is taken a field at a time, and repeated hashes and names are kept once."""
+    f = git.fields("log", "-z", "--date-order", "--no-show-signature", "--stdin",
+                   "--format=tformat:%H%x00%P%x00%an%x00%ct%x00%cn%x00%at%x00%s%x00%B", stdin=tips)
     out = []
-    for i in range(0, len(f) - 7, 8):
-        out.append({"h": f[i].lstrip("\n"), "p": f[i + 1].split(), "an": clean(f[i + 2]), "ct": int(f[i + 3] or 0),
-                    "cn": clean(f[i + 4]), "at": int(f[i + 5] or 0), "s": clean(f[i + 6])[:300],
-                    "b": clean(f[i + 7]).strip()[:MAX_BODY]})
+    for h, parents, an, ct, cn, at, subject, body in zip(*[f] * 8):
+        h = sys.intern(h.lstrip("\n"))
+        out.append({"h": h, "p": [sys.intern(p) for p in parents.split()], "an": sys.intern(clean(an)),
+                    "ct": int(ct or 0), "cn": sys.intern(clean(cn)), "at": int(at or 0), "s": clean(subject)[:300],
+                    "b": "" if h in have else clean(body).strip()[:MAX_BODY]})
     return out
 
 
@@ -1334,7 +1364,7 @@ def forget_skipped(work, cached):
     except OSError:
         return
     for h in again:
-        cached.pop(h, None)
+        cached.discard(h)
     try:
         d = json.loads((work / "linestats.json").read_text("utf-8"))
         d["commits"] = {h: v for h, v in d["commits"].items() if h not in again}
@@ -1508,15 +1538,35 @@ def refresh_icons(cfg):
     os.chmod(f, 0o644)
 
 
+def read_shard(path):
+    """One data/d/ file of the last build, {commit: details}; {} when it can't be read."""
+    try:
+        return json.loads(path.read_text("utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
 def old_shards(out):
-    """Per-commit details from the last build: they never change, so they are reused."""
-    have = {}
+    """The commits whose details the last build saved: they never change, so they are reused.
+    Only their ids are kept here; write_shards reads the details again, a file at a time."""
+    have = set()
     for f in (out / "data" / "d").glob("*.json"):
-        try:
-            have.update(json.loads(f.read_text("utf-8")))
-        except (OSError, ValueError):
-            pass
+        have.update(read_shard(f))
     return have
+
+
+def write_shards(dest, out, commits, cached, files):
+    """data/d/: each commit's details, a file per first two digits of its id. One file at a
+    time, so only its commits' old and new details are in memory."""
+    shards = {}
+    for c in commits:
+        shards.setdefault(c["h"][:2], []).append(c)
+    for k, group in shards.items():
+        old = read_shard(out / "data" / "d" / f"{k}.json")
+        write_json(dest / f"{k}.json", {
+            c["h"]: old[c["h"]] if c["h"] in cached else
+            [c["at"], c["cn"], c["ct"], c["b"], *files.get(c["h"], [0, 0, 0, []])]
+            for c in group})
 
 
 # --- Writing ------------------------------------------------------------------
@@ -1670,13 +1720,12 @@ def build(cfg, force=False):
         return 0
 
     phase("listing every commit (git log)")
-    commits = read_commits(git, tips)
-    at = {c["h"]: i for i, c in enumerate(commits)}
-    oids = [c["h"] for c in commits]
-    phase(f"loading the last build's details of {len(commits)} commits")
     cached = old_shards(cfg["out"])
     if force:
         forget_skipped(cfg["work"], cached)
+    commits = read_commits(git, tips, cached)
+    at = {c["h"]: i for i, c in enumerate(commits)}
+    oids = [c["h"] for c in commits]
     home = homes(mirrors, {r: [e["oid"] for e in branches[r] + archived[r]] for r in names}, commits, at)
     reading = time.time()
     new_oids = [h for h in oids if h not in cached]
@@ -1789,15 +1838,7 @@ def build(cfg, force=False):
     write_json(new / "data" / "icons.json", icons)
     for mode, events in cross.items():
         write_json(new / "data" / f"cross-{mode}.json", {"fp": fp, "events": events})
-    shards = {}
-    for c in commits:
-        if c["h"] in cached:
-            shards.setdefault(c["h"][:2], {})[c["h"]] = cached[c["h"]]
-        else:
-            n = files.get(c["h"], [0, 0, 0, []])
-            shards.setdefault(c["h"][:2], {})[c["h"]] = [c["at"], c["cn"], c["ct"], c["b"], *n]
-    for k, v in shards.items():
-        write_json(new / "data" / "d" / f"{k}.json", v)
+    write_shards(new / "data" / "d", out, commits, cached, files)
     write_json(new / "data" / "moved.json", read_moved(cfg["moved"]))
     write_pages(cfg, new)
     # meta.json last: the pages read it first, and it names the build the other files belong to.
