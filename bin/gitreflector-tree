@@ -59,7 +59,9 @@ import urllib.request
 from collections import Counter
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import datetime, timezone
+from itertools import islice
 from pathlib import Path
+from types import GeneratorType
 from urllib.parse import quote, urlsplit
 
 # The line with a spinner that shows, in a terminal, that a long step is still going
@@ -70,6 +72,7 @@ import gitreflector_progress as spin  # noqa: E402
 ENV = {**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0", "GIT_NO_LAZY_FETCH": "1",
        "GIT_CONFIG_NOSYSTEM": "1", "LC_ALL": "C"}
 MAX_FILES, MAX_BODY = 300, 20_000
+JSON_CHUNK = 1000   # list and dict items turned into JSON at once (write_json)
 # Reading what commits changed: commits per git log (saved after each), how many run at once
 # (TREE_JOBS), seconds git may spend on one commit, and seconds one run reads for: less than
 # the publish service may take (TimeoutStartSec), so the stats after it are still written
@@ -1571,9 +1574,43 @@ def write_shards(dest, out, commits, cached, files):
 
 # --- Writing ------------------------------------------------------------------
 
+def to_json(obj):
+    return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
+
+
+def write_items(f, value):
+    """Writes value as JSON. A list (or a generator of its items) or a dict is written
+    JSON_CHUNK items at a time."""
+    if isinstance(value, dict):
+        items, make, ends = iter(value.items()), dict, "{}"
+    elif isinstance(value, (list, tuple, GeneratorType)):
+        items, make, ends = iter(value), list, "[]"
+    else:
+        f.write(to_json(value))
+        return
+    f.write(ends[0])
+    sep = ""
+    while chunk := make(islice(items, JSON_CHUNK)):
+        f.write(sep + to_json(chunk)[1:-1])
+        sep = ","
+    f.write(ends[1])
+
+
 def write_json(path, obj):
+    """The same file as json.dumps of obj, without ever holding all of it as one string:
+    on a big site that takes several times the memory of the file. The values of a dict
+    (its keys are strings) are written in pieces too."""
     tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(obj, ensure_ascii=False, separators=(",", ":")), "utf-8", newline="\n")
+    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+        if isinstance(obj, dict):
+            sep = "{"
+            for k, v in obj.items():
+                f.write(f"{sep}{to_json(k)}:")
+                write_items(f, v)
+                sep = ","
+            f.write("}" if obj else "{}")
+        else:
+            write_items(f, obj)
     os.replace(tmp, path)
 
 
@@ -1740,8 +1777,8 @@ def build(cfg, force=False):
     icons = bot_icons(cfg, bots)
 
     authors = {}
-    rows = [[c["h"], [at[p] for p in c["p"] if p in at], authors.setdefault(c["an"], len(authors)), c["ct"], c["s"]]
-            for c in commits]
+    for c in commits:
+        authors.setdefault(c["an"], len(authors))
     ref_rows = [[e["kind"], i, clean(e["name"]), at[e["oid"]]] for i, r in enumerate(names) for e in by_repo[r]
                 if e["oid"] in at]
     gone = {d["repo"] for d in died}
@@ -1824,8 +1861,10 @@ def build(cfg, force=False):
             if r["name"] in placed:
                 r["auto"] = placed[r["name"]]
 
+    # A row per commit, made as it is written: on a big site the lists would take much memory
+    rows = ([c["h"], [at[p] for p in c["p"] if p in at], authors[c["an"]], c["ct"], c["s"]] for c in commits)
     data = {"repos": names, "authors": list(authors), "refs": ref_rows, "commits": rows, "copies": groups}
-    lines = {"people": folks, "commits": [[who[h], *stats[h][:2]] for h in oids]}
+    lines = {"people": folks, "commits": ([who[h], *stats[h][:2]] for h in oids)}
 
     phase("writing the data and pages")
     out = cfg["out"]
