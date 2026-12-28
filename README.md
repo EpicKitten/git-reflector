@@ -595,6 +595,7 @@ already there, even an empty or commented-out one, and leaves `DOMAIN` and `SCHE
 | `TRIM_EACH_HOST` | `1` | `trim`, `trim --auto` and `gitreflector-add --trim` keep the best copy fetched from each git host, so the work is still fetched if one host fails; `0` = copies on other hosts are retired too, as `trim --any-host` |
 | **Sync** | | |
 | `SYNC_JOBS` | `8` | repos checked and fetched at once (and read at once by the stats step and by trim) |
+| `SYNC_SHUFFLE` | `0` | `1` = sync the repos in a new random order each time, so a sync that is cut short doesn't always miss the end of the list; `0` = in the list's order |
 | `CHECK_FIRST` | `1` | ask the host for a repo's refs first (`git ls-remote`) and fetch only when they differ; `0` = fetch every repo every time |
 | `SKIP_EMPTY` | `1` | don't mirror a new repo with no branches or tags upstream; it is asked again every `GONE_RECHECK_HOURS` (existing mirrors are never affected) |
 | `FETCH_PULLS` | `1` | also fetch every pull request's commits (`refs/pull/<n>/head`) |
