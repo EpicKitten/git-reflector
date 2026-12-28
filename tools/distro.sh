@@ -12,6 +12,7 @@
 #   pygments, markdown  (Python's Pygments and Python-Markdown, for cgit's filters)
 #   transmission  (the daemon and transmission-remote)
 #   certbot       (with its nginx plugin)
+#   certbot-cloudflare  (certbot's Cloudflare DNS plugin)
 #   semanage      (SELinux tools: semanage, audit2allow)
 
 PKG=""
@@ -38,6 +39,8 @@ pkg_names() {
         pacman:certbot) echo certbot certbot-nginx ;;
         zypper:certbot) echo python3-certbot python3-certbot-nginx ;;
         *:certbot) echo certbot python3-certbot-nginx ;;
+        pacman:certbot-cloudflare) echo certbot-dns-cloudflare ;;
+        *:certbot-cloudflare) echo python3-certbot-dns-cloudflare ;;
         pacman:semanage) echo "" ;;   # Arch has no SELinux packages in its own repos
         *:semanage) echo policycoreutils-python-utils ;;
         *) echo "$1" ;;

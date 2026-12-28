@@ -9,6 +9,12 @@ something from its operator. Settings are explained in the
 [README](README.md#settings). Every update adds the ones your `config.env` lacks, and
 never changes a value already there.
 
+## 2026-12-28
+
+### Added
+- `tools/split-domains.sh --certbot` gets the certificates a domain lacks from Let's Encrypt,
+  verified through Cloudflare's DNS (it asks once for an API token).
+
 ## 2026-12-27
 
 ### Added

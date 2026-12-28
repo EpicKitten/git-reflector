@@ -369,6 +369,12 @@ For each domain, first:
    until you run the script again. With `SCHEME=http` and no certificate for any domain,
    the links are plain HTTP too.
 
+   Or add `--certbot` and the script gets the missing ones: Let's Encrypt certificates,
+   verified through Cloudflare's DNS, so they work behind Cloudflare's proxy. It installs
+   certbot and its Cloudflare plugin if needed, and asks once for an API token with
+   Zone:DNS:Edit on those zones, kept in `/etc/gitreflector/cloudflare.ini` (root only).
+   certbot renews them with it. (certbot can't make Cloudflare origin certificates.)
+
 Then, main domain first:
 
 ```sh
