@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The publish run (gitreflector-publish.service, started when each hourly sync ends):
 #   1. gitreflector-github   save releases, issues and repo info from the git hosts (the repo archive)
-#   2. gitreflector-tree     build the tree view, timeline and contributors pages (not with TREE=0)
+#   2. gitreflector-tree     build the tree view, timeline and contributors pages (not with all three off)
 #   3. gitreflector-stats    write the stats page's data (not with STATS=0)
 # in that order. Each step logs a line as it starts and as it ends (how long it took, and
 # its own last line), and a PUBLISH DONE banner with every step's result comes last, so
@@ -40,9 +40,9 @@ esac
 TORRENT_UNIT=gitreflector-torrent.service
 steps=(github)
 CONFIG=${GITREFLECTOR_CONFIG:-/etc/gitreflector/config.env}
-# TREE=0: no tree view. STATS=0: no stats. TORRENT=0: no torrent.
+# TREE, TIMELINE and CONTRIBUTORS all 0: no tree build. STATS=0: no stats. TORRENT=0: no torrent.
 on() { [ "$( (. "$CONFIG" >/dev/null 2>&1; printf '%s' "${!1:-1}") )" != 0 ]; }
-if on TREE; then steps+=(tree); fi
+if on TREE || on TIMELINE || on CONTRIBUTORS; then steps+=(tree); fi
 if on STATS; then steps+=(stats); fi
 [ "$(systemctl show -p LoadState --value "$TORRENT_UNIT" 2>/dev/null)" = loaded ] || ! on TORRENT || steps+=(torrent)
 declare -A what=(

@@ -170,7 +170,7 @@ if [ "$quick" = 1 ]; then
     in_place "homepage" "$HOME_ROOT/index.html"
     in_place "archive and stats pages" "$ARCHIVE_ROOT"/{index.html,archive.js} "$TREE_ROOT"/stats/{index.html,stats.js,stats.css}
     if [ "$in_docker" = 0 ]; then
-        in_place "templates" /usr/local/share/gitreflector/{config.env,tools/render-homepage.sh,web/index.html,web/index-multi.html,tree/app.js,contributors/index.html}
+        in_place "templates" /usr/local/share/gitreflector/{config.env,tools/render-homepage.sh,web/index.html,web/index-multi.html,tree/app.js,timeline/index.html,contributors/index.html}
         fix="$fix; if that doesn't bring it back, re-run setup"   # updates edit most of these, but don't create them
         in_place "systemd units" /etc/systemd/system/gitreflector{.service,.timer,-publish.service,-torrent.service,-update.service}
     fi
@@ -216,7 +216,8 @@ if [ -r "$page" ]; then
     # What is turned off has no card and no links there (tools/render-homepage.sh)
     archive_on=1
     [ "${SAVE_RELEASES:-1}${SAVE_ISSUES:-1}${SAVE_FORKS:-1}" != 000 ] || archive_on=0
-    for part in "TREE ${TREE:-1} /tree/" "STATS ${STATS:-1} /stats/" "TORRENT ${TORRENT:-1} /torrents/latest.torrent" \
+    for part in "TREE ${TREE:-1} /tree/" "TIMELINE ${TIMELINE:-1} /timeline/" \
+                "CONTRIBUTORS ${CONTRIBUTORS:-1} /contributors/" "STATS ${STATS:-1} /stats/" "TORRENT ${TORRENT:-1} /torrents/latest.torrent" \
                 "SAVE_* $archive_on /archive/"; do
         read -r pname pon phref <<<"$part"
         shown=1; grep -qF "href=\"$phref\"" "$page" || shown=0
@@ -299,7 +300,7 @@ done
 if [ "$in_docker" = 0 ]; then
     share=/usr/local/share/gitreflector
     gone_=""
-    for f in config.env tools/render-homepage.sh web/index.html web/index-multi.html tree/app.js contributors/index.html; do
+    for f in config.env tools/render-homepage.sh web/index.html web/index-multi.html tree/app.js timeline/index.html contributors/index.html; do
         [ -e "$share/$f" ] || gone_="$gone_ $share/$f"
     done
     if [ -n "$gone_" ]; then warn "missing:$gone_ (gitreflector-admin config and the tree view use them)" "run update.sh"
@@ -628,10 +629,13 @@ elif [ -r "$stats" ]; then
     warn "no $status yet, so the homepage's sync panel is empty" "the next sync writes it"
 fi
 meta="$TREE_ROOT/data/meta.json"
-if [ "${TREE:-1}" = 0 ]; then
-    ok "tree view off (TREE=0)"
+tree_off=""
+for v in TREE TIMELINE CONTRIBUTORS; do [ "${!v:-1}" != 0 ] || tree_off+=" $v=0"; done
+if [ "${TREE:-1}" = 0 ] && [ "${TIMELINE:-1}" = 0 ] && [ "${CONTRIBUTORS:-1}" = 0 ]; then
+    ok "tree view, timeline and contributors off:$tree_off"
 elif [ -r "$meta" ]; then
-    ok "tree view built ($(ago "$(age_of "$meta")") ago; rebuilt only when something changes)"
+    [ -z "$tree_off" ] || info "off:$tree_off"
+    ok "tree view data built ($(ago "$(age_of "$meta")") ago; rebuilt only when something changes)"
     # Repos whose main branch is the same as, or contained in, another's (copied commits count as
     # the same commit). Only a note: whether to keep them in repos.txt is up to you.
     dups=$(python3 - "$meta" 2>/dev/null <<'PY'

@@ -104,7 +104,8 @@ function personRow(p, top) {
   const projects = el("div", { className: "projects", title: repos.join("\n") },
     ...repos.slice(0, 4).map((r) => el("span", {}, dot(r), short(r))), repos.length > 4 ? `+${repos.length - 4}` : null);
   return el("tr", {}, el("td", { className: "num rank" }, fmt(p.rank)),
-    el("td", {}, p.bot ? botIcon(p.name) : null, el("a", { href: `${LIST_URL}?${search}`, title: "Search for this name on the list page" }, p.name), p.bot ? " (bot)" : null, projects),
+    el("td", {}, p.bot ? botIcon(p.name) : null, OFF.includes("tree") ? p.name
+      : el("a", { href: `${LIST_URL}?${search}`, title: "Search for this name on the list page" }, p.name), p.bot ? " (bot)" : null, projects),
     el("td", { className: "num" }, fmt(p.total), bar),
     el("td", { className: "num plus" }, `+${fmt(p.add)}`), el("td", { className: "num minus" }, `−${fmt(p.del)}`),
     el("td", { className: "num" }, `${p.net < 0 ? "−" : "+"}${fmt(Math.abs(p.net))}`),

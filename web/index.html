@@ -206,14 +206,18 @@
         <a class="btn" href="/tree/graph/"><span class="emo" aria-hidden="true">🌳</span> Full tree</a>
       </div>
     </div>
+    <!-- @/TREE@ -->
 
+    <!-- @TIMELINE@ (left out with TIMELINE=0) -->
     <div class="card">
       <h2>Timeline</h2>
       <p>The commits of every project played back over time, with the moments that mattered marked along the way.</p>
       <div class="stat" id="timeline-stat">&nbsp;</div>
       <div class="actions"><a class="btn primary" href="/timeline/"><span class="emo" aria-hidden="true">⏱️</span> Open timeline</a></div>
     </div>
+    <!-- @/TIMELINE@ -->
 
+    <!-- @CONTRIBUTORS@ (left out with CONTRIBUTORS=0) -->
     <div class="card">
       <h2>Contributors</h2>
       <p>Who wrote how many lines, across all projects or one, for any period. Bots and bulk commits can be left out.</p>
@@ -221,7 +225,7 @@
       <div class="tops" id="people-top" hidden></div>
       <div class="actions"><a class="btn primary" href="/contributors/"><span class="emo" aria-hidden="true">👥</span> Open contributors</a></div>
     </div>
-    <!-- @/TREE@ -->
+    <!-- @/CONTRIBUTORS@ -->
 
     <!-- @STATS@ (left out with STATS=0) -->
     <div class="card">
@@ -294,9 +298,13 @@
         <a href="/repos/">Repositories</a>
         <!-- @TREE@ -->
         <a href="/tree/">Tree view</a>
-        <a href="/timeline/">Timeline</a>
-        <a href="/contributors/">Contributors</a>
         <!-- @/TREE@ -->
+        <!-- @TIMELINE@ -->
+        <a href="/timeline/">Timeline</a>
+        <!-- @/TIMELINE@ -->
+        <!-- @CONTRIBUTORS@ -->
+        <a href="/contributors/">Contributors</a>
+        <!-- @/CONTRIBUTORS@ -->
         <!-- @ARCHIVE@ -->
         <a href="/archive/">Repo archive</a>
         <!-- @/ARCHIVE@ -->
@@ -548,31 +556,36 @@
   });
 
   // Tree view: how many projects and commits it shows, from its last hourly build
-  // (no card for it with TREE=0)
-  if (document.getElementById("tree-stat")) text("/tree/data/meta.json").then(function (t) {
+  // (the tree view, timeline and contributors cards can each be left out)
+  if (document.querySelector("#tree-stat, #timeline-stat, #people-stat")) text("/tree/data/meta.json").then(function (t) {
     var meta = JSON.parse(t), el = document.getElementById("tree-stat");
-    var archived = meta.repos.reduce(function (n, r) { return n + (r.archived || 0); }, 0);
-    el.textContent = "";
-    var b = document.createElement("b"); b.textContent = meta.repos.length.toLocaleString();
-    el.append(b, " projects");
-    if (archived) el.append(" · " + archived.toLocaleString() + " rewritten versions kept");
-    var built = new Date(meta.checked * 1000);
-    el.append(" · updated ", bold(ago(built)));
-    el.title = "Built " + stamp(built) + ", after each sync";
-    var marks = (meta.milestones || []).length, tl = document.getElementById("timeline-stat");
-    tl.textContent = "";
-    tl.append(bold(meta.repos.length.toLocaleString()), " projects");
-    if (marks) tl.append(" · ", bold(marks.toLocaleString()), " milestone" + (marks === 1 ? "" : "s"));
-    // News from news.txt, with how many are good, bad and neutral on hover
-    var news = meta.news || [];
-    if (news.length) {
-      var tones = { good: 0, bad: 0, neutral: 0 };
-      news.forEach(function (n) { tones[n.tone in tones ? n.tone : "neutral"]++; });
-      tl.append(" · ", bold(news.length.toLocaleString()), " news item" + (news.length === 1 ? "" : "s"));
-      tl.title = "News: " + tones.good + " good, " + tones.bad + " bad, " + tones.neutral + " neutral";
+    var tl = document.getElementById("timeline-stat"), pe = document.getElementById("people-stat");
+    if (el) {
+      var archived = meta.repos.reduce(function (n, r) { return n + (r.archived || 0); }, 0);
+      el.textContent = "";
+      var b = document.createElement("b"); b.textContent = meta.repos.length.toLocaleString();
+      el.append(b, " projects");
+      if (archived) el.append(" · " + archived.toLocaleString() + " rewritten versions kept");
+      var built = new Date(meta.checked * 1000);
+      el.append(" · updated ", bold(ago(built)));
+      el.title = "Built " + stamp(built) + ", after each sync";
     }
+    if (tl) {
+      var marks = (meta.milestones || []).length;
+      tl.textContent = "";
+      tl.append(bold(meta.repos.length.toLocaleString()), " projects");
+      if (marks) tl.append(" · ", bold(marks.toLocaleString()), " milestone" + (marks === 1 ? "" : "s"));
+      // News from news.txt, with how many are good, bad and neutral on hover
+      var news = meta.news || [];
+      if (news.length) {
+        var tones = { good: 0, bad: 0, neutral: 0 };
+        news.forEach(function (n) { tones[n.tone in tones ? n.tone : "neutral"]++; });
+        tl.append(" · ", bold(news.length.toLocaleString()), " news item" + (news.length === 1 ? "" : "s"));
+        tl.title = "News: " + tones.good + " good, " + tones.bad + " bad, " + tones.neutral + " neutral";
+      }
+    }
+    if (!pe) return;
     if (meta.contributors != null) {
-      var pe = document.getElementById("people-stat");
       pe.textContent = "";
       pe.append(bold(meta.contributors.toLocaleString()), " contributors");
     }

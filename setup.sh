@@ -144,8 +144,9 @@ bash tools/install-page.sh 644 "$ARCHIVE_ROOT" archive/index.html archive/archiv
 install -d -o gitreflector -g gitreflector -m 2775 "$TREE_ROOT/stats"
 bash tools/install-page.sh 644 "$TREE_ROOT/stats" stats/index.html stats/stats.js stats/stats.css
 # Tree view, timeline and contributors pages; gitreflector-tree copies them into $TREE_ROOT with the data
-install -d /usr/local/share/gitreflector/tree /usr/local/share/gitreflector/contributors
+install -d /usr/local/share/gitreflector/{tree,timeline,contributors}
 install -m 644 tree/* /usr/local/share/gitreflector/tree/
+install -m 644 timeline/* /usr/local/share/gitreflector/timeline/
 install -m 644 contributors/* /usr/local/share/gitreflector/contributors/
 # The repository's settings, with their comments: gitreflector-admin config reads them
 install -m 644 config.env /usr/local/share/gitreflector/config.env
@@ -157,6 +158,8 @@ for f in categories.txt milestones.txt news.txt; do [ -e "/etc/gitreflector/$f" 
 # Until the first build finishes, every page shows "being built" instead of a 403/404
 for d in "" graph timeline contributors; do
     [ -e "$TREE_ROOT/$d/index.html" ] && continue
+    case $d in timeline) on=${TIMELINE:-1} ;; contributors) on=${CONTRIBUTORS:-1} ;; *) on=${TREE:-1} ;; esac
+    [ "$on" != 0 ] || continue
     install -d -o gitreflector -g gitreflector -m 2775 "$TREE_ROOT/$d"
     install -m 644 -o gitreflector -g gitreflector tree/building.html "$TREE_ROOT/$d/index.html"
 done

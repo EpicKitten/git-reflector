@@ -559,6 +559,7 @@ function markAt(e) {
   return best;
 }
 function listUrl(c) {
+  if (OFF.includes("tree")) return commitUrl(c.r, c.h);   // no list page to open it in
   return `${LIST_URL}?${new URLSearchParams({ repos: opts.repos.join(","), mode: opts.mode, commit: c.h, project: c.r })}`;
 }
 strip.addEventListener("pointermove", (e) => {

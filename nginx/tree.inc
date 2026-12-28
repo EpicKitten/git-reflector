@@ -30,6 +30,8 @@ location ^~ /timeline/ {
     alias @TREE_ROOT@/timeline/;
     index index.html;
     charset utf-8;
+    gzip on;
+    gzip_types application/javascript text/css;
     add_header Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" always;
     add_header X-Content-Type-Options nosniff always;
     include /etc/nginx/gitreflector-hsts.inc;
