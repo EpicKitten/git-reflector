@@ -14,6 +14,7 @@ never changes a value already there.
 ### Added
 - `tools/split-domains.sh --certbot` gets the certificates a domain lacks from Let's Encrypt,
   verified through Cloudflare's DNS (it asks once for an API token).
+- `tools/split-domains.sh --add <domain>` adds a domain without listing the ones already there.
 
 ## 2026-12-27
 
