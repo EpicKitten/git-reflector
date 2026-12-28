@@ -164,6 +164,7 @@ find_cert() {
         found+=("/etc/letsencrypt/live/$d/fullchain.pem|/etc/letsencrypt/live/$d/privkey.pem")
     use=${found[0]:-}
     for c in "${found[@]}"; do covers "${c%%|*}" "$d" && { use=$c; break; }; done
+    return 0   # none covering both is warned about below, not a reason to stop here
 }
 # has_plugin: true if certbot is here, with its Cloudflare DNS plugin
 has_plugin() { command -v certbot >/dev/null && certbot plugins 2>/dev/null | grep -q dns-cloudflare; }
@@ -192,6 +193,7 @@ certbot_ready() {
     for t in certbot.timer certbot-renew.timer snap.certbot.renew.timer; do
         systemctl enable --now "$t" >/dev/null 2>&1 && break
     done
+    return 0   # no timer by these names is fine
 }
 # get_cert <domain>: a certificate for <domain> and git.<domain>
 get_cert() {
