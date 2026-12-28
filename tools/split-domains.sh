@@ -15,6 +15,13 @@
 # (/etc/letsencrypt/live/<domain>/), and for the FIRST domain the one already in your
 # nginx config. The first of them that covers both names wins.
 #
+# Or let this script get them: --certbot asks Let's Encrypt (with certbot) for every
+# domain that has no certificate covering both names. Cloudflare's DNS proves the domain
+# is yours, so it works behind Cloudflare's proxy. It needs an API token with Zone:DNS:Edit
+# on those zones, asked for once and kept in /etc/gitreflector/cloudflare.ini. These are
+# not Cloudflare origin certificates: certbot can't make those.
+#   sudo tools/split-domains.sh example.com example.org --certbot
+#
 # No certificate for a domain yet? --no-cert <domain> makes every other change, and
 # serves that domain (and git.<domain>) over plain HTTP until you run this again
 # without it. Set that zone's Cloudflare SSL/TLS mode to Flexible meanwhile:
@@ -26,16 +33,17 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."   # repo root
 [ "$(id -u)" -eq 0 ] || { echo "run as root"; exit 1; }
-domains=() nocert=()
+domains=() nocert=() certbot=0
 while [ $# -gt 0 ]; do
     case $1 in
         --no-cert) [ $# -ge 2 ] || { echo "ERROR: --no-cert needs a domain"; exit 1; }; nocert+=("$2"); shift 2 ;;
+        --certbot) certbot=1; shift ;;
         -*) echo "ERROR: unknown option $1"; exit 1 ;;
         *) domains+=("$1"); shift ;;
     esac
 done
 set -- "${domains[@]}"
-[ $# -ge 1 ] || { echo "usage: $0 <domain>... [--no-cert <domain>]... (every domain, the main one first)"; exit 1; }
+[ $# -ge 1 ] || { echo "usage: $0 <domain>... [--certbot] [--no-cert <domain>]... (every domain, the main one first)"; exit 1; }
 # no_cert <domain>: true if it was named with --no-cert
 no_cert() { local n; for n in "${nocert[@]}"; do [ "$n" = "$1" ] && return 0; done; return 1; }
 for n in "${nocert[@]}"; do
@@ -116,25 +124,79 @@ covers() {
         [[ "$sans" == *"DNS:$name,"* || ( "$name" == git.* && "$sans" == *"DNS:*.$2,"* ) ]] || return 1
     done
 }
+CF_INI=/etc/gitreflector/cloudflare.ini
+# find_cert <domain> <main domain>: sets use to "certificate|key", or to nothing. Of those
+# found, in order (the domain's own files, the one nginx has now, certbot's), the first
+# that covers both names, else the first
+find_cert() {
+    local d=$1 c found=()
+    [ -f "/etc/pki/tls/certs/$d.pem" ] && [ -f "/etc/pki/tls/private/$d.key" ] &&
+        found+=("/etc/pki/tls/certs/$d.pem|/etc/pki/tls/private/$d.key")
+    [ "$d" = "$2" ] && [ -n "$OLD_CERT" ] && [ -n "$OLD_KEY" ] && found+=("$OLD_CERT|$OLD_KEY")
+    [ -f "/etc/letsencrypt/live/$d/fullchain.pem" ] && [ -f "/etc/letsencrypt/live/$d/privkey.pem" ] &&
+        found+=("/etc/letsencrypt/live/$d/fullchain.pem|/etc/letsencrypt/live/$d/privkey.pem")
+    use=${found[0]:-}
+    for c in "${found[@]}"; do covers "${c%%|*}" "$d" && { use=$c; break; }; done
+}
+# has_plugin: true if certbot is here, with its Cloudflare DNS plugin
+has_plugin() { command -v certbot >/dev/null && certbot plugins 2>/dev/null | grep -q dns-cloudflare; }
+# certbot_ready: install certbot and ask for the Cloudflare token, where either is missing
+certbot_ready() {
+    local token t
+    if ! has_plugin; then
+        echo "    Installing certbot and its Cloudflare plugin"
+        # shellcheck source=tools/distro.sh
+        . tools/distro.sh
+        pkg_install certbot certbot-cloudflare || true
+        has_plugin || { echo "ERROR: certbot's Cloudflare plugin is missing: $(pkg_hint certbot certbot-cloudflare)"; return 1; }
+    fi
+    if [ ! -s "$CF_INI" ]; then
+        [ -t 0 ] || { echo "ERROR: put this line in $CF_INI: dns_cloudflare_api_token = <token>"; return 1; }
+        progress_stop
+        echo "    Cloudflare API token: dash.cloudflare.com > My Profile > API Tokens > Create Token,"
+        echo "    template \"Edit zone DNS\", for every domain given here."
+        read -rsp "    Token (not shown): " token; echo
+        [[ "$token" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "ERROR: that doesn't look like an API token"; return 1; }
+        (umask 077; echo "dns_cloudflare_api_token = $token" > "$CF_INI") || return 1
+        progress_start
+    fi
+    chmod 600 "$CF_INI"
+    # certbot renews on its own, once its timer is on (the name differs between systems)
+    for t in certbot.timer certbot-renew.timer snap.certbot.renew.timer; do
+        systemctl enable --now "$t" >/dev/null 2>&1 && break
+    done
+}
+# get_cert <domain>: a certificate for <domain> and git.<domain>
+get_cert() {
+    local rc=0
+    echo "    certbot  $1: asking for a certificate for $1 and git.$1"
+    progress_stop   # certbot may ask questions (email, terms)
+    certbot certonly --dns-cloudflare --dns-cloudflare-credentials "$CF_INI" \
+        --dns-cloudflare-propagation-seconds 30 --cert-name "$1" -d "$1" -d "git.$1" \
+        --deploy-hook "systemctl reload nginx" || rc=1
+    progress_start
+    [ "$rc" = 0 ] || echo "!!  certbot failed for $1 (above)"
+    return $rc
+}
+ready=0
 for d in "$@"; do
     if no_cert "$d"; then
         echo "    NO CERT  $d: served over plain HTTP for now (Cloudflare SSL/TLS: Flexible);"
         echo "             add the certificate, then run this again without --no-cert $d"
         continue
     fi
-    # Those found, in order: the domain's own files, the one nginx has now, certbot's
-    found=()
-    [ -f "/etc/pki/tls/certs/$d.pem" ] && [ -f "/etc/pki/tls/private/$d.key" ] &&
-        found+=("/etc/pki/tls/certs/$d.pem|/etc/pki/tls/private/$d.key")
-    [ "$d" = "$1" ] && [ -n "$OLD_CERT" ] && [ -n "$OLD_KEY" ] && found+=("$OLD_CERT|$OLD_KEY")
-    [ -f "/etc/letsencrypt/live/$d/fullchain.pem" ] && [ -f "/etc/letsencrypt/live/$d/privkey.pem" ] &&
-        found+=("/etc/letsencrypt/live/$d/fullchain.pem|/etc/letsencrypt/live/$d/privkey.pem")
-    if [ ${#found[@]} -gt 0 ]; then
-        use=${found[0]}
-        for c in "${found[@]}"; do covers "${c%%|*}" "$d" && { use=$c; break; }; done
+    find_cert "$d" "$1"
+    if [ "$certbot" = 1 ] && { [ -z "$use" ] || ! covers "${use%%|*}" "$d"; }; then
+        if [ "$ready" = 0 ]; then
+            certbot_ready || { echo "Nothing was changed."; exit 1; }
+            ready=1
+        fi
+        if get_cert "$d"; then find_cert "$d" "$1"; fi
+    fi
+    if [ -n "$use" ]; then
         CERT[$d]=${use%%|*}; KEY[$d]=${use#*|}
     else
-        echo "    MISSING  $d: get one that covers $d and git.$d, with certbot:"
+        echo "    MISSING  $d: run this again with --certbot, or get one that covers $d and git.$d:"
         echo "               sudo certbot certonly --nginx --cert-name $d -d $d -d git.$d --deploy-hook 'systemctl reload nginx'"
         echo "             or a Cloudflare origin certificate from the $d zone, saved as"
         echo "             /etc/pki/tls/certs/$d.pem and /etc/pki/tls/private/$d.key"
