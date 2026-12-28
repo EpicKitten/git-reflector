@@ -15,6 +15,8 @@ const BASE = STATIC ? document.documentElement.dataset.base : "/";
 // The tree view, the timeline and contributors are separate sites on the server
 const LIST_URL = STATIC ? "/tree/" : "/", TREE_URL = STATIC ? "/tree/graph/" : "/tree",
   PEOPLE_URL = STATIC ? "/contributors/" : "/contributors", TIME_URL = STATIC ? "/timeline/" : "/timeline";
+// The parts turned off in config.env (tree, timeline, contributors): pages don't link to them.
+const OFF = (document.documentElement.dataset.off || "").split(" ");
 // A commit's diff opens in this server's cgit (CGIT_URL in config.env), which keeps working
 // after GitHub takes a repo down. With several domains it is a list, one address for each:
 // the one on this domain's git. subdomain, or else the first.

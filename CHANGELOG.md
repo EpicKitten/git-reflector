@@ -11,6 +11,11 @@ never changes a value already there.
 
 ## 2026-12-28
 
+### Changed
+- **Check:** the tree view, timeline and contributors have a switch each: `TREE`, `TIMELINE`
+  and `CONTRIBUTORS`. `TREE=0` now turns off the tree view only; an update adds
+  `TIMELINE=0` and `CONTRIBUTORS=0` where `TREE` was `0`.
+
 ### Added
 - `tools/split-domains.sh --certbot` gets the certificates a domain lacks from Let's Encrypt,
   verified through Cloudflare's DNS (it asks once for an API token).

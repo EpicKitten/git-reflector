@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Hourly: builds the tree view (/tree/) from the mirrors.
+"""Hourly: builds the tree view, timeline and contributors pages from the mirrors.
 
   gitreflector-tree            # run by gitreflector-publish.service after the sync
   gitreflector-tree --force    # rebuild every file, even when nothing changed
@@ -22,6 +22,9 @@ separate sites share that one build and its data (/tree/data/):
   /tree/graph/         tree view: the whole history as one zoomable tree
   /timeline/           commits played back over time       (TREE_ROOT/timeline/)
   /contributors/       who wrote how many lines             (TREE_ROOT/contributors/)
+Each has its own switch in config.env: TREE (both tree views), TIMELINE and
+CONTRIBUTORS. The data is built while any of them is on, and only the pages of those that
+are on are written; the others' stay as they are.
 
 It reads the mirrors only, except for the bots' icons on the contributors page: those
 come from GitHub (see bot_icons) and are kept in $STATE_DIR/tree/bot-icons.json. All their branches and tags, and any work upstream
@@ -85,14 +88,22 @@ IN_BRACKETS = re.compile(r"[ \t]*<\s*" + EMAIL.pattern + r"\s*>")
 CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
        "img-src data:; base-uri 'none'; form-action 'none'")
 # Source page -> folder under TREE_ROOT. Folders give clean addresses with no server rules.
-# Names starting with contributors/ are that page's own folder, beside the tree view's (see source).
-PAGES = {"index.html": "", "tree.html": "graph", "contributors/index.html": "contributors", "timeline.html": "timeline"}
+# The parts with a switch of their own in config.env (0 = off): TREE, TIMELINE, CONTRIBUTORS.
+MODULES = ("tree", "timeline", "contributors")
+# Page: (the folder it is published in, its part). Names starting with timeline/ or
+# contributors/ are that page's own folder, beside the tree view's (see source).
+PAGES = {"index.html": ("", "tree"), "tree.html": ("graph", "tree"),
+         "contributors/index.html": ("contributors", "contributors"), "timeline/index.html": ("timeline", "timeline")}
 # Where each page is served (nginx: gitreflector-tree.inc); pages link by these
 BASE = "/tree/"
+OFF = "off (TREE, TIMELINE and CONTRIBUTORS are all 0 in config.env)"
 LINKS = {"/tree": "/tree/graph/", "/contributors": "/contributors/", "/timeline": "/timeline/"}
 SITES = ("/tree/", "/timeline/", "/contributors/")
-ASSETS = ("app.js", "common.js", "static.js", "tree.js", "timeline.js", "style.css", "cgit.js", "cgit.css",
+ASSETS = ("app.js", "common.js", "static.js", "tree.js", "timeline/timeline.js", "style.css", "cgit.js", "cgit.css",
           "contributors/contributors.js", "contributors/contributors.css")
+# Scripts and styles only one part uses: not written while it is off, so its page stays as it was
+OWN_ASSETS = {"app.js": "tree", "tree.js": "tree", "timeline/timeline.js": "timeline",
+              "contributors/contributors.js": "contributors", "contributors/contributors.css": "contributors"}
 # git-reflector's look for cgit (cgit.css, cgit.js): cgit puts this file in each page's
 # <head> (head-include in /etc/cgitrc). Hidden from listings by its dot.
 CGIT_HEAD = ".cgit-head.html"
@@ -243,7 +254,7 @@ def config():
     path = os.environ.get("GITREFLECTOR_CONFIG", "/etc/gitreflector/config.env")
     names = ["MIRROR_ROOT", "STATE_DIR", "TREE_ROOT", "TREE_ASSETS", "CGIT_URL", "TORRENT_ROOT",
              "CATEGORIES", "MILESTONES", "NEWS", "DOMAIN", "SCHEME", "ARCHIVE_ROOT",
-             "GITHUB_API", "GITHUB_TOKEN_FILE", "TREE", "TREE_JOBS",
+             "GITHUB_API", "GITHUB_TOKEN_FILE", "TREE", "TIMELINE", "CONTRIBUTORS", "TREE_JOBS",
              "SAVE_RELEASES", "SAVE_ISSUES", "SAVE_FORKS"]
     script = 'set -a; . "$1" >/dev/null; shift; for n; do printf "%s=%s\\0" "$n" "${!n}"; done'
     bash = shutil.which("bash") or "bash"  # by PATH: on Windows, System32 would otherwise win
@@ -253,7 +264,7 @@ def config():
     state = Path(c.get("STATE_DIR") or "/var/lib/gitreflector")
     return {
         "mirrors": Path(c.get("MIRROR_ROOT") or "/srv/git/mirrors"),
-        "on": (c.get("TREE") or "1").strip() != "0",
+        "on": {m for m in MODULES if (c.get(m.upper()) or "1").strip() != "0"},
         "jobs": max(1, int(c["TREE_JOBS"])) if (c.get("TREE_JOBS") or "").strip().isdigit() else JOBS,
         "work": state / "tree",
         "gone": state / "gone",
@@ -1614,16 +1625,18 @@ def write_json(path, obj):
     os.replace(tmp, path)
 
 
-def static_page(html, base, ver, cgit):
+def static_page(html, base, ver, cgit, off=()):
     """Makes a page work from files: links to where each site is served, the CSP,
     and where cgit is. Data, and the scripts and styles pages share, come from the tree view
-    (base); a page with a folder of its own (contributors/) has its own ones there."""
+    (base); a page with a folder of its own (timeline/, contributors/) has its own ones there.
+    off: the parts turned off, which the page then doesn't link to (data-off)."""
     def sub(text, a, b):
         if a not in text:
             raise RuntimeError(f"page changed: cannot find {a!r}")
         return text.replace(a, b)
     attr = cgit.replace("&", "&amp;").replace('"', "&quot;")
-    html = sub(html, '<html lang="en">', f'<html lang="en" data-static data-base="{base}" data-cgit="{attr}">')
+    gone = f' data-off="{" ".join(off)}"' if off else ""
+    html = sub(html, '<html lang="en">', f'<html lang="en" data-static data-base="{base}" data-cgit="{attr}"{gone}>')
     html = sub(html, '<meta charset="utf-8">',
                f'<meta charset="utf-8">\n<meta http-equiv="Content-Security-Policy" content="{CSP}">\n'
                '<meta name="referrer" content="no-referrer">\n<meta name="robots" content="noindex">')
@@ -1642,23 +1655,28 @@ def static_page(html, base, ver, cgit):
 
 
 def source(cfg, name):
-    """Where a page or script is installed: in TREE_ASSETS, or for contributors/... beside it."""
+    """Where a page or script is installed: in TREE_ASSETS, or for timeline/... and contributors/... beside it."""
     return (cfg["assets"].parent if "/" in name else cfg["assets"]) / name
 
 
 def page_hash(cfg):
-    """Changes when the installed pages or scripts change (a gitreflector update), or when
-    the repo archive is turned on or off (cgit's archive tab)."""
+    """Changes when the installed pages or scripts change (a gitreflector update), when a part
+    is turned on or off, or when the repo archive is (cgit's archive tab)."""
     return hashlib.sha1(("".join(hashlib.sha1(source(cfg, n).read_bytes()).hexdigest() for n in (*ASSETS, *PAGES))
-                         + ("" if cfg["archive_on"] else "no archive")).encode()).hexdigest()[:12]
+                         + ("" if cfg["archive_on"] else "no archive")
+                         + "".join(f" no {m}" for m in MODULES if m not in cfg["on"])).encode()).hexdigest()[:12]
 
 
 def write_pages(cfg, dest):
-    """Scripts and pages into dest; each file is swapped in whole, so readers never see half."""
+    """Scripts and pages into dest; each file is swapped in whole, so readers never see half.
+    The pages and own scripts of a part that is off are left as they are."""
     ver = {n: hashlib.sha1(source(cfg, n).read_bytes()).hexdigest()[:8] for n in ASSETS}
-    files = {n: source(cfg, n).read_bytes() for n in ASSETS}
-    for page, folder in PAGES.items():
-        html = static_page(source(cfg, page).read_text("utf-8"), BASE, ver, cfg["cgit"])
+    files = {n: source(cfg, n).read_bytes() for n in ASSETS if OWN_ASSETS.get(n) in (None, *cfg["on"])}
+    gone = [m for m in MODULES if m not in cfg["on"]]
+    for page, (folder, module) in PAGES.items():
+        if module in gone:
+            continue
+        html = static_page(source(cfg, page).read_text("utf-8"), BASE, ver, cfg["cgit"], gone)
         files[f"{folder}/index.html" if folder else "index.html"] = html.encode("utf-8")
     off = "" if cfg["archive_on"] else " data-no-archive"   # cgit.js: no archive tab
     files[CGIT_HEAD] = (f'<meta name="viewport" content="width=device-width, initial-scale=1">\n'
@@ -1690,7 +1708,7 @@ def refresh_news(cfg):
     import shows at once. The next build still sees that news.txt changed, and writes it again."""
     meta = cfg["out"] / "data" / "meta.json"
     if not cfg["on"]:
-        log("off (TREE=0 in config.env): the pages stay as they are")
+        log(f"{OFF}: the pages stay as they are")
         return 0
     if not meta.is_file():
         log("no build yet: the first build puts the news on the pages")
@@ -1932,8 +1950,10 @@ def main():
             return refresh_news(cfg)
         if "--cgit" in sys.argv[1:]:
             return cgit_only(cfg)
-        if not cfg["on"] and not force:
-            log("off (TREE=0 in config.env): the pages stay as they are; --force builds them once anyway")
+        if force and not cfg["on"]:
+            cfg["on"] = set(MODULES)   # everything off: --force builds it all once
+        if not cfg["on"]:
+            log(f"{OFF}: the pages stay as they are; --force builds them once anyway")
             return 0
         global JOBS
         JOBS = cfg["jobs"]

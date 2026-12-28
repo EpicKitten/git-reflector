@@ -15,8 +15,8 @@
 #
 # The title, subtitle and donation addresses come from config.env (SITE_TITLE,
 # SITE_SUBTITLE, DONATIONS and DONATE_*). What is turned off gets no card and no link:
-# the tree view, timeline and contributors with TREE=0, the stats with STATS=0, the torrent
-# and snapshots with TORRENT=0, and the repo archive with SAVE_RELEASES, SAVE_ISSUES and
+# the tree view with TREE=0, the timeline with TIMELINE=0, the contributors with
+# CONTRIBUTORS=0, the stats with STATS=0, the torrent and snapshots with TORRENT=0, and the repo archive with SAVE_RELEASES, SAVE_ISSUES and
 # SAVE_FORKS all 0. Called by the setup scripts, split-domains.sh,
 # install-tree.sh (update.sh) and gitreflector-admin config.
 set -euo pipefail
@@ -70,6 +70,8 @@ part() {   # part <name> <0 = off>
 archive=1
 [ "${SAVE_RELEASES:-1}${SAVE_ISSUES:-1}${SAVE_FORKS:-1}" != 000 ] || archive=0
 part TREE "${TREE:-1}"
+part TIMELINE "${TIMELINE:-1}"
+part CONTRIBUTORS "${CONTRIBUTORS:-1}"
 part STATS "${STATS:-1}"
 part TORRENT "${TORRENT:-1}"
 part ARCHIVE "$archive"

@@ -68,6 +68,13 @@ set +u
 # shellcheck source=/dev/null
 . "$CONFIG"
 set -u
+# TREE=0 used to turn off the timeline and contributors too: a config.env from then, with no
+# lines for them, keeps them off
+if [ "${TREE:-1}" = 0 ]; then
+    for k in TIMELINE CONTRIBUTORS; do
+        [ -n "${!k+x}" ] || { printf -v "$k" 0; echo "$k=0" >> "$RUN/env.conf"; }
+    done
+fi
 DOMAIN=${DOMAIN:-localhost} SCHEME=${SCHEME:-http}
 MIRROR_ROOT=${MIRROR_ROOT:-/srv/git/mirrors} SNAPSHOT_ROOT=${SNAPSHOT_ROOT:-/srv/snapshots}
 TORRENT_ROOT=${TORRENT_ROOT:-/srv/www/torrents} TREE_ROOT=${TREE_ROOT:-/srv/www/tree}
@@ -107,6 +114,8 @@ install -d -m 2775 "$TREE_ROOT/stats"
 bash "$SHARE/tools/install-page.sh" 664 "$TREE_ROOT/stats" "$SHARE/stats/index.html" "$SHARE/stats/stats.js" "$SHARE/stats/stats.css"
 for d in "" graph timeline contributors; do
     [ -e "$TREE_ROOT/$d/index.html" ] && continue
+    case $d in timeline) on=${TIMELINE:-1} ;; contributors) on=${CONTRIBUTORS:-1} ;; *) on=${TREE:-1} ;; esac
+    [ "$on" != 0 ] || continue
     install -d -m 2775 "$TREE_ROOT/$d"
     install -m 664 "$SHARE/tree/building.html" "$TREE_ROOT/$d/index.html"
 done

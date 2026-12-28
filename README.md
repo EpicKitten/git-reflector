@@ -500,7 +500,7 @@ the first tree build, copy another tool's `linestats.json` to
 |---|---|
 | `/` | homepage: live stats, sync panel, links, clone commands, feeds |
 | `/tree/`, `/tree/graph/` | tree view: the list, and the full zoomable tree |
-| `/timeline/`, `/contributors/` | timeline and contributors (built with the tree view) |
+| `/timeline/`, `/contributors/` | timeline and contributors (built from the same data as the tree view) |
 | `/archive/` | repo archive: releases and their files (one by one, or a release's files as one zip), issues, pull requests, forks |
 | `/stats/` | stats page: counts, sizes, latest commit, recent additions and removals, last sync, busiest and largest repos, git hosts, and charts of activity and growth |
 | cgit: `/repos/` (or `git.<domain>/`) | web viewer, grouped by `categories.txt`, 100 repos a page; each description ends with the repo's size; files in colour, each repo's README on its about page, a link to where it is mirrored from, and the site's look: phone layout, dark mode and its time setting |
@@ -567,7 +567,9 @@ already there, even an empty or commented-out one, and leaves `DOMAIN` and `SCHE
 | `SNAPSHOT_ROOT` | `/srv/snapshots` | the snapshots (same filesystem as the mirrors) |
 | `TORRENT_ROOT` | `/srv/www/torrents` | torrents, feeds, `stats.json` and `status.json` |
 | `TREE_ROOT` | `/srv/www/tree` | the tree view and stats page |
-| `TREE` | `1` | `0` = don't build the tree view, timeline and contributors pages, and leave their panels and links off the homepage; pages already built stay as they are |
+| `TREE` | `1` | `0` = don't build the tree view, and leave its panel and links off the homepage and the other pages; pages already built stay as they are |
+| `TIMELINE` | `1` | the same for the timeline |
+| `CONTRIBUTORS` | `1` | the same for the contributors page. The three share their data, which is built while any of them is on |
 | `TREE_JOBS` | `2` | git processes the tree view reads new commits with at once |
 | `ARCHIVE_ROOT` | `/srv/archive` | the repo archive |
 | `STATE_DIR` | `/var/lib/gitreflector` | events, gone markers, when each source was last checked, caches, author emails (never published) |
@@ -1418,10 +1420,13 @@ saved as it goes, so a run that is stopped is carried on by the next one. A run 
 at most 4 hours, then leaves the rest to the next; the pages change once everything is
 read. A commit git needs over 10 minutes for, twice, is shown without files or line counts
 (the log names it; `--force` tries it again), and files over 50 MB have no line counts.
-`TREE=0` turns the tree view off: the homepage has no panels or links for it, the timeline
-and the contributors. Pages already built stay as they are at their addresses, and `trim`
-goes by the last build when it looks for copies. `sudo gitreflector-admin config TREE 0`
-changes the homepage at once; after editing `config.env` by hand, the next update does.
+`TREE=0` turns the tree view off, `TIMELINE=0` the timeline and `CONTRIBUTORS=0` the
+contributors page: the homepage has no panel or link for it, and the other pages don't link
+to it. Pages already built stay at their addresses. The three share one set of data, which
+is built while any of them is on, so turning off only one or two saves little time. With all
+three off, `trim` goes by the last build when it looks for copies. `sudo gitreflector-admin
+config TIMELINE 0` changes the homepage at once; after editing `config.env` by hand, the
+next update does.
 `STATS=0`, `TORRENT=0`, and `SAVE_RELEASES`, `SAVE_ISSUES` and `SAVE_FORKS` all `0` do the
 same for the stats, the torrent and the repo archive.
 
@@ -1504,6 +1509,7 @@ bin/gitreflector-links    chat links and backup places named in the mirrors' REA
 completions/gitreflector  tab completion in bash for the commands above, with help text
 web/                      homepages: index.html (one site), index-multi.html (several domains)
 tree/, stats/, archive/   the tree view (and timeline), stats and repo archive pages
+timeline/                 the timeline page; it shares the tree view's data, common scripts and style.css
 contributors/             the contributors page; it shares the tree view's data, common scripts and style.css
 cgit/                     cgitrc template, header, and filters: gitreflector-highlight
                           (files in colour), gitreflector-about (READMEs), gitreflector-commit

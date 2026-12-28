@@ -40,7 +40,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."   # repo root
 [ "$(id -u)" -eq 0 ] || { echo "run as root"; exit 1; }
-for f in systemd/gitreflector-update.service tools/install-security.sh tools/fcgiwrap-workers.sh tools/crawlers-inc.sh tools/install-anubis.sh tools/nginx-anubis.py nginx/security.inc bin/gitreflector-tree bin/gitreflector-github nginx/tree.inc nginx/download.inc tools/nginx-well-known.py tools/install-default-server.sh tools/cgit-sites.sh tools/git-pages.sh cgit/header.html nginx/home.inc archive/index.html stats/index.html stats/stats.js stats/stats.css contributors/index.html contributors/contributors.js contributors/contributors.css tools/install-page.sh tools/progress.sh tools/gitreflector_progress.py tools/gitreflector_issues.py bin/gitreflector-stats bin/gitreflector-publish web/index.html tools/render-homepage.sh; do
+for f in systemd/gitreflector-update.service tools/install-security.sh tools/fcgiwrap-workers.sh tools/crawlers-inc.sh tools/install-anubis.sh tools/nginx-anubis.py nginx/security.inc bin/gitreflector-tree bin/gitreflector-github nginx/tree.inc nginx/download.inc tools/nginx-well-known.py tools/install-default-server.sh tools/cgit-sites.sh tools/git-pages.sh cgit/header.html nginx/home.inc archive/index.html stats/index.html stats/stats.js stats/stats.css contributors/index.html contributors/contributors.js contributors/contributors.css timeline/index.html timeline/timeline.js tools/install-page.sh tools/progress.sh tools/gitreflector_progress.py tools/gitreflector_issues.py bin/gitreflector-stats bin/gitreflector-publish web/index.html tools/render-homepage.sh; do
     [ -f "$f" ] || { echo "ERROR: $f missing (run from the repo)"; exit 1; }
 done
 for f in systemd/gitreflector-publish.service systemd/gitreflector-torrent.service systemd/gitreflector-backup.service bin/gitreflector-backup; do
@@ -78,6 +78,13 @@ if ! python3 -c 'import pygments, markdown' 2>/dev/null; then
     . tools/distro.sh
     pkg_install pygments markdown ||
         echo "!!  could not install them (above); cgit shows files and READMEs as plain text until they are: $(pkg_hint pygments markdown)"
+fi
+# TREE=0 used to turn off the timeline and contributors too. They have switches of their
+# own now: an install that had them off keeps them off.
+if [ "$( (. "$CONFIG" >/dev/null 2>&1; printf '%s' "${TREE:-1}") )" = 0 ]; then
+    for k in TIMELINE CONTRIBUTORS; do
+        grep -q "^#\{0,1\}$k=" "$CONFIG" || printf '\n%s=0\n' "$k" >> "$CONFIG"
+    done
 fi
 # Every setting the repository's config.env has and this one lacks (new since it was
 # written), with its comment and default value; values already there, even empty or
@@ -117,8 +124,11 @@ tools/install-completion.sh || echo "!!  could not install tab completion (above
 # cgit's filters: file pages in colour, READMEs on the about page, links in commit
 # messages (/etc/cgitrc names them)
 install -m 755 cgit/gitreflector-highlight cgit/gitreflector-about cgit/gitreflector-commit /usr/local/lib/gitreflector/
-install -d /usr/local/share/gitreflector/tree /usr/local/share/gitreflector/contributors
+install -d /usr/local/share/gitreflector/{tree,timeline,contributors}
 install -m 644 tree/* /usr/local/share/gitreflector/tree/
+install -m 644 timeline/* /usr/local/share/gitreflector/timeline/
+# The timeline's files were in tree/ before
+rm -f /usr/local/share/gitreflector/tree/timeline.{html,js}
 install -m 644 contributors/* /usr/local/share/gitreflector/contributors/
 # The repository's settings, with their comments: gitreflector-admin config reads them
 install -m 644 config.env /usr/local/share/gitreflector/config.env
@@ -135,6 +145,8 @@ bash tools/install-page.sh 644 "$TREE_ROOT/stats" stats/index.html stats/stats.j
 # Until the first build finishes, every page shows "being built" instead of a 403/404
 for d in "" graph timeline contributors; do
     [ -e "$TREE_ROOT/$d/index.html" ] && continue
+    case $d in timeline) on=${TIMELINE:-1} ;; contributors) on=${CONTRIBUTORS:-1} ;; *) on=${TREE:-1} ;; esac
+    [ "$on" != 0 ] || continue
     install -d -o gitreflector -g gitreflector -m 2775 "$TREE_ROOT/$d"
     install -m 644 -o gitreflector -g gitreflector tree/building.html "$TREE_ROOT/$d/index.html"
 done
@@ -559,9 +571,9 @@ elif [ -f "$TREE_ROOT/data/meta.json" ]; then
     sudo -u gitreflector /usr/local/bin/gitreflector-tree --pages || true
     echo
     echo "Done."
-elif [ "${TREE:-1}" = 0 ]; then
+elif [ "${TREE:-1}" = 0 ] && [ "${TIMELINE:-1}" = 0 ] && [ "${CONTRIBUTORS:-1}" = 0 ]; then
     echo
-    echo "Done. The tree view is off (TREE=0 in config.env)."
+    echo "Done. The tree view, timeline and contributors are off in config.env."
 elif [ "${NO_BUILD:-0}" = 1 ]; then
     echo
     echo "Done. The tree view is built after the next sync (the pages say so until then)."
