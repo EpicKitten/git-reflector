@@ -386,7 +386,16 @@ prints the commands to undo it. It also sets `DOMAIN` to the main domain and `CG
 to `https://git.<main domain>/` in `/etc/gitreflector/config.env`, for the feeds, the
 torrent's own address and the pages' links to cgit. Every domain is a web seed in the
 torrents, and the links to cgit on the tree view, stats and archive pages go to the
-`git.` subdomain of the domain the visitor is on. To add or drop a domain, run the
+`git.` subdomain of the domain the visitor is on.
+
+To add a domain later, name only the new one. The others stay as they are, including
+any still on plain HTTP:
+
+```sh
+sudo tools/split-domains.sh --add example.net
+```
+
+`--certbot` and `--no-cert` work with it. To drop a domain or change the main one, run the
 script again with the whole new list.
 
 Updates and re-running `setup.sh` keep the layout: they write one homepage per domain,
