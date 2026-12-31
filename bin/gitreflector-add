@@ -1236,8 +1236,8 @@ def save_screened(data):
 
 
 def counter(i, total):
-    """"  12/1028  " at the start of a repo's line: how far through a long list it is."""
-    return f"{i:>{len(str(total))}}/{total}  " if total > 1 else ""
+    """"[  12/1028]  " at the start of a repo's line: how far through a long list it is."""
+    return f"[{i:>{len(str(total))}}/{total}]  " if total > 1 else ""
 
 
 def screen_key(url):
