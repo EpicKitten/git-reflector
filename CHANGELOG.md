@@ -9,6 +9,12 @@ something from its operator. Settings are explained in the
 [README](README.md#settings). Every update adds the ones your `config.env` lacks, and
 never changes a value already there.
 
+## 2026-12-31
+
+### Added
+- `gitreflector-add` starts each repo's line with how far through the list it is, such as
+  `[  12/1028]`.
+
 ## 2026-12-28
 
 ### Changed
