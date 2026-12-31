@@ -578,6 +578,28 @@ def blocked(rules, url):
     return None
 
 
+# Colours for the word a line starts with, in a terminal only: the hourly log, files and
+# pipes get plain text (gitreflector-admin log adds its own colours as it reads it).
+COLOURS = {"add": "32", "also": "36", "main": "36", "copy": "36", "have": "2",
+           "waiting": "33", "note": "33", "SKIP": "33"}
+
+
+def paint(code, text, stream=None):
+    stream = stream or sys.stdout
+    if stream.isatty() and os.environ.get("TERM", "dumb") != "dumb" and not os.environ.get("NO_COLOR"):
+        return f"\033[{code}m{text}\033[0m"
+    return text
+
+
+def status(word, text):
+    """One repo's line: the word for what happened to it, then the rest."""
+    print(f"{paint(COLOURS[word], word)}{' ' * max(6 - len(word), 2)}{text}")
+
+
+def error(text):
+    print(paint("31", text, sys.stderr), file=sys.stderr)
+
+
 def config_values(*names):
     """{name: value} for these settings in config.env, as bash reads it."""
     path = os.environ.get("GITREFLECTOR_CONFIG", "/etc/gitreflector/config.env")
@@ -1633,7 +1655,7 @@ def screen(urls, forks_ok, origin, have, mirrors, rules, limit, quiet, dry):
         if old and old.get("at", "") > (now - timedelta(days=RECHECK_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ"):
             away.append(u)
             if not quiet:
-                print(f"SKIP  {u}: screened out {old.get('at', '')[:10]}: {old.get('why')}; add it by hand to take it anyway")
+                status("SKIP", f"{u}: screened out {old.get('at', '')[:10]}: {old.get('why')}; add it by hand to take it anyway")
         else:
             fresh.append(u)
     cap = min(SCREEN_PER_RUN, max(3 * limit, 30)) if limit else SCREEN_PER_RUN
@@ -1655,7 +1677,7 @@ def screen(urls, forks_ok, origin, have, mirrors, rules, limit, quiet, dry):
         if kind == "ok" and got is None:
             passed.append(u)   # nothing to screen it with: as before
             if not quiet:
-                print(f"note  {u}: not screened (no API on its host to ask)")
+                status("note", f"{u}: not screened (no API on its host to ask)")
         elif kind == "ok":
             old = state.get(screen_key(u))
             if old and got["pushed"] and got["pushed"] <= old.get("pushed", ""):
@@ -1668,7 +1690,7 @@ def screen(urls, forks_ok, origin, have, mirrors, rules, limit, quiet, dry):
             if kind == "limit":
                 limited.add(got)
             elif not quiet:
-                print(f"note  {u}: couldn't be screened ({got}); tried again next run")
+                status("note", f"{u}: couldn't be screened ({got}); tried again next run")
     verdict = screen_batch(infos, forks_ok, mirrors, {k for k, v in have.items() if v[2]}, rules) if infos else {}
     for u in todo:
         if u not in infos:
@@ -1678,7 +1700,7 @@ def screen(urls, forks_ok, origin, have, mirrors, rules, limit, quiet, dry):
             newly += 1
             state[screen_key(u)] = {"why": verdict[u], "at": stamp, "pushed": infos[u]["pushed"], "from": origin.get(u) or ""}
             if not quiet:
-                print(f"SKIP  {u}: screened out: {verdict[u]}")
+                status("SKIP", f"{u}: screened out: {verdict[u]}")
         else:
             passed.append(u)
             state.pop(screen_key(u), None)
@@ -1768,7 +1790,7 @@ def set_sources(sources, mains, to, dry, now):
             else:
                 url, key = normalize(item)
         except ValueError as e:
-            print(f"SKIP  {item}: {e}")
+            status("SKIP", f"{item}: {e}")
             problems += 1
             continue
         want = to or key
@@ -1783,7 +1805,7 @@ def set_sources(sources, mains, to, dry, now):
         elif hit := blocked(rules, f"{url}/{key}" if RADICLE_URL.fullmatch(url) and not main else url):
             why = f"blocked ({hit[1]})"
         if why:
-            print(f"SKIP  {url}: {why}")
+            status("SKIP", f"{url}: {why}")
             problems += 1
             continue
         _, _, extras = parse_line(lines[n - 1])
@@ -1791,26 +1813,26 @@ def set_sources(sources, mains, to, dry, now):
         if main and key != name:
             # The mirror's folder is named by its main address: keep the list's spelling
             if key.lower() != name.lower():
-                print(f"SKIP  {url}: a main source has to be named {name}, like its mirror; add it with --source --to {name}")
+                status("SKIP", f"{url}: a main source has to be named {name}, like its mirror; add it with --source --to {name}")
                 problems += 1
                 continue
             url = url[:-len(key)] + name
         if same_url(url, old) or (not main and any(same_url(url, u) for u in extras)):
-            print(f"have  {url}: already {'the main' if same_url(url, old) else 'an extra'} source of {name} (line {n})")
+            status("have", f"{url}: already {'the main' if same_url(url, old) else 'an extra'} source of {name} (line {n})")
             if n not in changed:
                 changed.append(n)
             continue
         if remote_refs(url) is None:
-            print(f"SKIP  {url}: the host does not answer for it (wrong address, private or deleted?)")
+            status("SKIP", f"{url}: the host does not answer for it (wrong address, private or deleted?)")
             problems += 1
             continue
         if main:
             extras = [old] + [u for u in extras if not same_url(u, url)]
-            print(f"main  {name}: {url} (was {old}, now an extra source)")
+            status("main", f"{name}: {url} (was {old}, now an extra source)")
             old = url
         else:
             extras = extras + [url]
-            print(f"also  {name}: {url} (main: {old})")
+            status("also", f"{name}: {url} (main: {old})")
         note = lines[n - 1].partition("#")
         lines[n - 1] = list_line(old, extras) + (f"   #{note[2]}" if note[1] else "")
         if n not in changed:
@@ -1824,7 +1846,7 @@ def set_sources(sources, mains, to, dry, now):
             with open(repo_list, "w", encoding="utf-8", newline="\n") as f:
                 f.write(text)
         except PermissionError as e:
-            print(f"cannot write {e.filename}: run it with sudo", file=sys.stderr)
+            error(f"cannot write {e.filename}: run it with sudo")
             return 1
     code = 0
     if changed and now:
@@ -1931,7 +1953,7 @@ def sync_all():
         return 0
     p = subprocess.run(["systemctl", "start", "--no-block", "gitreflector.service"], capture_output=True, text=True)
     if p.returncode:
-        print(f"could not start the sync: {p.stderr.strip() or 'run it with sudo'}", file=sys.stderr)
+        error(f"could not start the sync: {p.stderr.strip() or 'run it with sudo'}")
         return 1
     print("Full sync started in the background. Follow it with: journalctl -fu gitreflector")
     return 0
@@ -1948,14 +1970,14 @@ def retry_waiting(dry):
     except FileNotFoundError:
         noted = set()
     except PermissionError:
-        print(f"cannot read {folder}: run it with sudo", file=sys.stderr)
+        error(f"cannot read {folder}: run it with sudo")
         return 1
     extras = extra_sources(repo_list)
     _, rules = blocklist()
     fetch = []
     for key, (n, url, active) in listed(repo_list).items():
         if active and key.replace("/", "@") in noted and not blocked(rules, url):
-            print(f"waiting  {url} (line {n})")
+            status("waiting", f"{url} (line {n})")
             fetch.append(list_line(url, extras.get(n, [])))
     if not fetch:
         print("No repos are waiting for their git host to answer.")
@@ -1964,8 +1986,8 @@ def retry_waiting(dry):
         print(f"\n{len(fetch)} would be fetched now")
         return 0
     if sync_running():
-        print("A sync is running now, so nothing was tried: run this again when it ends. "
-              "Follow it with: journalctl -fu gitreflector", file=sys.stderr)
+        error("A sync is running now, so nothing was tried: run this again when it ends. "
+              "Follow it with: journalctl -fu gitreflector")
         return 1
     print(f"Fetching {len(fetch)} now:", flush=True)
     return fetch_now(fetch)
@@ -1993,7 +2015,7 @@ def report_rejected(sources):
     """--rejected: the repos in repos.txt (still fetched) that the JSON pages in sources reject,
     as lines for gitreflector-admin block -f. Changes nothing."""
     if not sources:
-        print("--rejected needs --from URL or --sources", file=sys.stderr)
+        error("--rejected needs --from URL or --sources")
         return 2
     repo_list = config()[0]
     have = {k: v for k, v in listed(repo_list).items() if v[2]}
@@ -2031,7 +2053,7 @@ def main(argv):
         return 0
     if "--waiting" in argv:
         if any(a not in ("--waiting", "--now", "-n", "--dry-run") for a in argv):
-            print("--waiting goes with nothing but -n (see --help)", file=sys.stderr)
+            error("--waiting goes with nothing but -n (see --help)")
             return 2
         return retry_waiting("-n" in argv or "--dry-run" in argv)
     items, files, category, check, dry, now, everything = [], [], None, False, False, False, False
@@ -2045,16 +2067,16 @@ def main(argv):
                  "--source", "--main", "--to", "--name"):
             value = next(args, None)
             if value is None:
-                print(f"{a} needs a value (see --help)", file=sys.stderr)
+                error(f"{a} needs a value (see --help)")
                 return 2
             if a == "--from":
                 sources.append(value)
             elif a in ("-u", "--user", "--org", "--gitlab"):
                 page = owner_source(value, gitlab=a == "--gitlab")
                 if not page:
-                    print(f"{a} {value}: give a GitHub user or organization (octocat, https://github.com/octocat), "
+                    error(f"{a} {value}: give a GitHub user or organization (octocat, https://github.com/octocat), "
                           "or a GitLab user or group (--gitlab gitlab-org, https://gitlab.com/gitlab-org/ci-cd); "
-                          "a self-hosted GitLab goes in GITLAB_HOSTS first", file=sys.stderr)
+                          "a self-hosted GitLab goes in GITLAB_HOSTS first")
                     return 2
                 sources.append(page)
             elif a in ("-f", "--file"):
@@ -2104,7 +2126,7 @@ def main(argv):
         elif a == "--all":
             everything = True
         elif a.startswith("-") and a != "-":
-            print(f"unknown option {a} (see --help)", file=sys.stderr)
+            error(f"unknown option {a} (see --help)")
             return 2
         else:
             items.append(a)
@@ -2112,7 +2134,7 @@ def main(argv):
         try:
             text = sys.stdin.read() if name == "-" else Path(name).read_text("utf-8")
         except OSError as e:
-            print(f"cannot read {name}: {e.strerror}", file=sys.stderr)
+            error(f"cannot read {name}: {e.strerror}")
             return 1
         for line in text.splitlines():
             line = line.split("#", 1)[0].strip()
@@ -2121,17 +2143,17 @@ def main(argv):
         return report_rejected(sources)
     if name_as is not None:
         if len(items) != 1 or sources or also or mains or not radicle_repo(items[0]):
-            print("--name goes with one Radicle repo: gitreflector-add rad:<id> --name owner/repo", file=sys.stderr)
+            error("--name goes with one Radicle repo: gitreflector-add rad:<id> --name owner/repo")
             return 2
         if not OWNER_REPO.fullmatch(name_as) or name_as.lower().endswith((".git", ".wiki", ".lock")):
-            print(f"--name {name_as}: give owner/repo", file=sys.stderr)
+            error(f"--name {name_as}: give owner/repo")
             return 2
     if also or mains or to:
         if items or sources or everything or category is not None or not (also or mains):
-            print("--source and --main go with nothing but --to, --now and -n: add new repos on their own first", file=sys.stderr)
+            error("--source and --main go with nothing but --to, --now and -n: add new repos on their own first")
             return 2
         if len(mains) > 1:
-            print("give one --main at a time", file=sys.stderr)
+            error("give one --main at a time")
             return 2
         return set_sources(also, mains, to, dry, now)
     typed = set(items)   # given by hand, even if a source names them too
@@ -2158,7 +2180,7 @@ def main(argv):
             if got is None:
                 got = repos_in(fetch_source(address), [k for k in keys_wanted.split(",") if k] or None, take_ignored)
         except (OSError, ValueError) as e:
-            print(f"cannot read {src}: {fetch_error(e)}", file=sys.stderr)
+            error(f"cannot read {src}: {fetch_error(e)}")
             failed_sources += 1
             continue
         left = left or {}
@@ -2180,17 +2202,17 @@ def main(argv):
             return 0
         return sync_all()
     if not items:
-        print("nothing to add: give addresses, or -f FILE (see --help)", file=sys.stderr)
+        error("nothing to add: give addresses, or -f FILE (see --help)")
         return 2
 
     repo_list, cats, pending, mirrors = config()
     if category is not None:
         if not cats.is_file():
-            print(f"no {cats}: make it first, or leave out -c", file=sys.stderr)
+            error(f"no {cats}: make it first, or leave out -c")
             return 1
         keys = [m[1] for l in cats.read_text("utf-8").splitlines() if (m := SECTION.match(l.split("#", 1)[0].strip()))]
         if category not in keys:
-            print(f"no category [{category}] in {cats}; there are: {', '.join(keys) or 'none'}", file=sys.stderr)
+            error(f"no category [{category}] in {cats}; there are: {', '.join(keys) or 'none'}")
             return 1
 
     have = listed(repo_list)
@@ -2211,7 +2233,7 @@ def main(argv):
                 if known := radicle.get(rid):   # also when it's from another seed, or has another name here
                     n, old_url, active = have.get(known, (0, "", True))
                     if not quiet:
-                        print(f"have  rad:{rid}: {known}" + (f" (line {n})" if n else "")
+                        status("have", f"rad:{rid}: {known}" + (f" (line {n})" if n else "")
                               + ("" if active else ", commented out; remove the # there to fetch it again"))
                         if active and n:
                             fetch.append(list_line(old_url, extras.get(n, [])))
@@ -2236,19 +2258,19 @@ def main(argv):
             else:
                 url, key = normalize(item)
         except ValueError as e:
-            print(f"SKIP  {item}: {e}")
+            status("SKIP", f"{item}: {e}")
             problems += 1
             continue
         hit = blocked(rules, url)
         if hit:
             if not quiet:   # the hourly run: a page that keeps naming a blocked repo is not news
-                print(f"SKIP  {url}: blocked by {block_file} line {hit[0]} ({hit[1]}); "
-                      f"gitreflector-admin unblock {shlex.quote(hit[1])} lets it in again")
+                status("SKIP", f"{url}: blocked by {block_file} line {hit[0]} ({hit[1]}); "
+                               f"gitreflector-admin unblock {shlex.quote(hit[1])} lets it in again")
                 problems += 1
             continue
         if url.lower() in source_of:
             if not quiet:
-                print(f"have  {url}: an extra source on line {source_of[url.lower()]}")
+                status("have", f"{url}: an extra source on line {source_of[url.lower()]}")
             continue
         old = have.get(key.lower())
         kept = gone_into.get(key.lower())
@@ -2256,25 +2278,25 @@ def main(argv):
             if quiet:
                 continue
             o, r = key.split("/")
-            print(f"have  {url}: trimmed into {kept}, which has all its branches and tags under refs/forks/{o}/{r}/; "
-                  f"its addresses lead there. To mirror it on its own again, delete its line in moved.txt, "
-                  f"run gitreflector-admin trim --redirects and add it again")
+            status("have", f"{url}: trimmed into {kept}, which has all its branches and tags under refs/forks/{o}/{r}/; "
+                           f"its addresses lead there. To mirror it on its own again, delete its line in moved.txt, "
+                           f"run gitreflector-admin trim --redirects and add it again")
             continue
         if old:
             n, old_url, active = old
             if quiet:   # the hourly run: only what's new is worth a line in the log
                 continue
             if old_url.lower() != url.lower():
-                print(f"SKIP  {url}: {key} is already in the list from {old_url} (line {n}); the mirror keeps one copy per owner/repo. "
-                      f"To fetch from here too: gitreflector-add --source {shlex.quote(url)}   "
-                      f"To make it the main source: gitreflector-add --main {shlex.quote(url)}")
+                status("SKIP", f"{url}: {key} is already in the list from {old_url} (line {n}); the mirror keeps one copy per owner/repo. "
+                               f"To fetch from here too: gitreflector-add --source {shlex.quote(url)}   "
+                               f"To make it the main source: gitreflector-add --main {shlex.quote(url)}")
                 problems += 1
                 continue
             if active:
-                print(f"have  {url} (line {n})")
+                status("have", f"{url} (line {n})")
                 fetch.append(list_line(old_url, extras.get(n, [])))
             else:
-                print(f"have  {url}: commented out on line {n} (gone upstream?); remove the # there to fetch it again")
+                status("have", f"{url}: commented out on line {n} (gone upstream?); remove the # there to fetch it again")
             keys.append(normalize(old_url)[1])   # as the list spells it
             continue
         have[key.lower()] = (0, url, True)
@@ -2292,8 +2314,8 @@ def main(argv):
     if private:
         for u in new:
             if u in private and not quiet:
-                print(f"SKIP  {u}: on a private or local address, named by {origin[u]}; "
-                      f"to mirror it anyway, add it by hand: gitreflector-add {shlex.quote(u)}")
+                status("SKIP", f"{u}: on a private or local address, named by {origin[u]}; "
+                               f"to mirror it anyway, add it by hand: gitreflector-add {shlex.quote(u)}")
         if quiet:
             print(f"{len(private)} named repos are on private or local addresses; skipped (add one by hand to mirror it)")
         else:
@@ -2323,7 +2345,7 @@ def main(argv):
         missing = [u for u in new if not answers[u]]
         for u in missing:
             if not quiet:
-                print(f"SKIP  {u}: the host does not answer for it (wrong address, private or deleted?)")
+                status("SKIP", f"{u}: the host does not answer for it (wrong address, private or deleted?)")
         if missing and quiet:
             print(f"{len(missing)} named repos don't answer on their host (deleted, private or renamed); skipped")
         problems += 0 if quiet else len(missing)
@@ -2345,14 +2367,14 @@ def main(argv):
                     continue
                 key = normalize(u)[1]
                 if dry:
-                    print(f"copy  {u}: its work is already in {keep}; would be kept there, not cloned")
+                    status("copy", f"{u}: its work is already in {keep}; would be kept there, not cloned")
                 else:
                     err = fold_into(mirrors, keep, u, key, refs)
                     if err:
-                        print(f"note  {u}: a copy of {keep}, but saving it there failed ({err}); adding it as usual")
+                        status("note", f"{u}: a copy of {keep}, but saving it there failed ({err}); adding it as usual")
                         continue
-                    print(f"copy  {u}: its work is already in {keep}; its branches are kept there "
-                          f"(refs/forks/{ref_part(key.split('/')[0])}/{ref_part(key.split('/')[1])}/), not cloned")
+                    status("copy", f"{u}: its work is already in {keep}; its branches are kept there "
+                                   f"(refs/forks/{ref_part(key.split('/')[0])}/{ref_part(key.split('/')[1])}/), not cloned")
                 folded.append((u, key, keep))
                 new.remove(u)
                 keys = [k for k in keys if k != key]
@@ -2361,7 +2383,7 @@ def main(argv):
         cut = {normalize(u)[1] for u in new[limit:]}
         new, keys = new[:limit], [k for k in keys if k not in cut]
     for u in new:
-        print(f"add   {u}")
+        status("add", f"{u}")
     fetch += new
 
     if quiet and not new and not folded:
@@ -2400,14 +2422,14 @@ def main(argv):
             os.chmod(moved, 0o644)
         placed = add_to_category(cats, category, keys) if category is not None and keys else []
     except PermissionError as e:
-        print(f"cannot write {e.filename}: run it with sudo", file=sys.stderr)
+        error(f"cannot write {e.filename}: run it with sudo")
         return 1
     if folded:   # their addresses on this site lead to the copy kept, as for any trimmed repo
         admin = shutil.which("gitreflector-admin") or "/usr/local/bin/gitreflector-admin"
         if Path(admin).exists():
             with spin.paused():
                 subprocess.run([admin, "trim", "--redirects"])
-    print(f"\n{len(new)} added to {repo_list}" + (f", {len(folded)} kept in mirrors here as copies (no new folder)" if folded else "")
+    print("\n" + paint("1;32", f"{len(new)} added to {repo_list}") + (f", {len(folded)} kept in mirrors here as copies (no new folder)" if folded else "")
           + (f", {len(placed)} put in [{category}] of {cats}" if category is not None else ""))
     if everything:
         code = sync_all()

@@ -778,6 +778,9 @@ sudo gitreflector-add rad:z3gqcJUoA1n9HaHKufZs5FCSGazv5   # a Radicle repo, from
 sudo gitreflector-add --trim URL                      # don't clone copies of repos already here
 ```
 
+In a terminal, the word each line starts with (`add`, `have`, `SKIP` and so on) is coloured,
+and errors are red. Files, pipes and the hourly log get plain text, as does `NO_COLOR=1`.
+
 It takes browser links (`.../tree/main`), addresses without `https://` and SSH addresses,
 and skips repos already listed, commented out, retired by `trim` or blocked. `--check`
 asks the host first and skips unknown repos; `-n` only shows what would happen.
