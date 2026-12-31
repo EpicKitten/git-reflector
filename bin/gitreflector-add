@@ -1235,6 +1235,11 @@ def save_screened(data):
     os.replace(tmp, path)
 
 
+def counter(i, total):
+    """"  12/1028  " at the start of a repo's line: how far through a long list it is."""
+    return f"{i:>{len(str(total))}}/{total}  " if total > 1 else ""
+
+
 def screen_key(url):
     return url.split("://", 1)[-1].lower()
 
@@ -1249,12 +1254,13 @@ def screen(urls, forks_ok, origin, have, mirrors, rules, limit, quiet, dry):
     stamp = now.strftime("%Y-%m-%dT%H:%M:%SZ")
     since = (now - timedelta(days=7)).strftime("%Y-%m-%dT%H:%M:%SZ")
     fresh, away = [], []
+    at = {u: counter(i, len(urls)) for i, u in enumerate(urls, 1)}
     for u in urls:
         old = state.get(screen_key(u))
         if old and old.get("at", "") > (now - timedelta(days=RECHECK_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ"):
             away.append(u)
             if not quiet:
-                print(f"SKIP  {u}: screened out {old.get('at', '')[:10]}: {old.get('why')}; add it by hand to take it anyway")
+                print(f"{at[u]}SKIP  {u}: screened out {old.get('at', '')[:10]}: {old.get('why')}; add it by hand to take it anyway")
         else:
             fresh.append(u)
     cap = min(SCREEN_PER_RUN, max(3 * limit, 30)) if limit else SCREEN_PER_RUN
@@ -1276,7 +1282,7 @@ def screen(urls, forks_ok, origin, have, mirrors, rules, limit, quiet, dry):
         if kind == "ok" and got is None:
             passed.append(u)   # nothing to screen it with: as before
             if not quiet:
-                print(f"note  {u}: not screened (no API on its host to ask)")
+                print(f"{at[u]}note  {u}: not screened (no API on its host to ask)")
         elif kind == "ok":
             old = state.get(screen_key(u))
             if old and got["pushed"] and got["pushed"] <= old.get("pushed", ""):
@@ -1289,7 +1295,7 @@ def screen(urls, forks_ok, origin, have, mirrors, rules, limit, quiet, dry):
             if kind == "limit":
                 limited.add(got)
             elif not quiet:
-                print(f"note  {u}: couldn't be screened ({got}); tried again next run")
+                print(f"{at[u]}note  {u}: couldn't be screened ({got}); tried again next run")
     verdict = screen_batch(infos, forks_ok, mirrors, {k for k, v in have.items() if v[2]}, rules) if infos else {}
     for u in todo:
         if u not in infos:
@@ -1299,7 +1305,7 @@ def screen(urls, forks_ok, origin, have, mirrors, rules, limit, quiet, dry):
             newly += 1
             state[screen_key(u)] = {"why": verdict[u], "at": stamp, "pushed": infos[u]["pushed"], "from": origin.get(u) or ""}
             if not quiet:
-                print(f"SKIP  {u}: screened out: {verdict[u]}")
+                print(f"{at[u]}SKIP  {u}: screened out: {verdict[u]}")
         else:
             passed.append(u)
             state.pop(screen_key(u), None)
@@ -1586,17 +1592,18 @@ def main(argv):
     gone_into = trimmed()
     block_file, rules = blocklist()
     new, keys, fetch, problems = [], [], [], 0
-    for item in items:
+    for i, item in enumerate(items, 1):
+        at = counter(i, len(items))
         try:
             url, key = normalize(item)
         except ValueError as e:
-            print(f"SKIP  {item}: {e}")
+            print(f"{at}SKIP  {item}: {e}")
             problems += 1
             continue
         hit = blocked(rules, url)
         if hit:
             if not quiet:   # the hourly run: a page that keeps naming a blocked repo is not news
-                print(f"SKIP  {url}: blocked by {block_file} line {hit[0]} ({hit[1]}); "
+                print(f"{at}SKIP  {url}: blocked by {block_file} line {hit[0]} ({hit[1]}); "
                       f"gitreflector-admin unblock {shlex.quote(hit[1])} lets it in again")
                 problems += 1
             continue
@@ -1606,7 +1613,7 @@ def main(argv):
             if quiet:
                 continue
             o, r = key.split("/")
-            print(f"have  {url}: trimmed into {kept}, which has all its branches and tags under refs/forks/{o}/{r}/; "
+            print(f"{at}have  {url}: trimmed into {kept}, which has all its branches and tags under refs/forks/{o}/{r}/; "
                   f"its addresses lead there. To mirror it on its own again, delete its line in moved.txt, "
                   f"run gitreflector-admin trim --redirects and add it again")
             continue
@@ -1615,14 +1622,14 @@ def main(argv):
             if quiet:   # the hourly run: only what's new is worth a line in the log
                 continue
             if old_url.lower() != url.lower():
-                print(f"SKIP  {url}: {key} is already in the list from {old_url} (line {n}); the mirror keeps one copy per owner/repo")
+                print(f"{at}SKIP  {url}: {key} is already in the list from {old_url} (line {n}); the mirror keeps one copy per owner/repo")
                 problems += 1
                 continue
             if active:
-                print(f"have  {url} (line {n})")
+                print(f"{at}have  {url} (line {n})")
                 fetch.append(old_url)
             else:
-                print(f"have  {url}: commented out on line {n} (gone upstream?); remove the # there to fetch it again")
+                print(f"{at}have  {url}: commented out on line {n} (gone upstream?); remove the # there to fetch it again")
             keys.append(normalize(old_url)[1])   # as the list spells it
             continue
         have[key.lower()] = (0, url, True)
@@ -1649,9 +1656,9 @@ def main(argv):
         with ThreadPoolExecutor(8) as pool:
             answers = dict(zip(new, pool.map(remote_refs if trim else reachable, new)))
         missing = [u for u in new if not answers[u]]
-        for u in missing:
-            if not quiet:
-                print(f"SKIP  {u}: the host does not answer for it (wrong address, private or deleted?)")
+        for i, u in enumerate(new, 1):
+            if not quiet and not answers[u]:
+                print(f"{counter(i, len(new))}SKIP  {u}: the host does not answer for it (wrong address, private or deleted?)")
         if missing and quiet:
             print(f"{len(missing)} named repos don't answer on their host (deleted, private or renamed); skipped")
         problems += 0 if quiet else len(missing)
@@ -1663,21 +1670,23 @@ def main(argv):
             hub = pending.parent / "tree" / "hub.git"
             if not (hub / "HEAD").exists():
                 print(f"note: no {hub} yet (the tree view hasn't been built), so copies can't be found before cloning")
-            for u in list(new):
+            for i, u in enumerate(list(new), 1):
+                at = counter(i, len(answers) - len(missing))
                 main, refs = answers[u]
                 keep = copy_of(hub, mirrors, main, active, gone_into)
                 if not keep:
                     continue
                 key = normalize(u)[1]
                 if dry:
-                    print(f"copy  {u}: its work is already in {keep}; would be kept there, not cloned")
+                    print(f"{at}copy  {u}: its work is already in {keep}; would be kept there, not cloned")
                 else:
                     err = fold_into(mirrors, keep, u, key, refs)
                     if err:
-                        print(f"note  {u}: a copy of {keep}, but saving it there failed ({err}); adding it as usual")
+                        print(f"{at}note  {u}: a copy of {keep}, but saving it there failed ({err}); adding it as usual")
                         continue
-                    print(f"copy  {u}: its work is already in {keep}; its branches are kept there "
-                          f"(refs/forks/{ref_part(key.split('/')[0])}/{ref_part(key.split('/')[1])}/), not cloned")
+                    print(f"{at}copy  {u}: its work is already in {keep}; its branches are kept there "
+                          f"(refs/forks/{ref_part(key.split('/')[0])}/{ref_part(key.split('/')[1])}/), not cloned",
+                          flush=True)   # a long list: show how far it is as it goes
                 folded.append((u, key, keep))
                 new.remove(u)
                 keys = [k for k in keys if k != key]
@@ -1685,8 +1694,8 @@ def main(argv):
         print(f"{len(new)} new repos named; adding the first {limit} now (SOURCE_MAX_NEW), the rest next run")
         cut = {normalize(u)[1] for u in new[limit:]}
         new, keys = new[:limit], [k for k in keys if k not in cut]
-    for u in new:
-        print(f"add   {u}")
+    for i, u in enumerate(new, 1):
+        print(f"{counter(i, len(new))}add   {u}")
     fetch += new
 
     if quiet and not new and not folded:
