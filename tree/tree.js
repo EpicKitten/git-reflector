@@ -22,11 +22,22 @@ function reset() {
   showBubble(-1);
   scroll.scrollTo(0, 0);
 }
+const showLoading = loadingBar($("status"), "Loading the tree");
+// Downloading the commits is the first part of the bar, laying them out the rest. Once they
+// are here (another project picked), the layout is all of it.
+const DOWNLOAD = 0.8;
+let layoutFrom = 0;
+followDownload((text, part) => {
+  if (part !== undefined) layoutFrom = DOWNLOAD;
+  showLoading(text, part);
+}, ["commits.json"], DOWNLOAD);
+
 async function load() {
   reset();
   const mine = gen;
   let fp = null;
-  $("status").textContent = "Loading…";
+  if (!layoutFrom) showLoading("Loading…");   // else the download is in, and the bar goes on from there
+  let drawn = performance.now();
   try {
     do {
       const d = await api("log", { repos: opts.repos.join(","), mode: opts.mode, branch: opts.branch,
@@ -38,16 +49,25 @@ async function load() {
       total = d.total;
       for (const c of d.items) place(c);
       resize();
-      $("status").textContent = items.length < total
-        ? `Loading ${items.length.toLocaleString()} of ${total.toLocaleString()} commits` : `${total.toLocaleString()} commits`;
+      if (items.length >= total) $("status").textContent = `${total.toLocaleString()} commits`;
+      else showLoading(`Loading ${items.length.toLocaleString()} of ${total.toLocaleString()} commits`,
+        layoutFrom + (1 - layoutFrom) * items.length / total);
       if (!d.items.length) break;
+      if (performance.now() - drawn > 50) {
+        await breathe();
+        if (mine !== gen) return;
+        drawn = performance.now();
+      }
     } while (items.length < total);
     // Events older than every commit go below the last one.
     while (items.length && eventRows.length < events.length) eventRows.push(items.length);
+    layoutFrom = 0;
     await loadCross();
     redraw();
   } catch (e) {
-    if (mine === gen) $("status").textContent = `Could not load: ${e.message}`;
+    if (mine !== gen) return;
+    layoutFrom = 0;
+    $("status").textContent = `Could not load: ${e.message}`;
   }
 }
 // Turns lane positions into edges: child (r1, c1) -> down lane -> parent (r2, c2).
@@ -83,7 +103,7 @@ const CROSS = {
   copy: { icon: "≡", color: "--x-fork", label: "Copies" }, merge: { icon: "↙", color: "--x-merge", label: "Merges" },
   end: { icon: "■", color: "--event-dead", label: "Ends" },
 };
-// Short names, unless two projects share one (VIctory), then owner/name.
+// Short names, unless two projects share one, then owner/name.
 function nameOf(r) {
   const n = short(r);
   return (crossAll || []).some((e) => e.repo !== r && short(e.repo) === n) ? r : n;
@@ -540,6 +560,7 @@ function apply() {
   return load();
 }
 $("go-event").addEventListener("change", (e) => { const id = e.target.value; e.target.value = ""; if (id) goToEvent(id); });
+searchable($("go-dead"), { jump: true, hint: "Search dead repos" });
 $("go-dead").addEventListener("change", (e) => { const id = e.target.value; e.target.value = ""; if (id) goToEvent(id); });
 $("go-cross").addEventListener("change", (e) => { const row = e.target.value; e.target.value = ""; if (row !== "") goTo(Number(row)); });
 $("cross").addEventListener("change", async (e) => { remember("cross", e.target.checked ? "1" : "0"); await loadCross(); redraw(); });
@@ -549,6 +570,7 @@ $("zoom-out").addEventListener("click", () => setZoom(zoom / 1.25));
 $("zoom-reset").addEventListener("click", () => setZoom(1));
 $("zoom-all").addEventListener("click", toggleWhole);
 for (const m of ["default", "all"]) $(`mode-${m}`).addEventListener("click", () => { opts.mode = m; opts.branch = ""; apply(); });
+searchable($("project"));
 $("project").addEventListener("change", (e) => {
   if (e.target.value === "*") return;
   opts.repos = e.target.value ? [e.target.value] : [];

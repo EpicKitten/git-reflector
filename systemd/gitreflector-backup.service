@@ -1,0 +1,32 @@
+[Unit]
+Description=git-reflector backup: the mirrors and settings, to a restic repository
+# Started by gitreflector.service when its sync ends, once per BACKUP_EVERY_HOURS window
+# and only with BACKUP=1 (gitreflector-publish --start asks gitreflector-backup --due).
+# It runs beside the next sync rather than in front of it.
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+# Root: it reads everything it backs up, the tokens in /etc/gitreflector included, and
+# /etc/gitreflector/restic.env, which only root may read
+# The lowest priority, like the publish run: the hourly sync and the site come first
+Nice=19
+CPUWeight=1
+IOSchedulingClass=idle
+IOWeight=1
+# The first backup of a big site can take days; nothing waits on it
+TimeoutStartSec=infinity
+TimeoutStopSec=30s
+# Count disk and network use too, so systemd's "Consumed ..." line at the end of each run
+# says how much was read from disk and sent
+IOAccounting=yes
+IPAccounting=yes
+# restic's cache: /var/cache/gitreflector-restic
+CacheDirectory=gitreflector-restic
+Environment=RESTIC_CACHE_DIR=%C/gitreflector-restic
+ExecStart=/usr/local/bin/gitreflector-backup
+
+# No ProtectSystem=: the repository may be a folder on this machine, anywhere
+NoNewPrivileges=yes
+PrivateTmp=yes

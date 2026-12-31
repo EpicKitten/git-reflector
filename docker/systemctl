@@ -28,6 +28,7 @@ prop() {   # prop <unit> <name>
         gitreflector-publish.service:ActiveState) if publish_going; then echo activating; else echo inactive; fi ;;
         gitreflector-publish.service:Result) cat "$RUN/publish.result" 2>/dev/null || echo success ;;
         gitreflector.service:ActiveState) if run_going; then echo activating; else echo inactive; fi ;;
+        gitreflector.service:Job) if [ -e "$RUN/run-now" ]; then echo 1; else echo; fi ;;
         gitreflector.service:User) echo gitreflector ;;
         gitreflector.service:Result) cat "$RUN/run.result" 2>/dev/null || echo success ;;
         gitreflector.service:InactiveExitTimestamp) cat "$RUN/run.started" 2>/dev/null || echo ;;
@@ -36,6 +37,54 @@ prop() {   # prop <unit> <name>
         *:LoadState) echo not-found ;;
         *) echo ;;
     esac
+}
+
+# below <pid>...: adds every process started by these, at any depth, to the array found
+below() {
+    local s line pid state ppid _ i
+    local -A kids=()
+    for s in /proc/[0-9]*/stat; do
+        { read -r line < "$s"; } 2>/dev/null || continue
+        pid=${line%% *}
+        read -r state ppid _ <<< "${line##*) }"   # the name before it may have spaces
+        [ "$state" = Z ] || kids[$ppid]+=" $pid"
+    done
+    local queue=("$@")
+    for ((i = 0; i < ${#queue[@]}; i++)); do
+        for pid in ${kids[${queue[i]}]:-}; do
+            [ -z "${found[$pid]:-}" ] || continue
+            found[$pid]=1; order+=("$pid"); queue+=("$pid")
+        done
+    done
+}
+living() {   # keeps only the processes still there (not ones that ended) in order
+    local pid line rest left=()
+    for pid in "${order[@]}"; do
+        { read -r line < "/proc/$pid/stat"; } 2>/dev/null || continue
+        rest=${line##*) }
+        [ "${rest%% *}" = Z ] || left+=("$pid")
+    done
+    order=("${left[@]}")
+}
+# stop_run <pid file>: ends all a run started: asks, and 2 seconds later kills what is left.
+# gitreflector-run itself stays, to note the result and let go of its lock.
+stop_run() {
+    local root i
+    local -A found=()
+    local order=()
+    root=$(cat "$1" 2>/dev/null) || return 0
+    below "$root"
+    [ "${#order[@]}" = 0 ] || kill -TERM "${order[@]}" 2>/dev/null
+    for ((i = 0; i < 50; i++)); do
+        # Again each time: something may have been started just before its parent ended
+        below "$root" "${order[@]}"
+        living
+        [ "${#order[@]}" -gt 0 ] || return 0
+        [ "$i" -lt 20 ] || kill -KILL "${order[@]}" 2>/dev/null
+        sleep 0.1
+    done
+    echo "systemctl: still running: ${order[*]}" >&2
+    return 1
 }
 
 cmd=${1:-}; shift || true
@@ -74,6 +123,19 @@ case "$cmd" in
             nginx.service) nginx -s reload ;;
             *) echo "systemctl: $u is not part of the git-reflector container" >&2; exit 5 ;;
         esac ;;
+    stop)
+        rc=0
+        for x in "${units[@]}"; do
+            case "$(unit_of "$x")" in
+                gitreflector.service)
+                    rm -f "$RUN/run-now"
+                    if run_going; then stop_run "$RUN/run.pid" || rc=1; fi ;;
+                gitreflector-publish.service)
+                    if publish_going; then stop_run "$RUN/publish.pid" || rc=1; fi ;;
+                *) echo "systemctl: $x cannot be stopped here" >&2; rc=5 ;;
+            esac
+        done
+        exit "$rc" ;;
     reload|reload-or-restart|try-reload-or-restart)
         case "$(unit_of "$u")" in
             nginx.service) nginx -s reload ;;

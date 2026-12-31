@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
-"""Hourly: builds the tree view (/tree/) from the mirrors.
+"""Hourly: builds the tree view, timeline and contributors pages from the mirrors.
 
   gitreflector-tree            # run by gitreflector-publish.service after the sync
   gitreflector-tree --force    # rebuild every file, even when nothing changed
                                # (also when $STATE_DIR/tree/force exists: update.sh --refresh)
+                               # What a run has read is saved as it goes: one that is stopped,
+                               # or has read for 4 hours, is carried on by the next
   gitreflector-tree --pages    # only refresh the pages and scripts (after an update)
   gitreflector-tree --sections # only regroup cgit by categories.txt (gitreflector-admin
                                # categories import runs it); the tree view follows at the
                                # next build
-  gitreflector-tree --cgit     # only cgit's groups and Idle dates: quick, run by
+  gitreflector-tree --news     # only put news.txt on the pages, over the last build's data
+                               # (gitreflector-admin news import runs it)
+  gitreflector-tree --cgit     # only cgit's groups, Idle dates and extra sources: quick, run by
                                # gitreflector.service right after each sync, so cgit is up
                                # to date every hour however long the tree view takes
 
@@ -18,8 +22,12 @@ separate sites share that one build and its data (/tree/data/):
   /tree/graph/         tree view: the whole history as one zoomable tree
   /timeline/           commits played back over time       (TREE_ROOT/timeline/)
   /contributors/       who wrote how many lines             (TREE_ROOT/contributors/)
+Each has its own switch in config.env: TREE (both tree views), TIMELINE and
+CONTRIBUTORS. The data is built while any of them is on, and only the pages of those that
+are on are written; the others' stay as they are.
 
-It reads the mirrors only. All their branches and tags, and any work upstream
+It reads the mirrors only, except for the bots' icons on the contributors page: those
+come from GitHub (see bot_icons) and are kept in $STATE_DIR/tree/bot-icons.json. All their branches and tags, and any work upstream
 rewrote or deleted (refs/archive/*, kept by gitreflector-sync), are gathered in
 one ref-only repo, $STATE_DIR/tree/hub.git, that borrows the mirrors' objects, so
 one git log covers every project. Line counts are cached in $STATE_DIR/tree; author
@@ -37,41 +45,115 @@ Optional files next to config.env:
   news.txt         "<time> | good, bad or neutral | <title> | <link or note>" lines,
                    drawn across every view in the colour of their kind
 """
+import base64
 import hashlib
+import http.client
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
+import urllib.error
+import urllib.request
 from collections import Counter
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import datetime, timezone
+from itertools import islice
 from pathlib import Path
-from urllib.parse import urlsplit
+from types import GeneratorType
+from urllib.parse import quote, urlsplit
+
+# The line with a spinner that shows, in a terminal, that a long step is still going
+sys.dont_write_bytecode = True   # no __pycache__ next to it
+sys.path += [str(Path(__file__).resolve().parent.parent / "tools"), "/usr/local/lib/gitreflector"]
+import gitreflector_progress as spin  # noqa: E402
 
 ENV = {**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0", "GIT_NO_LAZY_FETCH": "1",
        "GIT_CONFIG_NOSYSTEM": "1", "LC_ALL": "C"}
-MAX_FILES, MAX_BODY, BATCH = 300, 20_000, 4000
+MAX_FILES, MAX_BODY = 300, 20_000
+JSON_CHUNK = 1000   # list and dict items turned into JSON at once (write_json)
+# Reading what commits changed: commits per git log (saved after each), how many run at once
+# (TREE_JOBS), seconds git may spend on one commit, and seconds one run reads for: less than
+# the publish service may take (TimeoutStartSec), so the stats after it are still written
+BATCH, JOBS, STALL, READ_FOR = 200, 2, 600, 4 * 3600
+# Files over this size are counted as binary (no line counts), so a huge data file can't
+# take all the memory, TREE_JOBS times over
+BIG_FILE = "50m"
 EMAIL = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)*\.[A-Za-z]{2,}")
 IN_BRACKETS = re.compile(r"[ \t]*<\s*" + EMAIL.pattern + r"\s*>")
 CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
        "img-src data:; base-uri 'none'; form-action 'none'")
 # Source page -> folder under TREE_ROOT. Folders give clean addresses with no server rules.
-PAGES = {"index.html": "", "tree.html": "graph", "contributors.html": "contributors", "timeline.html": "timeline"}
+# The parts with a switch of their own in config.env (0 = off): TREE, TIMELINE, CONTRIBUTORS.
+MODULES = ("tree", "timeline", "contributors")
+# Page: (the folder it is published in, its part). Names starting with timeline/ or
+# contributors/ are that page's own folder, beside the tree view's (see source).
+PAGES = {"index.html": ("", "tree"), "tree.html": ("graph", "tree"),
+         "contributors/index.html": ("contributors", "contributors"), "timeline/index.html": ("timeline", "timeline")}
 # Where each page is served (nginx: gitreflector-tree.inc); pages link by these
 BASE = "/tree/"
+OFF = "off (TREE, TIMELINE and CONTRIBUTORS are all 0 in config.env)"
 LINKS = {"/tree": "/tree/graph/", "/contributors": "/contributors/", "/timeline": "/timeline/"}
 SITES = ("/tree/", "/timeline/", "/contributors/")
-ASSETS = ("app.js", "common.js", "static.js", "tree.js", "contributors.js", "timeline.js", "style.css")
+ASSETS = ("app.js", "common.js", "static.js", "tree.js", "timeline/timeline.js", "style.css", "cgit.js", "cgit.css",
+          "contributors/contributors.js", "contributors/contributors.css")
+# Scripts and styles only one part uses: not written while it is off, so its page stays as it was
+OWN_ASSETS = {"app.js": "tree", "tree.js": "tree", "timeline/timeline.js": "timeline",
+              "contributors/contributors.js": "contributors", "contributors/contributors.css": "contributors"}
+# git-reflector's look for cgit (cgit.css, cgit.js): cgit puts this file in each page's
+# <head> (head-include in /etc/cgitrc). Hidden from listings by its dot.
+CGIT_HEAD = ".cgit-head.html"
+# What the mirrors have from their extra sources, for the sources tab cgit.js adds to cgit's pages.
+# Beside data/, not in it: a build replaces that folder, and this is written every hour.
+CGIT_SOURCES = "cgit-sources.json"
+SOURCE_REF = re.compile(r"refs/sources/([^/]+/[^/]+/.+?)/(heads|tags|pull|archive)/(.+)")
+SOURCE_LIST = 30   # at most this many branches, and tags, of one source are listed
 # owner/repo. Owners may have _ and . too: GitHub names cannot, but other git hosts allow them.
 REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}/[A-Za-z0-9._-]{1,100}")
 OTHER = {"key": "other", "label": "Other", "icon": "\U0001f4e6"}
 NOREPLY = re.compile(r"(?:\d+\+)?([^@]+)@users\.noreply\.github\.com")
 BOT = re.compile(r"\[bot\]|^(github-actions|dependabot|renovate|web-flow|github)$", re.I)
+# A bot's GitHub account, from the name it commits under: "<app>[bot]", or one of these
+BOT_LOGIN = re.compile(r"[a-z0-9][a-z0-9-]{0,60}\[bot\]")
+BOT_LOGINS = {"github-actions": "github-actions[bot]", "dependabot": "dependabot[bot]", "renovate": "renovate[bot]",
+              "web-flow": "web-flow", "github": "github"}
+# AI assistants are bots too, each shown as one contributor whatever model or version signed
+# the commit: (name shown, GitHub account with its icon, names, email addresses)
+AI = [(label, login, re.compile(rf"(?:{names})(?:[ ._/:-]*(?:ai|agent|assistant|bot|code|coder|cli|chat|model|llm|"
+                                r"opus|sonnet|haiku|fable|instant|reasoner|thinking|pro|max|plus|mini|flash|ultra|turbo|"
+                                r"fast|preview|latest|codex|[vrk]?\d[\w.]*))*"), re.compile(mails or r"(?!)"))
+      for label, login, names, mails in (
+    ("Claude", "claude", r"claude|anthropic(?: claude)?", r"(no-?reply|claude)@anthropic\.com|.*@claude\.(ai|com)"),
+    ("Codex", "openai", r"(?:openai[ -]?)?codex|openai|chatgpt(?:[ -]codex[ -]connector)?|gpt", r"(no-?reply|codex)@openai\.com"),
+    ("Copilot", "copilot-swe-agent[bot]", r"(?:github[ -]?)?copilot(?:[ -]swe[ -]agent)?", r"copilot@github\.com"),
+    ("Cursor", "cursoragent", r"cursor", r"(cursoragent|no-?reply)@cursor\.(com|sh)"),
+    ("DeepSeek", "deepseek-ai", r"deep[ -]?seek", r".*@deepseek\.com"),
+    ("Gemini", "google-gemini", r"(?:google[ -]?)?gemini(?:[ -]code[ -]assist)?", ""),
+    ("Jules", "google-labs-jules[bot]", r"(?:google[ -]labs[ -])?jules", ""),
+    ("Devin", "devin-ai-integration[bot]", r"devin(?:[ -]ai[ -]integration)?", r".*@(devin\.ai|cognition\.ai)"),
+    ("Qwen", "QwenLM", r"qwen", r"(no-?reply|qwen.*)@alibaba(-inc|cloud)\.com"),
+    ("Kimi", "MoonshotAI", r"kimi|moonshot", r".*@moonshot\.(ai|cn)"),
+    ("GLM", "zai-org", r"glm|chatglm|z\.ai|zhipu", r".*@(z|zhipuai)\.(ai|cn)"),
+    ("Grok", "xai-org", r"(?:xai[ -]?)?grok", r"(no-?reply|grok)@x\.ai"),
+    ("Mistral", "mistralai", r"mistral|devstral|codestral", r"(no-?reply|vibe)@mistral\.ai"),
+    ("MiniMax", "MiniMax-AI", r"minimax", r".*@minimax(i\.com|\.io)"),
+    ("Aider", "Aider-AI", r"aider", r".*@aider\.chat"),
+    ("OpenHands", "openhands-agent", r"openhands", r"openhands@all-hands\.dev"),
+)]
+AI_LOGIN = {label: login for label, login, _, _ in AI}
+# These are people's names as well: on their own, with a personal email, they are a person
+HUMAN_NAMES = {"claude", "devin", "jules", "kimi", "gemini", "mistral"}
+# Bot icons: asked for again after this many days (sooner when GitHub had none), at most this
+# many in one build (anyone can commit as "something[bot]"), and the largest file taken
+ICON_DAYS, NO_ICON_DAYS, ICONS_PER_BUILD, ICON_BYTES = 30, 7, 30, 64 << 10
+ICON_HOST = "avatars.githubusercontent.com"
+ICON_TYPES = ((b"\x89PNG\r\n\x1a\n", "png"), (b"\xff\xd8\xff", "jpeg"), (b"GIF8", "gif"))
 # Changes when the data files gain something new, so every install rebuilds them once.
-DATA_VERSION = 2
+DATA_VERSION = 4
 # A project sharing at least this part of its main line with another is called its fork.
 FORK_SHARE = 0.05
 # Too widely shared to mean "same person".
@@ -94,8 +176,9 @@ def dur(s):
 
 
 # A build can take hours on a big site: each step logs how long it took when it ends, and
-# a "still ..." line every minute while it runs, so the log shows where the time goes
-STEP = {"name": None, "since": 0.0}
+# a "still ..." line every minute while it runs, so the log shows where the time goes.
+# Steps that know how much there is to do also say how far they are (see progress).
+STEP = {"name": None, "since": 0.0, "at": None, "busy": {}}   # busy: {first commit of a batch being read: its mirror}
 
 
 def phase(name):
@@ -104,14 +187,41 @@ def phase(name):
     now = time.time()
     if STEP["name"]:
         log(f"{STEP['name']}: {dur(now - STEP['since'])}")
-    STEP["name"], STEP["since"] = name, now
+    STEP["name"], STEP["since"], STEP["at"] = name, now, None
+    spin.step(name or "Finishing")
+
+
+def progress(done, items, unit):
+    """How far the step running now is: the first `done` of `items` are finished."""
+    at = STEP["at"]
+    began = at[3] if at and at[1] is items else time.time()
+    STEP["at"] = (done, items, unit, began)
+    if spin.active():
+        spin.step(f"{STEP['name']}{how_far(STEP['at'], None)}")
+
+
+def how_far(at, before):
+    """The end of a "still ..." line: how much is done and about how long the rest takes,
+    or what it is busy with when nothing was finished since the line before."""
+    done, items, unit, began = at
+    text = f": {done} of {len(items)} {unit} done ({100 * done // max(len(items), 1)}%)"
+    if done >= len(items):
+        return text
+    if before and before[1] is items and before[0] == done:
+        now = [f"{p.parent.name}/{p.name} from {h[:12]}" for h, p in list(STEP["busy"].items())]
+        return f"{text}, none since the last line, busy with {', '.join(now) or items[done]}"
+    if done:
+        text += f", about {dur((time.time() - began) / done * (len(items) - done))} left at this pace"
+    return text
 
 
 def heartbeat(stop):
+    before = None
     while not stop.wait(60):
-        name, since = STEP["name"], STEP["since"]
-        if name:
-            log(f"still {name}, {dur(time.time() - since)} so far")
+        name, since, at = STEP["name"], STEP["since"], STEP["at"]
+        if name and not spin.active():   # (a terminal has the spinner)
+            log(f"still {name}, {dur(time.time() - since)} so far{how_far(at, before) if at else ''}")
+        before = at
 
 
 def peak_memory():
@@ -143,7 +253,9 @@ def config():
     """Settings from config.env, read the way the shell scripts read it."""
     path = os.environ.get("GITREFLECTOR_CONFIG", "/etc/gitreflector/config.env")
     names = ["MIRROR_ROOT", "STATE_DIR", "TREE_ROOT", "TREE_ASSETS", "CGIT_URL", "TORRENT_ROOT",
-             "CATEGORIES", "MILESTONES", "NEWS", "DOMAIN", "SCHEME", "ARCHIVE_ROOT"]
+             "CATEGORIES", "MILESTONES", "NEWS", "DOMAIN", "SCHEME", "ARCHIVE_ROOT",
+             "GITHUB_API", "GITHUB_TOKEN_FILE", "TREE", "TIMELINE", "CONTRIBUTORS", "TREE_JOBS",
+             "SAVE_RELEASES", "SAVE_ISSUES", "SAVE_FORKS"]
     script = 'set -a; . "$1" >/dev/null; shift; for n; do printf "%s=%s\\0" "$n" "${!n}"; done'
     bash = shutil.which("bash") or "bash"  # by PATH: on Windows, System32 would otherwise win
     out = subprocess.run([bash, "-c", script, "config", path, *names], capture_output=True, check=True).stdout
@@ -152,9 +264,12 @@ def config():
     state = Path(c.get("STATE_DIR") or "/var/lib/gitreflector")
     return {
         "mirrors": Path(c.get("MIRROR_ROOT") or "/srv/git/mirrors"),
+        "on": {m for m in MODULES if (c.get(m.upper()) or "1").strip() != "0"},
+        "jobs": max(1, int(c["TREE_JOBS"])) if (c.get("TREE_JOBS") or "").strip().isdigit() else JOBS,
         "work": state / "tree",
         "gone": state / "gone",
         "events": state / "events.tsv",
+        "source_times": state / "source-times",
         "out": Path(c.get("TREE_ROOT") or "/srv/www/tree"),
         "assets": Path(c.get("TREE_ASSETS") or "/usr/local/share/gitreflector/tree"),
         "cgit": site_cgit(c.get("CGIT_URL") or "/repos/", c.get("DOMAIN", "")),
@@ -163,31 +278,40 @@ def config():
         "news": Path(c.get("NEWS") or etc / "news.txt"),
         "moved": etc / "moved.txt",
         "archive": Path(c.get("ARCHIVE_ROOT") or "/srv/archive"),
+        # Off when it saves nothing, as on the homepage (tools/render-homepage.sh)
+        "archive_on": any((c.get(k) or "1").strip() != "0" for k in ("SAVE_RELEASES", "SAVE_ISSUES", "SAVE_FORKS")),
+        "api": (c.get("GITHUB_API") or "https://api.github.com").rstrip("/"),
+        "token": Path(c.get("GITHUB_TOKEN_FILE") or "/etc/gitreflector/github-token"),
     }
 
 
 def site_cgit(url, domain):
-    """CGIT_URL as the pages link it. These pages are the same files on every domain, so
-    when CGIT_URL is this server's own cgit the link is a path, and stays on the domain the
-    visitor is on: /repos/ is cgit on a one-site install, and with several domains
-    (tools/split-domains.sh) <domain>/repos/... goes on to git.<domain>/... and
-    git.<domain>/repos/... to git.<domain>/... A cgit on another server keeps its address."""
+    """CGIT_URL as the pages link it. The pages are the same files on every domain. With
+    cgit on git.<domain> (tools/split-domains.sh) this is its address on every domain,
+    separated by spaces, the main one first: the page takes the one that goes with the
+    domain the visitor is on. With everything on one name it is a path, /repos/.
+    A cgit on another server keeps its address."""
     u = urlsplit(url)
     if not u.netloc or u.netloc.lower() != (u.hostname or "").lower():   # a path already, or a port
         return url
-    names = {domain.lower()} if domain else set()
+    domain, served = domain.lower(), []
     if Path("/etc/nginx/gitreflector-common.inc").exists():   # several domains: every name served
         try:
             conf = Path("/etc/nginx/conf.d/gitreflector.conf").read_text("utf-8", "replace")
             for m in re.finditer(r"^[ \t]*server_name[ \t]+([^;]*);", conf, re.M):
-                names.update(n.lower() for n in m.group(1).split())
+                served += [n.lower() for n in m.group(1).split()]
         except OSError:
             pass
-    if u.hostname.lower() not in names:
+    if u.hostname.lower() not in (domain, *served):
         return url
     path = u.path or "/"
     if not path.endswith("/"):
         path += "/"
+    own = [n for n in dict.fromkeys(served) if n.startswith("git.") and n[4:] in served]
+    if own:
+        own.sort(key=lambda n: n not in (domain, "git." + domain))   # the rest keep their order
+        path = path[len("/repos"):] if path.startswith("/repos/") else path
+        return " ".join(f"{u.scheme}://{n}{path}" for n in own)
     return path if path.startswith("/repos/") else "/repos" + path
 
 
@@ -221,6 +345,32 @@ class Git:
         if check and p.returncode:
             raise RuntimeError(f"git {args[0]}: {p.stderr.decode('utf-8', 'replace').strip()[-300:]}")
         return p.stdout.decode("utf-8", "replace")
+
+    def fields(self, *args, stdin):
+        """The NUL-ended fields of git's output, one at a time as git writes them: for output
+        too big to hold in memory all at once."""
+        cmd = ["git", "--git-dir", str(self.path), "-c", "core.quotePath=false", "-c", "gc.auto=0", "-c", "core.longpaths=true", *args]
+        with tempfile.TemporaryFile() as asked, tempfile.TemporaryFile() as err:
+            asked.write(stdin.encode())
+            asked.seek(0)
+            with subprocess.Popen(cmd, env=ENV, stdin=asked, stdout=subprocess.PIPE, stderr=err) as p:
+                timer = threading.Timer(3600, p.kill)
+                timer.start()
+                try:
+                    rest = b""
+                    while chunk := p.stdout.read(1 << 20):
+                        *whole, rest = (rest + chunk).split(b"\0")
+                        for f in whole:
+                            yield f.decode("utf-8", "replace")
+                    yield rest.decode("utf-8", "replace")
+                except BaseException:
+                    p.kill()
+                    raise
+                finally:
+                    timer.cancel()
+            if p.returncode:
+                err.seek(0)
+                raise RuntimeError(f"git {args[0]}: {err.read().decode('utf-8', 'replace').strip()[-300:]}")
 
     def ok(self, *args):
         return subprocess.run(["git", "--git-dir", str(self.path), "-c", "core.longpaths=true", *args], env=ENV, capture_output=True).returncode == 0
@@ -341,9 +491,20 @@ def default_branch(path):
     return head[len("ref: refs/heads/"):] if head.startswith("ref: refs/heads/") else None
 
 
+# A Radicle repo, as gitreflector-sync fetches it: https://<seed>/<id>.git
+RADICLE_URL = re.compile(r"https://([A-Za-z0-9.-]+(?::[0-9]{1,5})?)/(z[1-9A-HJ-NP-Za-km-z]{25,29})")
+
+
+def web_page(url):
+    """The page people can open for a repo's address. A Radicle seed has none of its own:
+    its repos are shown by Radicle's web explorer."""
+    m = RADICLE_URL.fullmatch(url)
+    return f"https://radicle.network/nodes/{m[1]}/rad:{m[2]}" if m else url
+
+
 def upstream_url(path, repo):
     url = Git(path)("config", "--get", "remote.origin.url", check=False).strip()
-    url = url[:-4] if url.endswith(".git") else url
+    url = web_page(url[:-4] if url.endswith(".git") else url)
     return url if re.match(r"https://[A-Za-z0-9.-]+/", url) else f"https://github.com/{repo}"
 
 
@@ -439,14 +600,31 @@ def auto_sections(sections, listed, dups, parents):
 
 
 CGITRC_MARK = "# Written by gitreflector-tree from categories.txt; changes here are overwritten.\n"
+# A git host's web address for a repo, safe to put on a line of a cgitrc file
+HOMEPAGE = re.compile(r"https://[A-Za-z0-9.-]+(?::[0-9]{1,5})?/[A-Za-z0-9._~%+/-]+")
+
+
+def origin_homepage(path):
+    """The web address of the repo a mirror fetches from (remote.origin.url in its git
+    config, read here rather than with git: this runs for every repo every hour), or None
+    when it is not an https:// address. Shown as cgit's "homepage" link."""
+    try:
+        text = (path / "config").read_text("utf-8", "replace")
+    except OSError:
+        return None
+    m = re.search(r'^\s*\[remote\s+"origin"\]\s*$(.*?)(?=^\s*\[|\Z)', text, re.M | re.S)
+    url = re.search(r"^\s*url\s*=\s*(\S+)\s*$", m.group(1), re.M) if m else None
+    url = url.group(1).removesuffix(".git").rstrip("/") if url else ""
+    return web_page(url) if HOMEPAGE.fullmatch(url) else None
 
 
 def cgit_sections(mirrors, sections, section_of):
     """Groups repos in cgit like the tree view: a cgitrc file in each mirror of a category
     sets its section to the category's label, and its name to owner/repo (cgit reads that
     file after section-from-path, so it wins). Repos in no category go under Other, as in
-    the tree view. Without categories.txt there are no files, and each repo stays under its
-    owner. A cgitrc that does not start with CGITRC_MARK was written by hand
+    the tree view. Without categories.txt each repo stays under its owner. The same file
+    gives each repo (not wikis) a "homepage" link to where it is mirrored from.
+    A cgitrc that does not start with CGITRC_MARK was written by hand
     and is left alone."""
     # The heading is the category's icon (when it has one) and label, as in the tree view
     # cgit sorts headings by their bytes, not in the order of categories.txt. Each heading
@@ -465,7 +643,9 @@ def cgit_sections(mirrors, sections, section_of):
     for name, path in targets.items():
         key = (section_of.get(name) or section_of.get(name.lower())) if name.endswith(".wiki") else None
         want = label.get(key or section_of.get(name.removesuffix(".wiki"), "other"))
-        text = f"{CGITRC_MARK}section={want}\nname={name}\n" if want else None
+        home = None if name.endswith(".wiki") else origin_homepage(path)
+        lines = (f"section={want}\nname={name}\n" if want else "") + (f"homepage={home}\n" if home else "")
+        text = CGITRC_MARK + lines if lines else None
         f = path / "cgitrc"
         try:
             have = f.read_text("utf-8") if f.is_file() else None
@@ -490,7 +670,7 @@ def cgit_sections(mirrors, sections, section_of):
                 subprocess.run([*cfg, "--unset", "cgit.section"], env=ENV, capture_output=True)
             subprocess.run([*cfg, "--remove-section", "gitreflector"], env=ENV, capture_output=True)
     if changed:
-        log(f"cgit sections: {changed} {'repo' if changed == 1 else 'repos'} regrouped")
+        log(f"cgit sections and homepage links: {changed} {'repo' if changed == 1 else 'repos'} updated")
     return changed
 
 
@@ -520,7 +700,8 @@ def regroup(cfg):
 
 def cgit_only(cfg):
     """What cgit shows from this script, without the tree view: each repo's group (from
-    categories.txt and the last build's automatic placements) and its Idle date. One quick
+    categories.txt and the last build's automatic placements), its Idle date and the list of
+    what its extra sources have. One quick
     git call per mirror, so the sync's service runs it as soon as the mirrors are fetched;
     the tree view, which can take hours, follows in the publish run."""
     start = time.time()
@@ -528,8 +709,90 @@ def cgit_only(cfg):
     sections, every, _, _ = placed_now(cfg, mirrors)
     cgit_sections(mirrors, sections, every)
     cgit_ages(mirrors)
+    cgit_sources(cfg, mirrors)
     log(f"cgit: groups and Idle dates of {len(mirrors)} repos up to date in {time.time() - start:.0f}s")
     return 0
+
+
+def source_times(cfg, mirrors):
+    """When gitreflector-sync last asked each source, and when it last had something new:
+    ({repo: times} of the main ones, {repo: {host/owner/repo: times}} of the extra ones).
+    times: [checked, updated (0: not known)], then "gone" or "failed" when the last check
+    didn't work. The sync writes one small file per repo (note_source there)."""
+    # Before the sync noted these, its event log had when a main source had something new
+    seen = {}
+    try:
+        for line in cfg["events"].read_text("utf-8", "replace").splitlines():
+            parts = line.split("\t")
+            if len(parts) == 5 and parts[1] in ("new", "updated"):
+                seen[parts[2]] = unix(parts[0]) or 0
+    except OSError:
+        pass
+    mains, extras = {}, {}
+    for repo in mirrors:
+        try:
+            lines = (cfg["source_times"] / repo.replace("/", "@", 1)).read_text("utf-8", "replace").splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            f = line.split()
+            if len(f) != 5 or not (f[1].isdigit() and f[2].isdigit()):
+                continue
+            times = [int(f[1]), int(f[2])] + ([f[4]] if f[4] in ("gone", "failed") else [])
+            if f[3] == "main":
+                mains[repo] = times
+            else:
+                extras.setdefault(repo, {})[f[0]] = times
+        # The log doesn't say which address it was: with more than one, it may be another's
+        if repo in mains and repo not in extras:
+            mains[repo][1] = mains[repo][1] or seen.get(repo, 0)
+    return mains, extras
+
+
+def cgit_sources(cfg, mirrors):
+    """Writes CGIT_SOURCES: {owner/repo: [{from, heads, tags, how many of each, and t, its
+    times}]} for the mirrors with extra sources (refs/sources/, fetched by gitreflector-sync),
+    newest work first, and under "main" the times of each repo's main source. cgit itself
+    lists only a repo's own branches and tags."""
+    if not cfg["out"].is_dir():
+        return   # the first build makes it
+    out = {}
+    mains, extras = source_times(cfg, mirrors)
+    for repo, folder in mirrors.items():
+        for name, path in ((repo, folder), (f"{repo}.wiki", folder.parent / f"{folder.name[:-4]}.wiki.git")):
+            try:   # most have none: seen without running git
+                packed = path / "packed-refs"
+                if not (path / "refs" / "sources").is_dir() and \
+                        not (packed.is_file() and b" refs/sources/" in packed.read_bytes()):
+                    continue
+            except OSError:
+                continue
+            found = {}
+            for ref in Git(path)("for-each-ref", "--sort=-creatordate", "--format=%(refname)", "refs/sources").splitlines():
+                m = SOURCE_REF.fullmatch(ref)
+                if m and m[2] in ("heads", "tags"):
+                    found.setdefault(m[1], {"heads": [], "tags": []})[m[2]].append(m[3])
+            if found:
+                out[name] = [{"from": src, "heads": r["heads"][:SOURCE_LIST], "tags": r["tags"][:SOURCE_LIST],
+                              "n": [len(r["heads"]), len(r["tags"])]} for src, r in sorted(found.items())]
+    # Extra sources that were asked but have given nothing yet are listed too
+    for repo, times in extras.items():
+        have = {s["from"]: s for s in out.get(repo, [])}
+        for src, t in times.items():
+            have.setdefault(src, {"from": src, "heads": [], "tags": [], "n": [0, 0]})["t"] = t
+        out[repo] = [have[src] for src in sorted(have)]
+    listed = len(out)
+    if mains:
+        out["main"] = mains   # no repo has this name: theirs are owner/repo
+    f = cfg["out"] / CGIT_SOURCES
+    text = json.dumps(out, ensure_ascii=False, separators=(",", ":"), sort_keys=True) + "\n"
+    if f.is_file() and f.read_text("utf-8") == text:
+        return
+    tmp = f.with_name(f".{f.name}.tmp")
+    tmp.write_text(text, "utf-8", newline="\n")
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, f)
+    log(f"cgit: extra sources of {listed} {'repo' if listed == 1 else 'repos'} listed, and when each source was checked")
 
 
 def cgit_ages(mirrors):
@@ -582,12 +845,22 @@ TONES = ("good", "bad", "neutral")
 
 
 def news(path):
-    """News from news.txt: <time> | good, bad or neutral | <title> | <link or note>, both optional.
-    Only whole lines are comments, so a # inside a link is kept."""
-    out = []
+    """The posts in news.txt, newest first; lines that are wrong are logged."""
     if not path.is_file():
-        return out
-    for n, line in enumerate(path.read_text("utf-8").splitlines(), 1):
+        return []
+    posts, problems = read_news(path.read_text("utf-8"))
+    for n, why in problems:
+        log(f"WARN {path.name}:{n}: {why}")
+    return posts
+
+
+def read_news(text):
+    """News lines: <time> | good, bad or neutral | <title> | <link or note>, both optional.
+    Only whole lines are comments, so a # inside a link is kept. Returns the posts, newest
+    first, and the problems as (line number, what is wrong): gitreflector-admin news import
+    checks a file with this too."""
+    out, problems = [], []
+    for n, line in enumerate(text.splitlines(), 1):
         line = line.strip()
         if not line or line.startswith("#"):
             continue
@@ -597,11 +870,11 @@ def news(path):
             stamp, by = stamp[3:].strip(), True
         t = unix(stamp)
         if t is None or len(parts) < 3 or not parts[2]:
-            log(f"WARN {path.name}:{n}: expected '<time> | good, bad or neutral | <title> | <link or note>', ignoring {line!r}")
+            problems.append((n, f"expected '<time> | good, bad or neutral | <title> | <link or note>', ignoring {line!r}"))
             continue
         tone = parts[1].lower()
         if tone not in TONES:
-            log(f"WARN {path.name}:{n}: {parts[1]!r} is not good, bad or neutral; showing it as neutral")
+            problems.append((n, f"{parts[1]!r} is not good, bad or neutral; showing it as neutral"))
             tone = "neutral"
         url = note = ""
         for extra in parts[3:]:
@@ -613,7 +886,7 @@ def news(path):
     out.sort(key=lambda m: -m["t"])
     for i, m in enumerate(out):
         m["id"] = i
-    return out
+    return out, problems
 
 
 def styles(work, names):
@@ -794,85 +1067,349 @@ def duplicates(commits, at, groups, tip_of):
     return out
 
 
-def read_commits(git, tips):
-    f = git("log", "-z", "--date-order", "--no-show-signature", "--stdin",
-            "--format=tformat:%H%x00%P%x00%an%x00%ct%x00%cn%x00%at%x00%s%x00%B", stdin=tips).split("\0")
+def read_commits(git, tips, have=()):
+    """Every commit reachable from `tips`. The messages of the commits in `have` are left
+    out: the last build saved them. On a big site they would not all fit in memory, so git's
+    output is taken a field at a time, and repeated hashes and names are kept once."""
+    f = git.fields("log", "-z", "--date-order", "--no-show-signature", "--stdin",
+                   "--format=tformat:%H%x00%P%x00%an%x00%ct%x00%cn%x00%at%x00%s%x00%B", stdin=tips)
     out = []
-    for i in range(0, len(f) - 7, 8):
-        out.append({"h": f[i].lstrip("\n"), "p": f[i + 1].split(), "an": clean(f[i + 2]), "ct": int(f[i + 3] or 0),
-                    "cn": clean(f[i + 4]), "at": int(f[i + 5] or 0), "s": clean(f[i + 6])[:300],
-                    "b": clean(f[i + 7]).strip()[:MAX_BODY]})
+    for h, parents, an, ct, cn, at, subject, body in zip(*[f] * 8):
+        h = sys.intern(h.lstrip("\n"))
+        out.append({"h": h, "p": [sys.intern(p) for p in parents.split()], "an": sys.intern(clean(an)),
+                    "ct": int(ct or 0), "cn": sys.intern(clean(cn)), "at": int(at or 0), "s": clean(subject)[:300],
+                    "b": "" if h in have else clean(body).strip()[:MAX_BODY]})
     return out
 
 
-def read_files(git, oids):
-    """{commit: [count, added, deleted, first files]}, against the first parent."""
+# --- Reading what each commit changed --------------------------------------------
+# On a big site this takes many hours, longer than one publish run may. So commits are read
+# a few at a time, each batch is saved as soon as it is read, and the next run carries on.
+
+class Paused(Exception):
+    """This run has read for long enough. What it read is saved."""
+
+
+class Stalled(Exception):
+    """Git wrote nothing for STALL seconds. args[0]: what it wrote before that."""
+
+
+def saved(path):
+    """What an unfinished build saved: {commit: details}."""
     out = {}
-    for i in range(0, len(oids), BATCH):
-        raw = git("log", "--no-walk=unsorted", "-z", "--numstat", "--diff-merges=first-parent", "--no-renames",
-                  "--no-ext-diff", "--no-textconv", "--no-show-signature", "--stdin", "--format=tformat:%x01%H",
-                  stdin="\n".join(oids[i:i + BATCH]) + "\n")
-        cur = None
-        for token in raw.split("\0"):
-            token = token.lstrip("\n")
-            if token.startswith("\x01"):
-                cur = out.setdefault(token[1:41], [0, 0, 0, []])
-                token = token[41:].lstrip("\n")
-            if not token or cur is None:
-                continue
-            add, rem, path = token.split("\t", 2)
-            add, rem = (None if n == "-" else int(n) for n in (add, rem))
-            cur[0] += 1
-            cur[1] += add or 0
-            cur[2] += rem or 0
-            if len(cur[3]) < MAX_FILES:
-                cur[3].append([clean(path), add, rem])
+    try:
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                try:
+                    h, d = json.loads(line)
+                    out[h] = d
+                except (ValueError, TypeError):
+                    pass   # half written when the run was stopped
+    except OSError:
+        pass
     return out
 
 
-def line_counts(git, work, oids):
+def save(path, rows):
+    """Adds {commit: details} to the file saved() reads."""
+    with open(path, "a", encoding="utf-8", newline="\n") as f:
+        # The line break comes first too, so a line cut short earlier can't spoil this one
+        f.write("\n" + "".join(json.dumps(r, ensure_ascii=False, separators=(",", ":")) + "\n" for r in rows.items()))
+
+
+def homes(mirrors, tips, commits, at):
+    """{commit: the mirror to read it from}. Git is much faster in one mirror than in the
+    hub, where it may have to look for each object in every mirror's packs."""
+    out = {}
+    for r, stack in tips.items():
+        if r not in mirrors:
+            continue
+        stack = [h for h in stack if h in at]
+        while stack:
+            h = stack.pop()
+            if h not in out:
+                out[h] = mirrors[r]
+                stack.extend(p for p in commits[at[h]]["p"] if p in at)
+    return out
+
+
+def ask_git(path, args, oids):
+    """The output of a git log that reads the commits in `oids` from stdin, in that order.
+    Git writes a commit out as soon as it is done with it, so a long silence means one
+    commit is taking that long: then git is stopped (Stalled)."""
+    cmd = ["git", "--no-replace-objects", "--git-dir", str(path), "-c", "core.quotePath=false", "-c", "gc.auto=0",
+           "-c", "core.longpaths=true", "-c", "attr.tree=refs/none", "-c", f"core.bigFileThreshold={BIG_FILE}", *args]
+    out = []
+    with tempfile.TemporaryFile() as asked, tempfile.TemporaryFile() as err:
+        asked.write(("\n".join(oids) + "\n").encode())
+        asked.seek(0)
+        with subprocess.Popen(cmd, env=ENV, stdin=asked, stdout=subprocess.PIPE, stderr=err) as p:
+            heard, over, late = [time.monotonic()], threading.Event(), threading.Event()
+
+            def watch():
+                while not over.wait(min(STALL / 4, 15)):
+                    if time.monotonic() - heard[0] > STALL:
+                        late.set()
+                        p.kill()
+                        return
+
+            threading.Thread(target=watch, daemon=True).start()
+            try:
+                while chunk := p.stdout.read1(1 << 16):
+                    out.append(chunk)
+                    heard[0] = time.monotonic()
+            except BaseException:
+                p.kill()
+                raise
+            finally:
+                over.set()
+        raw = b"".join(out).decode("utf-8", "replace")
+        if late.is_set():
+            raise Stalled(raw)
+        if p.returncode:
+            err.seek(0)
+            raise RuntimeError(f"git {args[0]}: {err.read().decode('utf-8', 'replace').strip()[-300:]}")
+    return raw
+
+
+def read_all(hub, home, args, parse, oids, keep, since):
+    """Reads `oids` with git log, TREE_JOBS batches at once, and hands what parse() makes of
+    each batch to keep(), {commit: details}. A commit git spends over STALL seconds on is
+    put aside and tried once more at the end, alone, in case the server was just busy.
+    Returns the commits that failed both times. Raises Paused READ_FOR seconds after `since`."""
+    by_home = {}
+    for h in oids:
+        by_home.setdefault(home.get(h, hub), []).append(h)
+    batches = [(p, v[i:i + BATCH]) for p, v in by_home.items() for i in range(0, len(v), BATCH)]
+    aside, done = [], 0
+
+    def one(path, batch):
+        """(what was read, the commit git stalled on or None, the ones after it)"""
+        STEP["busy"][batch[0]] = path
+        try:
+            try:
+                raw = ask_git(path, args, batch)
+            except RuntimeError:
+                if path == hub:
+                    raise
+                # The mirror was moved or repacked meanwhile: the hub may find it in another one
+                raw = ask_git(hub, args, batch)
+            return parse(raw), None, []
+        except Stalled as e:
+            raw = e.args[0]
+            if not raw.endswith("\0"):   # stopped in the middle of a commit
+                raw = raw[:max(raw.rfind("\x01"), 0)]
+            got = parse(raw)
+            stuck = next((i for i, h in enumerate(batch) if h not in got), None)
+            return (got, None, []) if stuck is None else (got, batch[stuck], batch[stuck + 1:])
+        finally:
+            STEP["busy"].pop(batch[0], None)
+
+    def rounds(todo, on_stall):
+        nonlocal done
+        with ThreadPoolExecutor(JOBS) as pool:
+            going = {}
+            try:
+                while todo or going:
+                    late = time.time() - since > READ_FOR
+                    while todo and len(going) < JOBS and not late:
+                        path, batch = todo.pop()
+                        going[pool.submit(one, path, batch)] = path
+                    if not going:
+                        raise Paused
+                    for f in wait(going, return_when=FIRST_COMPLETED)[0]:
+                        path = going.pop(f)
+                        got, stuck, rest = f.result()
+                        if got:
+                            keep(got)
+                        done += len(got)
+                        progress(done, oids, "commits")
+                        if stuck:
+                            on_stall(path, stuck)
+                        if rest:
+                            todo.append((path, rest))
+            except BaseException:
+                pool.shutdown(wait=False, cancel_futures=True)
+                raise
+
+    def put_aside(path, h):
+        log(f"commit {h} ({path.parent.name}/{path.name}): git took over {dur(STALL)}, trying it again at the end")
+        aside.append((path, [h]))
+
+    progress(0, oids, "commits")
+    rounds(batches[::-1], put_aside)
+    failed = []
+    rounds(aside[:], lambda path, h: failed.append(h))
+    return failed
+
+
+def parse_files(raw):
+    """{commit: ([count, added, deleted, first files], author name, email, could have a
+    rename)}, against the first parent."""
+    out, cur, head, gone, new = {}, None, None, False, False
+
+    def close():
+        if cur is not None:
+            out[head[0]] = (cur, head[1], head[2], gone and new)
+
+    for token in raw.split("\0"):
+        token = token.lstrip("\n")
+        if token.startswith("\x01"):
+            close()
+            text, _, token = token[1:].rpartition("\x02")
+            head = (text.split("\x02") + ["", ""])[:3]
+            cur, gone, new = [0, 0, 0, []], False, False
+            token = token.lstrip("\n")
+        if not token or cur is None:
+            continue
+        add, rem, path = token.split("\t", 2)
+        add, rem = (None if n == "-" else int(n) for n in (add, rem))
+        cur[0] += 1
+        cur[1] += add or 0
+        cur[2] += rem or 0
+        # A rename shows here as one file that only lost lines and one that only gained some
+        gone |= bool(rem and not add)
+        new |= bool(add and not rem)
+        if len(cur[3]) < MAX_FILES:
+            cur[3].append([clean(path), add, rem])
+    close()
+    return out
+
+
+def parse_lines(raw):
+    """{commit: [added, removed, author name, author email]}"""
+    out, cur, tokens = {}, None, iter(raw.split("\0"))
+    for t in tokens:
+        t = t.lstrip("\n")
+        if t.startswith("\x01"):
+            head, _, t = t[1:].rpartition("\x02")
+            h, name, mail = (head.split("\x02") + ["", ""])[:3]
+            cur = out[h] = [0, 0, name, mail]
+            t = t.lstrip("\n")
+        if not t or cur is None:
+            continue
+        add, rem, path = t.split("\t", 2)
+        cur[0] += 0 if add == "-" else int(add)
+        cur[1] += 0 if rem == "-" else int(rem)
+        if not path:  # a rename: the old and new names follow
+            next(tokens, None)
+            next(tokens, None)
+    return out
+
+
+LOG = ("log", "--no-walk=unsorted", "--stdin", "-z", "--numstat", "--root", "--no-ext-diff", "--no-textconv",
+       "--no-show-signature", "--format=tformat:%x01%H%x02%an%x02%ae%x02")
+
+
+def skip(work, failed):
+    """Notes commits whose changes can't be read in time: they count as empty, and only a
+    build with --force tries them again."""
+    if failed:
+        log(f"WARN {len(failed)} {'commit takes' if len(failed) == 1 else 'commits take'} too long to read, shown without "
+            f"files or line counts: {', '.join(failed[:5])}{', ...' if len(failed) > 5 else ''}")
+        with open(work / "skipped", "a", encoding="utf-8", newline="\n") as f:
+            f.writelines(h + "\n" for h in failed)
+
+
+def read_files(git, work, home, commits, oids, since):
+    """{commit: [count, added, deleted, first files]}, against the first parent. Saves the
+    line counts of these commits too, where they can be told from the same output."""
+    out = saved(work / "files.partial")
+    need = [o for o in oids if o not in out]
+    if len(need) < len(oids):
+        log(f"{len(oids) - len(need)} commits were read by an earlier run, {len(need)} to go")
+    merges = {c["h"] for c in commits if len(c["p"]) > 1}
+
+    def keep(got):
+        # Lines first: a commit whose files are saved is not read here again
+        save(work / "lines.partial", {h: [0, 0, name, mail] if h in merges else [d[1], d[2], name, mail]
+                                      for h, (d, name, mail, renamed) in got.items() if h in merges or not renamed})
+        rows = {h: g[0] for h, g in got.items()}
+        save(work / "files.partial", rows)
+        out.update(rows)
+
+    failed = read_all(git.path, home, (*LOG, "--diff-merges=first-parent", "--no-renames"), parse_files, need, keep, since)
+    empty = {h: [0, 0, 0, []] for h in failed}
+    if failed:
+        # Nor is it worth waiting for them again to count lines
+        names = {c["h"]: c["an"] for c in commits}
+        save(work / "lines.partial", {h: [0, 0, names[h], ""] for h in failed})
+        save(work / "files.partial", empty)
+        skip(work, failed)
+    return {**{o: out[o] for o in oids if o in out}, **empty}
+
+
+def line_counts(git, work, home, oids, since):
     """{commit: (added, removed, author name, author email)}, cached in work/linestats.json.
     Merges count as 0: their lines belong to the merged commits. Moves count only changed lines."""
-    f = work / "linestats.json"
+    f, partial = work / "linestats.json", work / "lines.partial"
     try:
         d = json.loads(f.read_text("utf-8"))
         stats = {h: (a, r, d["names"][n], d["mails"][m]) for h, (a, r, n, m) in d["commits"].items()} if d["v"] == 1 else {}
     except (OSError, ValueError, KeyError, IndexError):
         stats = {}
+    old = sum(o in stats for o in oids)
+    fresh = saved(partial)
+    stats.update(fresh)
     need = [o for o in oids if o not in stats]
-    for i in range(0, len(need), BATCH):
-        raw = git("log", "--no-walk=unsorted", "--stdin", "-z", "--numstat", "-M", "--no-ext-diff",
-                  "--no-textconv", "--no-show-signature", "--format=tformat:%x01%H%x02%an%x02%ae%x02",
-                  stdin="\n".join(need[i:i + BATCH]) + "\n")
-        cur, tokens = None, iter(raw.split("\0"))
-        for t in tokens:
-            t = t.lstrip("\n")
-            if t.startswith("\x01"):
-                head, _, t = t[1:].rpartition("\x02")
-                h, name, mail = (head.split("\x02") + ["", ""])[:3]
-                cur = stats[h] = [0, 0, name, mail]
-                t = t.lstrip("\n")
-            if not t or cur is None:
-                continue
-            add, rem, path = t.split("\t", 2)
-            cur[0] += 0 if add == "-" else int(add)
-            cur[1] += 0 if rem == "-" else int(rem)
-            if not path:  # a rename: the old and new names follow
-                next(tokens, None)
-                next(tokens, None)
-    for o in need:  # git gave nothing back for it (should not happen): count it as empty
+
+    def keep(got):
+        save(partial, got)
+        stats.update(got)
+
+    failed = read_all(git.path, home, (*LOG, "-M"), parse_lines, need, keep, since)
+    skip(work, failed)
+    for o in need:  # given up on, or git gave nothing back for it: count it as empty
         stats.setdefault(o, (0, 0, "", ""))
-    if need:
+    if need or fresh:
         names, mails = {}, {}
         packed = {h: [a, r, names.setdefault(n, len(names)), mails.setdefault(m, len(mails))]
                   for h, (a, r, n, m) in stats.items()}
         write_json(f, {"v": 1, "names": list(names), "mails": list(mails), "commits": packed})
-    return stats, len(need)
+        partial.unlink(missing_ok=True)
+    return stats, len(oids) - old
+
+
+def forget_skipped(work, cached):
+    """--force: commits given up on before are read again."""
+    f = work / "skipped"
+    try:
+        again = set(f.read_text("utf-8").split())
+    except OSError:
+        return
+    for h in again:
+        cached.discard(h)
+    try:
+        d = json.loads((work / "linestats.json").read_text("utf-8"))
+        d["commits"] = {h: v for h, v in d["commits"].items() if h not in again}
+        write_json(work / "linestats.json", d)
+    except (OSError, ValueError, KeyError):
+        pass
+    for name in ("files.partial", "lines.partial"):
+        have = saved(work / name)
+        if again & have.keys():
+            (work / name).unlink()
+            save(work / name, {h: v for h, v in have.items() if h not in again})
+    f.unlink()
+
+
+def assistant(name, mail):
+    """The AI assistant (a name in AI) that commits under this name and email, in lower
+    case, or None."""
+    noreply = NOREPLY.fullmatch(mail)
+    plain = name.removesuffix("[bot]").strip()
+    for label, login, names, mails in AI:
+        if mails.fullmatch(mail) or noreply and noreply[1] == login.lower():
+            return label
+        if names.fullmatch(plain) and (name not in HUMAN_NAMES or SHARED_MAILS.search(mail)):
+            return label
+    return None
 
 
 def people(stats, oids):
     """Groups commits by person: same author email or same name, ignoring generic ones.
-    Returns ({commit: index}, [{"name", "bot"}])."""
+    Each AI assistant is one "person", whoever's email it commits with.
+    Returns ({commit: index}, [{"name", "bot"}], {bot's name: its GitHub account})."""
     parent = {}
 
     def find(x):
@@ -885,6 +1422,10 @@ def people(stats, oids):
     keys = {}
     for name, mail in {(stats[o][2], stats[o][3]) for o in oids}:
         n, m = " ".join(name.lower().split()), mail.strip().lower()
+        ai = assistant(n, m)
+        if ai:
+            keys[name, mail] = f"ai:{ai}"
+            continue
         noreply = NOREPLY.fullmatch(m)
         mail_key = f"gh:{noreply[1]}" if noreply else f"m:{m}"
         ids = ([mail_key] if noreply or not SHARED_MAILS.search(m) else []) + \
@@ -900,37 +1441,202 @@ def people(stats, oids):
             names.append(Counter())
         names[i][name] += 1
         who[o] = i
-    return who, [{"name": clean(c.most_common(1)[0][0]) or "(no name)", "bot": any(BOT.search(n) for n in c)} for c in names]
+    folks, bots = [], {}
+    for root, c in zip(order, names):
+        used = [n for n, _ in c.most_common()]
+        ai = root[3:] if root.startswith("ai:") else None
+        shown = ai or clean(used[0]) or "(no name)"
+        bot = bool(ai) or any(BOT.search(n) for n in used)
+        folks.append({"name": shown, "bot": bot})
+        login = AI_LOGIN[ai] if ai else bot_login(used) if bot else None
+        if login:
+            bots.setdefault(shown, login)
+    return who, folks, bots
+
+
+def top_adders(commits, reach, who, folks, stats, count=5):
+    """The people and the bots who added the most lines, for the homepage: {"people": [[name,
+    lines added]], "bots": [...]}. Counts what the contributors page does when it opens: the
+    commits in reach (the main branches), without merges."""
+    added = Counter()
+    for c in commits:
+        if c["h"] in reach and len(c["p"]) < 2:
+            added[who[c["h"]]] += stats[c["h"]][0]
+    ranked = sorted(((folks[i]["name"], n, folks[i]["bot"]) for i, n in added.items() if n), key=lambda x: (-x[1], x[0]))
+    return {"people": [[name, n] for name, n, bot in ranked if not bot][:count],
+            "bots": [[name, n] for name, n, bot in ranked if bot][:count]}
+
+
+def bot_login(names):
+    """The GitHub account of a bot, from the names it commits under."""
+    for n in (n.strip().lower() for n in names):
+        if BOT_LOGIN.fullmatch(n) or n in BOT_LOGINS:
+            return BOT_LOGINS.get(n, n)
+    return None
+
+
+def known_bots(cfg):
+    """The bots of the last build, for a run that has nothing new to build."""
+    try:
+        return json.loads((cfg["work"] / "bots.json").read_text("utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def fetch_icon(cfg, login, token):
+    """A GitHub account's profile picture as a data: address, or None when it has none. The
+    pages allow no outside requests, so the picture itself goes in the data."""
+    headers = {"Accept": "application/vnd.github+json", "User-Agent": "git-reflector"}
+    req = urllib.request.Request(f"{cfg['api']}/users/{quote(login)}", headers=headers)
+    if token:
+        req.add_unredirected_header("Authorization", f"Bearer {token}")
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
+            url = json.loads(r.read(1 << 20)).get("avatar_url") or ""
+        if urlsplit(url).scheme != "https" or urlsplit(url).netloc != ICON_HOST:
+            return None
+        url += ("&" if "?" in url else "?") + "s=40"   # shown at 20 pixels, sharp on dense screens
+        with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "git-reflector"}), timeout=15) as r:
+            body = r.read(ICON_BYTES + 1)
+    except urllib.error.HTTPError as e:
+        if e.code in (404, 410, 451):
+            return None
+        raise
+    kind = next((k for magic, k in ICON_TYPES if body.startswith(magic)), None)
+    if not kind or len(body) > ICON_BYTES:
+        return None
+    return f"data:image/{kind};base64,{base64.b64encode(body).decode()}"
+
+
+def bot_icons(cfg, bots):
+    """{bot's name: its icon}, fetching the ones that are missing or old. Never fails the
+    build: when GitHub doesn't answer, the icons saved before are used and the rest wait."""
+    file = cfg["work"] / "bot-icons.json"
+    try:
+        saved = json.loads(file.read_text("utf-8"))
+    except (OSError, ValueError):
+        saved = {}
+    now = time.time()
+    due = [b for b in dict.fromkeys(bots.values()) if b not in saved or
+           now - saved[b]["checked"] > 86400 * (ICON_DAYS if saved[b]["icon"] else NO_ICON_DAYS)]
+    due.sort(key=lambda b: saved[b]["checked"] if b in saved else 0)   # never asked for: first
+    try:
+        token = cfg["token"].read_text().strip()
+    except OSError:
+        token = ""
+    got = 0
+    for login in due[:ICONS_PER_BUILD]:
+        try:
+            icon = fetch_icon(cfg, login, token)
+        except (OSError, http.client.HTTPException, ValueError, AttributeError) as e:
+            log(f"bot icons: stopped at {login} ({e}); the rest wait for the next build")
+            break
+        # An account that is gone keeps the icon it had
+        saved[login] = {"checked": int(now), "icon": icon or saved.get(login, {}).get("icon")}
+        got += bool(icon)
+        write_json(file, saved)
+    if got:
+        log(f"bot icons: {got} fetched from GitHub")
+    return {name: saved[b]["icon"] for name, b in bots.items() if saved.get(b, {}).get("icon")}
+
+
+def refresh_icons(cfg):
+    """The icons beside the last build's data, without rebuilding it."""
+    icons, f = bot_icons(cfg, known_bots(cfg)), cfg["out"] / "data" / "icons.json"
+    try:
+        if json.loads(f.read_text("utf-8")) == icons:
+            return
+    except (OSError, ValueError):
+        pass
+    write_json(f, icons)
+    os.chmod(f, 0o644)
+
+
+def read_shard(path):
+    """One data/d/ file of the last build, {commit: details}; {} when it can't be read."""
+    try:
+        return json.loads(path.read_text("utf-8"))
+    except (OSError, ValueError):
+        return {}
 
 
 def old_shards(out):
-    """Per-commit details from the last build: they never change, so they are reused."""
-    have = {}
+    """The commits whose details the last build saved: they never change, so they are reused.
+    Only their ids are kept here; write_shards reads the details again, a file at a time."""
+    have = set()
     for f in (out / "data" / "d").glob("*.json"):
-        try:
-            have.update(json.loads(f.read_text("utf-8")))
-        except (OSError, ValueError):
-            pass
+        have.update(read_shard(f))
     return have
+
+
+def write_shards(dest, out, commits, cached, files):
+    """data/d/: each commit's details, a file per first two digits of its id. One file at a
+    time, so only its commits' old and new details are in memory."""
+    shards = {}
+    for c in commits:
+        shards.setdefault(c["h"][:2], []).append(c)
+    for k, group in shards.items():
+        old = read_shard(out / "data" / "d" / f"{k}.json")
+        write_json(dest / f"{k}.json", {
+            c["h"]: old[c["h"]] if c["h"] in cached else
+            [c["at"], c["cn"], c["ct"], c["b"], *files.get(c["h"], [0, 0, 0, []])]
+            for c in group})
 
 
 # --- Writing ------------------------------------------------------------------
 
+def to_json(obj):
+    return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
+
+
+def write_items(f, value):
+    """Writes value as JSON. A list (or a generator of its items) or a dict is written
+    JSON_CHUNK items at a time."""
+    if isinstance(value, dict):
+        items, make, ends = iter(value.items()), dict, "{}"
+    elif isinstance(value, (list, tuple, GeneratorType)):
+        items, make, ends = iter(value), list, "[]"
+    else:
+        f.write(to_json(value))
+        return
+    f.write(ends[0])
+    sep = ""
+    while chunk := make(islice(items, JSON_CHUNK)):
+        f.write(sep + to_json(chunk)[1:-1])
+        sep = ","
+    f.write(ends[1])
+
+
 def write_json(path, obj):
+    """The same file as json.dumps of obj, without ever holding all of it as one string:
+    on a big site that takes several times the memory of the file. The values of a dict
+    (its keys are strings) are written in pieces too."""
     tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(obj, ensure_ascii=False, separators=(",", ":")), "utf-8", newline="\n")
+    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+        if isinstance(obj, dict):
+            sep = "{"
+            for k, v in obj.items():
+                f.write(f"{sep}{to_json(k)}:")
+                write_items(f, v)
+                sep = ","
+            f.write("}" if obj else "{}")
+        else:
+            write_items(f, obj)
     os.replace(tmp, path)
 
 
-def static_page(html, base, ver, cgit):
+def static_page(html, base, ver, cgit, off=()):
     """Makes a page work from files: links to where each site is served, the CSP,
-    and where cgit is. Data, scripts and styles all come from the tree view (base)."""
+    and where cgit is. Data, and the scripts and styles pages share, come from the tree view
+    (base); a page with a folder of its own (timeline/, contributors/) has its own ones there.
+    off: the parts turned off, which the page then doesn't link to (data-off)."""
     def sub(text, a, b):
         if a not in text:
             raise RuntimeError(f"page changed: cannot find {a!r}")
         return text.replace(a, b)
     attr = cgit.replace("&", "&amp;").replace('"', "&quot;")
-    html = sub(html, '<html lang="en">', f'<html lang="en" data-static data-base="{base}" data-cgit="{attr}">')
+    gone = f' data-off="{" ".join(off)}"' if off else ""
+    html = sub(html, '<html lang="en">', f'<html lang="en" data-static data-base="{base}" data-cgit="{attr}"{gone}>')
     html = sub(html, '<meta charset="utf-8">',
                f'<meta charset="utf-8">\n<meta http-equiv="Content-Security-Policy" content="{CSP}">\n'
                '<meta name="referrer" content="no-referrer">\n<meta name="robots" content="noindex">')
@@ -940,26 +1646,42 @@ def static_page(html, base, ver, cgit):
         html = html.replace(f'href="{link}"', f'href="{target}"')
     html = html.replace('href="@HOME@"', 'href="/"')  # the gitreflector homepage
     for name in ver:
-        html = re.sub(rf'\b(href|src)="/{re.escape(name)}"', rf'\1="{base}{name}?v={ver[name]}"', html)
+        at = f"/{name}" if "/" in name else f"{base}{name}"
+        html = re.sub(rf'\b(href|src)="/{re.escape(name)}"', rf'\1="{at}?v={ver[name]}"', html)
     left = [m for m in re.findall(r'\b(?:href|src)="(/[^"]*)"', html) if m != "/" and not m.startswith(SITES)]
     if left:
         raise RuntimeError(f"a link on the page was not converted: {left[0]}")
     return html
 
 
+def source(cfg, name):
+    """Where a page or script is installed: in TREE_ASSETS, or for timeline/... and contributors/... beside it."""
+    return (cfg["assets"].parent if "/" in name else cfg["assets"]) / name
+
+
 def page_hash(cfg):
-    """Changes when the pages or scripts in TREE_ASSETS change (a gitreflector update)."""
-    return hashlib.sha1("".join(hashlib.sha1((cfg["assets"] / n).read_bytes()).hexdigest()
-                                for n in (*ASSETS, *PAGES)).encode()).hexdigest()[:12]
+    """Changes when the installed pages or scripts change (a gitreflector update), when a part
+    is turned on or off, or when the repo archive is (cgit's archive tab)."""
+    return hashlib.sha1(("".join(hashlib.sha1(source(cfg, n).read_bytes()).hexdigest() for n in (*ASSETS, *PAGES))
+                         + ("" if cfg["archive_on"] else "no archive")
+                         + "".join(f" no {m}" for m in MODULES if m not in cfg["on"])).encode()).hexdigest()[:12]
 
 
 def write_pages(cfg, dest):
-    """Scripts and pages into dest; each file is swapped in whole, so readers never see half."""
-    ver = {n: hashlib.sha1((cfg["assets"] / n).read_bytes()).hexdigest()[:8] for n in ASSETS}
-    files = {n: (cfg["assets"] / n).read_bytes() for n in ASSETS}
-    for page, folder in PAGES.items():
-        html = static_page((cfg["assets"] / page).read_text("utf-8"), BASE, ver, cfg["cgit"])
+    """Scripts and pages into dest; each file is swapped in whole, so readers never see half.
+    The pages and own scripts of a part that is off are left as they are."""
+    ver = {n: hashlib.sha1(source(cfg, n).read_bytes()).hexdigest()[:8] for n in ASSETS}
+    files = {n: source(cfg, n).read_bytes() for n in ASSETS if OWN_ASSETS.get(n) in (None, *cfg["on"])}
+    gone = [m for m in MODULES if m not in cfg["on"]]
+    for page, (folder, module) in PAGES.items():
+        if module in gone:
+            continue
+        html = static_page(source(cfg, page).read_text("utf-8"), BASE, ver, cfg["cgit"], gone)
         files[f"{folder}/index.html" if folder else "index.html"] = html.encode("utf-8")
+    off = "" if cfg["archive_on"] else " data-no-archive"   # cgit.js: no archive tab
+    files[CGIT_HEAD] = (f'<meta name="viewport" content="width=device-width, initial-scale=1">\n'
+                        f'<link rel="stylesheet" href="{BASE}cgit.css?v={ver["cgit.css"]}">\n'
+                        f'<script src="{BASE}cgit.js?v={ver["cgit.js"]}" defer{off}></script>\n').encode("utf-8")
     for name, body in files.items():
         f = dest / name
         f.parent.mkdir(parents=True, exist_ok=True)
@@ -978,6 +1700,25 @@ def refresh_pages(cfg):
     cfg["work"].mkdir(parents=True, exist_ok=True)
     (cfg["work"] / "pages").write_text(page_hash(cfg) + "\n")
     log("pages and scripts refreshed, data kept")
+    return 0
+
+
+def refresh_news(cfg):
+    """Only the news, from news.txt as it is now, over the last build's data: quick, so an
+    import shows at once. The next build still sees that news.txt changed, and writes it again."""
+    meta = cfg["out"] / "data" / "meta.json"
+    if not cfg["on"]:
+        log(f"{OFF}: the pages stay as they are")
+        return 0
+    if not meta.is_file():
+        log("no build yet: the first build puts the news on the pages")
+        return 0
+    posts = news(cfg["news"])
+    data = json.loads(meta.read_text("utf-8"))
+    data["news"] = posts
+    write_json(meta, data)
+    os.chmod(meta, 0o644)
+    log(f"news: {len(posts)} {'post' if len(posts) == 1 else 'posts'} on the pages")
     return 0
 
 
@@ -1023,6 +1764,8 @@ def build(cfg, force=False):
     if have and not stamp.is_file() and legacy.is_file() and changed == 0:
         stamp.write_text(fp + "\n")  # built by an older version and no ref moved since: keep it
     if not force and have and stamp.is_file() and stamp.read_text().strip() == fp:
+        phase("checking the bots' icons")
+        refresh_icons(cfg)
         pages = cfg["work"] / "pages"
         if not pages.is_file() or pages.read_text().strip() != page_hash(cfg):
             phase(None)
@@ -1032,22 +1775,28 @@ def build(cfg, force=False):
         return 0
 
     phase("listing every commit (git log)")
-    commits = read_commits(git, tips)
+    cached = old_shards(cfg["out"])
+    if force:
+        forget_skipped(cfg["work"], cached)
+    commits = read_commits(git, tips, cached)
     at = {c["h"]: i for i, c in enumerate(commits)}
     oids = [c["h"] for c in commits]
-    phase(f"loading the last build's details of {len(commits)} commits")
-    cached = old_shards(cfg["out"])
+    home = homes(mirrors, {r: [e["oid"] for e in branches[r] + archived[r]] for r in names}, commits, at)
+    reading = time.time()
     new_oids = [h for h in oids if h not in cached]
     phase(f"reading the files of {len(new_oids)} new {'commit' if len(new_oids) == 1 else 'commits'}")
-    files = read_files(git, new_oids)
+    files = read_files(git, cfg["work"], home, commits, new_oids, reading)
     phase("counting lines")
-    stats, new_lines = line_counts(git, cfg["work"], oids)
+    stats, new_lines = line_counts(git, cfg["work"], home, oids, reading)
     phase("grouping commits by person")
-    who, folks = people(stats, oids)
+    who, folks, bots = people(stats, oids)
+    write_json(cfg["work"] / "bots.json", bots)
+    phase("fetching the bots' icons")
+    icons = bot_icons(cfg, bots)
 
     authors = {}
-    rows = [[c["h"], [at[p] for p in c["p"] if p in at], authors.setdefault(c["an"], len(authors)), c["ct"], c["s"]]
-            for c in commits]
+    for c in commits:
+        authors.setdefault(c["an"], len(authors))
     ref_rows = [[e["kind"], i, clean(e["name"]), at[e["oid"]]] for i, r in enumerate(names) for e in by_repo[r]
                 if e["oid"] in at]
     gone = {d["repo"] for d in died}
@@ -1059,7 +1808,8 @@ def build(cfg, force=False):
         about_cache = {}
     abouts = {}
     repos = []
-    for r in names:
+    for n, r in enumerate(names):
+        progress(n, names, "projects")
         path = mirrors.get(r)
         default = default_branch(path) if path else None
         main = next((e["oid"] for e in branches[r] if e["name"] == default), None) or \
@@ -1097,6 +1847,7 @@ def build(cfg, force=False):
                 stack.extend(p for p in commits[at[h]]["p"] if p in at)
         cross[mode] = [e for e in cross_events([p for p in parents if p[0] in reach], tip_of, gone)]
         if mode == "default":
+            top = top_adders(commits, reach, who, folks, stats)
             main_tips = {r: sorted(v, key=lambda h: -commits[at[h]]["ct"]) for r, v in tip_of.items()}
     # Repos that are copies of each other, matching copied commits by what they are, not their hash
     phase("finding copies and forks")
@@ -1128,8 +1879,10 @@ def build(cfg, force=False):
             if r["name"] in placed:
                 r["auto"] = placed[r["name"]]
 
+    # A row per commit, made as it is written: on a big site the lists would take much memory
+    rows = ([c["h"], [at[p] for p in c["p"] if p in at], authors[c["an"]], c["ct"], c["s"]] for c in commits)
     data = {"repos": names, "authors": list(authors), "refs": ref_rows, "commits": rows, "copies": groups}
-    lines = {"people": folks, "commits": [[who[h], *stats[h][:2]] for h in oids]}
+    lines = {"people": folks, "commits": ([who[h], *stats[h][:2]] for h in oids)}
 
     phase("writing the data and pages")
     out = cfg["out"]
@@ -1139,23 +1892,18 @@ def build(cfg, force=False):
     (new / "data" / "d").mkdir(parents=True)
     write_json(new / "data" / "commits.json", {"fp": fp, **data})
     write_json(new / "data" / "stats.json", {"fp": fp, **lines})
+    write_json(new / "data" / "icons.json", icons)
     for mode, events in cross.items():
         write_json(new / "data" / f"cross-{mode}.json", {"fp": fp, "events": events})
-    shards = {}
-    for c in commits:
-        if c["h"] in cached:
-            shards.setdefault(c["h"][:2], {})[c["h"]] = cached[c["h"]]
-        else:
-            n = files.get(c["h"], [0, 0, 0, []])
-            shards.setdefault(c["h"][:2], {})[c["h"]] = [c["at"], c["cn"], c["ct"], c["b"], *n]
-    for k, v in shards.items():
-        write_json(new / "data" / "d" / f"{k}.json", v)
+    write_shards(new / "data" / "d", out, commits, cached, files)
     write_json(new / "data" / "moved.json", read_moved(cfg["moved"]))
     write_pages(cfg, new)
     # meta.json last: the pages read it first, and it names the build the other files belong to.
     write_json(new / "data" / "meta.json", {"fp": fp, "checked": int(time.time()), "repos": repos, "sections": sections,
                                             "deaths": died, "news": posts, "links": links, "milestones": marks,
-                                            "contributors": sum(not f["bot"] for f in folks)})
+                                            "contributors": sum(not f["bot"] for f in folks), "top": top,
+                                            # For the pages' loading bars: nginx compresses these, so the browser isn't told
+                                            "sizes": {n: (new / "data" / n).stat().st_size for n in ("commits.json", "stats.json")}})
     for f in new.rglob("*"):
         os.chmod(f, 0o755 if f.is_dir() else 0o644)
 
@@ -1176,6 +1924,7 @@ def build(cfg, force=False):
             os.replace(p, dest)
     new.rmdir()
     stamp.write_text(fp + "\n")
+    (cfg["work"] / "files.partial").unlink(missing_ok=True)   # all in data/d/ now
     (cfg["work"] / "pages").write_text(page_hash(cfg) + "\n")
     size = sum(f.stat().st_size for f in out.rglob("*") if f.is_file())
     phase(None)
@@ -1197,8 +1946,17 @@ def main():
             return refresh_pages(cfg)
         if "--sections" in sys.argv[1:]:
             return regroup(cfg)
+        if "--news" in sys.argv[1:]:
+            return refresh_news(cfg)
         if "--cgit" in sys.argv[1:]:
             return cgit_only(cfg)
+        if force and not cfg["on"]:
+            cfg["on"] = set(MODULES)   # everything off: --force builds it all once
+        if not cfg["on"]:
+            log(f"{OFF}: the pages stay as they are; --force builds them once anyway")
+            return 0
+        global JOBS
+        JOBS = cfg["jobs"]
         # "update.sh --refresh" asks the next build to redo everything, once
         flag = cfg["work"] / "force"
         if flag.exists():
@@ -1213,6 +1971,11 @@ def main():
         if code == 0:
             flag.unlink(missing_ok=True)
         return code
+    except Paused:
+        done, items = STEP["at"][:2]
+        log(f"stopped {STEP['name']} after {dur(READ_FOR)}, {len(items) - done} left: what was read is saved, "
+            "and the next run carries on from there (the pages stay as they are until then)")
+        return 0
     except (RuntimeError, OSError, subprocess.SubprocessError, ValueError) as e:
         step = f" while {STEP['name']}" if STEP["name"] else ""
         log(f"FAILED{step}: {e}")
@@ -1220,4 +1983,6 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    with spin.spinner("Reading the mirrors"):
+        code = main()
+    sys.exit(code)

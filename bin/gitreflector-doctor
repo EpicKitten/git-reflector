@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Checks a git-reflector install and says what is wrong, with a hint for each problem.
 #
-#   sudo gitreflector-doctor        # every check
-#   sudo gitreflector-doctor -q     # only warnings and problems
+#   sudo gitreflector-doctor          # every check
+#   sudo gitreflector-doctor --quick  # only that the basic files and folders are in place
+#   sudo gitreflector-doctor -q       # only warnings and problems (also with --quick)
 #
 # It only reads: nothing is changed, started or fixed. Exit status 0 when nothing is
 # wrong (warnings allowed), 1 when something is. Run it as root to see everything
@@ -11,13 +12,13 @@ set -uo pipefail
 
 CONFIG=${GITREFLECTOR_CONFIG:-/etc/gitreflector/config.env}
 USER_=${GIT_USER:-gitreflector}
-quiet=0
-case "${1:-}" in
+quiet=0 quick=0
+for arg in "$@"; do case "$arg" in
     -q|--quiet) quiet=1 ;;
-    -h|--help) sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
-    "") ;;
-    *) echo "usage: $0 [-q]"; exit 2 ;;
-esac
+    --quick) quick=1 ;;
+    -h|--help) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) echo "usage: $0 [--quick] [-q]"; exit 2 ;;
+esac; done
 
 if [ -t 1 ]; then G=$'\e[32m' Y=$'\e[33m' R=$'\e[31m' B=$'\e[1m' D=$'\e[2m' N=$'\e[0m'; else G="" Y="" R="" B="" D="" N=""; fi
 problems=0 warnings=0 section="" checking=""
@@ -70,6 +71,19 @@ bad()  { spin_label "$checking"; title; printf '%s  %s✗%s %s\n' "$CL" "$R" "$N
 info() { spin_label "$checking"; [ "$quiet" = 1 ] || printf '%s    %s%s%s\n' "$CL" "$D" "$1" "$N"; }
 have() { command -v "$1" >/dev/null 2>&1; }
 plural() { if [ "$1" = 1 ]; then echo "1 $2"; else echo "$1 ${3:-${2}s}"; fi; }
+# Prints the summary and ends with the exit status
+finish() {
+    spin_stop
+    echo
+    if [ "$problems" -gt 0 ]; then
+        printf '%s%d problem(s)%s, %d warning(s)\n' "$R" "$problems" "$N" "$warnings"; exit 1
+    elif [ "$warnings" -gt 0 ]; then
+        printf '%sNo problems%s, %d warning(s)\n' "$G" "$N" "$warnings"
+    else
+        printf '%sAll good%s\n' "$G" "$N"
+    fi
+    exit 0
+}
 # Age of a file or a time, as "3h 12m"
 ago() { local s=$1; [ "$s" -lt 0 ] && s=0; if [ "$s" -ge 86400 ]; then echo "$((s / 86400))d $((s % 86400 / 3600))h"; elif [ "$s" -ge 3600 ]; then echo "$((s / 3600))h $((s % 3600 / 60))m"; else echo "$((s / 60))m"; fi; }
 age_of() { echo $(( $(date +%s) - $(stat -c %Y "$1") )); }
@@ -112,6 +126,61 @@ for k in MIRROR_ROOT SNAPSHOT_ROOT TORRENT_ROOT STATE_DIR; do
     [ -n "${!k:-}" ] || bad "$k is not set in $CONFIG" "copy it from the repo's config.env"
 done
 TREE_ROOT=${TREE_ROOT:-/srv/www/tree} ARCHIVE_ROOT=${ARCHIVE_ROOT:-/srv/archive}
+
+# --- Quick check (--quick) ------------------------------------------------------
+# Only whether what an install is made of is in place: one line per group, a second or
+# two whatever the number of repos. No pages are fetched, no mirrors read and no folder
+# sizes counted. update.sh runs this before each update.
+if [ "$quick" = 1 ]; then
+    if [ "$in_docker" = 1 ]; then fix="pull the image again and restart the container"; else fix="run update.sh from the git-reflector checkout"; fi
+    # in_place <what> <file>...: every file exists and isn't empty (a full disk leaves empty ones)
+    in_place() {
+        local what=$1 f gone=""; shift
+        for f in "$@"; do [ -s "$f" ] || gone="$gone $f"; done
+        if [ -n "$gone" ]; then bad "$what: missing or empty:$gone" "$fix"; else ok "$what"; fi
+    }
+    head_ "Programs"
+    gone=""
+    for p in git curl python3 nginx mktorrent; do have "$p" || gone="$gone $p"; done
+    if [ -n "$gone" ]; then bad "not installed:$gone" "install with your package manager (apt, dnf, pacman or zypper)"; else ok "git, curl, python3, nginx and mktorrent"; fi
+    gone=""
+    for b in sync github tree stats publish torrent add admin doctor; do
+        f=/usr/local/bin/gitreflector-$b
+        [ -x "$f" ] && [ -s "$f" ] || gone="$gone $f"
+    done
+    if [ -n "$gone" ]; then bad "missing, empty or not executable:$gone" "$fix"; else ok "git-reflector's commands"; fi
+
+    head_ "Folders"
+    if id "$USER_" >/dev/null 2>&1; then
+        gone="" locked=""
+        for k in MIRROR_ROOT SNAPSHOT_ROOT TORRENT_ROOT STATE_DIR TREE_ROOT ARCHIVE_ROOT; do
+            d=${!k:-}
+            [ -n "$d" ] || continue   # reported under Settings
+            if [ ! -d "$d" ]; then gone="$gone $d"
+            elif ! as_user test -w "$d" && { [ "$(id -u)" = 0 ] || [ "$in_docker" = 1 ]; }; then locked="$locked $d"; fi
+        done
+        [ -z "$gone" ] || bad "missing:$gone" "is a disk not mounted? If not: install -d -o $USER_ -g $USER_ -m 2775$gone"
+        [ -z "$locked" ] || bad "$USER_ cannot write to:$locked" "chown $USER_:$USER_$locked"
+        [ -n "$gone$locked" ] || ok "mirrors, snapshots, torrents, state, tree view and archive"
+    else
+        bad "user $USER_ does not exist" "re-run setup"
+    fi
+
+    head_ "Files"
+    in_place "homepage" "$HOME_ROOT/index.html"
+    in_place "archive and stats pages" "$ARCHIVE_ROOT"/{index.html,archive.js} "$TREE_ROOT"/stats/{index.html,stats.js,stats.css}
+    if [ "$in_docker" = 0 ]; then
+        in_place "templates" /usr/local/share/gitreflector/{config.env,tools/render-homepage.sh,web/index.html,web/index-multi.html,tree/app.js,timeline/index.html,contributors/index.html}
+        fix="$fix; if that doesn't bring it back, re-run setup"   # updates edit most of these, but don't create them
+        in_place "systemd units" /etc/systemd/system/gitreflector{.service,.timer,-publish.service,-torrent.service,-update.service}
+    fi
+    in_place "nginx and cgit settings" /etc/cgitrc /etc/nginx/gitreflector-{tree,download,home,security}.inc
+    if [ ! -s /etc/nginx/conf.d/gitreflector.conf ] && [ ! -s /etc/nginx/sites-available/gitreflector ]; then
+        bad "no git-reflector nginx site found" "re-run setup, or tools/split-domains.sh for several domains"
+    fi
+    finish
+fi
+
 # Settings added since this config.env was written: the scripts use their defaults, and
 # every update adds them (gitreflector-admin config --fill); commented-out ones stay as they are
 example=""
@@ -128,7 +197,7 @@ if [ -n "$example" ]; then
              "$(if [ "$in_docker" = 1 ]; then echo "add them with their defaults: gitreflector-admin config --fill"; else echo "the next update adds them with their defaults, or now: sudo gitreflector-admin config --fill"; fi)"
     fi
 fi
-# The homepage's title, subtitle and donations are written into the page when it is made:
+# The homepage's title, subtitle, donations and panels are written into the page when it is made:
 # a config.env edited by hand shows only once the page is made again
 page="$HOME_ROOT/index.html"
 if [ -r "$page" ]; then
@@ -144,6 +213,17 @@ if [ -r "$page" ]; then
         else ok "donations: $(plural "$coins" address addresses) on the homepage"; fi
     elif grep -q 'class="donate"' "$page"; then stale="$stale DONATIONS"
     fi
+    # What is turned off has no card and no links there (tools/render-homepage.sh)
+    archive_on=1
+    [ "${SAVE_RELEASES:-1}${SAVE_ISSUES:-1}${SAVE_FORKS:-1}" != 000 ] || archive_on=0
+    for part in "TREE ${TREE:-1} /tree/" "TIMELINE ${TIMELINE:-1} /timeline/" \
+                "CONTRIBUTORS ${CONTRIBUTORS:-1} /contributors/" "STATS ${STATS:-1} /stats/" "TORRENT ${TORRENT:-1} /torrents/latest.torrent" \
+                "SAVE_* $archive_on /archive/"; do
+        read -r pname pon phref <<<"$part"
+        shown=1; grep -qF "href=\"$phref\"" "$page" || shown=0
+        [ "$pon" = 0 ] || pon=1
+        [ "$shown" = "$pon" ] || stale="$stale $pname"
+    done
     if [ -n "$stale" ]; then
         warn "the homepage doesn't show ${stale# } as config.env has it yet" \
              "$([ "$in_docker" = 1 ] && echo "restart the container" || echo "sudo /usr/local/share/gitreflector/tools/render-homepage.sh again (or run update.sh)")"
@@ -212,7 +292,7 @@ if [ -n "$cgit_bin" ] && [ -d "${MIRROR_ROOT:-}" ]; then
     fi
 fi
 missing=0
-for b in gitreflector-sync gitreflector-github gitreflector-tree gitreflector-torrent gitreflector-add gitreflector-admin gitreflector-doctor; do
+for b in gitreflector-sync gitreflector-github gitreflector-tree gitreflector-torrent gitreflector-add gitreflector-admin gitreflector-doctor gitreflector-links; do
     [ -x "/usr/local/bin/$b" ] || { bad "/usr/local/bin/$b is missing" "run update.sh from the git-reflector checkout"; missing=1; }
 done
 [ "$missing" = 0 ] && ok "git-reflector's commands are installed"
@@ -220,7 +300,7 @@ done
 if [ "$in_docker" = 0 ]; then
     share=/usr/local/share/gitreflector
     gone_=""
-    for f in config.env tools/render-homepage.sh web/index.html web/index-multi.html tree/app.js; do
+    for f in config.env tools/render-homepage.sh web/index.html web/index-multi.html tree/app.js timeline/index.html contributors/index.html; do
         [ -e "$share/$f" ] || gone_="$gone_ $share/$f"
     done
     if [ -n "$gone_" ]; then warn "missing:$gone_ (gitreflector-admin config and the tree view use them)" "run update.sh"
@@ -347,7 +427,7 @@ if [ -d "${MIRROR_ROOT:-}" ]; then
     # their folders wait in .attic/ for the operator to delete
     if [ -d "$MIRROR_ROOT/.attic" ]; then
         n=$(find "$MIRROR_ROOT/.attic" -mindepth 1 -maxdepth 3 -type d -name '*.git' 2>/dev/null | wc -l)
-        [ "$n" -gt 0 ] && info "$n retired $([ "$n" = 1 ] && echo copy || echo copies) in $MIRROR_ROOT/.attic ($(sizeof "$MIRROR_ROOT/.attic")): delete that folder to free the space"
+        [ "$n" -gt 0 ] && info "$n retired $([ "$n" = 1 ] && echo copy || echo copies) in $MIRROR_ROOT/.attic ($(sizeof "$MIRROR_ROOT/.attic")): sudo gitreflector-admin attic --clean checks them and frees the space"
     fi
 fi
 
@@ -425,7 +505,7 @@ elif have systemctl; then
             bad "the last $pubwhat run failed ($presult)" "journalctl -u gitreflector-publish -n 50"
         fi
     fi
-    if [ "$has_torrent_unit" = 1 ]; then
+    if [ "$has_torrent_unit" = 1 ] && [ "${TORRENT:-1}" != 0 ]; then
         tstate=$(systemctl show -p ActiveState --value gitreflector-torrent.service 2>/dev/null)
         tresult=$(systemctl show -p Result --value gitreflector-torrent.service 2>/dev/null)
         if [ "$tstate" = activating ]; then
@@ -438,6 +518,34 @@ elif have systemctl; then
             ok "the last torrent run finished without errors"
         else
             bad "the last torrent run failed ($tresult)" "journalctl -u gitreflector-torrent -n 50"
+        fi
+    fi
+    # The restic backup, when it is on (BACKUP=1)
+    if [ "${BACKUP:-0}" = 1 ]; then
+        renv="$(dirname "$CONFIG")/restic.env"
+        if ! have restic; then
+            bad "BACKUP=1, but restic is not installed" "install it with your package manager (apt install restic, dnf install restic)"
+        elif [ ! -e "$renv" ]; then
+            bad "BACKUP=1, but $renv is missing" "gitreflector-backup --help shows what goes in it"
+        elif [ -n "$(find "$renv" -perm /044 2>/dev/null)" ]; then
+            bad "$renv, which holds the backup's password, can be read by other users" "sudo chown root:root $renv; sudo chmod 600 $renv"
+        elif [ "$(systemctl show -p LoadState --value gitreflector-backup.service 2>/dev/null)" != loaded ]; then
+            bad "BACKUP=1, but gitreflector-backup.service is not installed" "run update.sh from the git-reflector checkout"
+        else
+            bstate=$(systemctl show -p ActiveState --value gitreflector-backup.service 2>/dev/null)
+            bresult=$(systemctl show -p Result --value gitreflector-backup.service 2>/dev/null)
+            blast=$(stat -c %Y "${STATE_DIR:-/var/lib/gitreflector}/last-backup" 2>/dev/null || echo 0)
+            if [ "$bstate" = activating ]; then
+                ok "a backup is running now (in its own service)"
+            elif [ -n "$bresult" ] && [ "$bresult" != success ]; then
+                bad "the last backup failed ($bresult)" "journalctl -u gitreflector-backup -n 50"
+            elif [ "$blast" = 0 ]; then
+                warn "BACKUP=1, but no backup has been made yet" "sudo gitreflector-backup --init, once; then sudo systemctl start --no-block gitreflector-backup"
+            elif [ $(( $(date +%s) - blast )) -gt $(( (${BACKUP_EVERY_HOURS:-6} + 24) * 3600 )) ]; then
+                bad "the last good backup was $(ago $(( $(date +%s) - blast ))) ago" "journalctl -u gitreflector-backup -n 50"
+            else
+                ok "the last backup was $(ago $(( $(date +%s) - blast ))) ago"
+            fi
         fi
     fi
     # The steps marked "-" in the unit may fail without failing the run: their errors are in the log
@@ -475,10 +583,10 @@ fi
 head_ "Last sync"
 stats=${STATS_FILE:-${TORRENT_ROOT:-/srv/www/torrents}/stats.json}
 if [ -r "$stats" ]; then
-    read -r repos last ok_n failed gone preserved < <(python3 - "$stats" <<'PY'
+    read -r repos last ok_n failed gone preserved waiting < <(python3 - "$stats" <<'PY'
 import json, sys
 s = json.load(open(sys.argv[1]))
-print(s.get("repos", 0), s.get("last_sync", ""), s.get("ok", 0), s.get("failed", 0), s.get("gone", 0), s.get("preserved", 0))
+print(s.get("repos", 0), s.get("last_sync", ""), s.get("ok", 0), s.get("failed", 0), s.get("gone", 0), s.get("preserved", 0), s.get("waiting", 0))
 PY
 )
     t=$(date -d "$last" +%s 2>/dev/null || echo 0)
@@ -488,6 +596,10 @@ PY
     else ok "finished $(ago "$age") ago: $(plural "$repos" repo), $ok_n ok, $gone gone upstream ($preserved kept)"; fi
     if [ "${failed:-0}" -gt 0 ]; then
         warn "$(plural "$failed" repo) failed to sync" "journalctl -u gitreflector --since -2h | grep FAIL"
+    fi
+    if [ "${waiting:-0}" -gt 0 ]; then
+        warn "$(plural "$waiting" repo) not asked this time: the git host didn't answer before, so the wait grows, up to ${BACKOFF_MAX_HOURS:-24}h" \
+            "sudo ls ${STATE_DIR:-/var/lib/gitreflector}/no-answer; to try them now: sudo gitreflector-add --waiting"
     fi
 else
     warn "no stats yet ($stats): the first sync has not finished" "systemctl start --no-block gitreflector.service; journalctl -fu gitreflector"
@@ -517,8 +629,13 @@ elif [ -r "$stats" ]; then
     warn "no $status yet, so the homepage's sync panel is empty" "the next sync writes it"
 fi
 meta="$TREE_ROOT/data/meta.json"
-if [ -r "$meta" ]; then
-    ok "tree view built ($(ago "$(age_of "$meta")") ago; rebuilt only when something changes)"
+tree_off=""
+for v in TREE TIMELINE CONTRIBUTORS; do [ "${!v:-1}" != 0 ] || tree_off+=" $v=0"; done
+if [ "${TREE:-1}" = 0 ] && [ "${TIMELINE:-1}" = 0 ] && [ "${CONTRIBUTORS:-1}" = 0 ]; then
+    ok "tree view, timeline and contributors off:$tree_off"
+elif [ -r "$meta" ]; then
+    [ -z "$tree_off" ] || info "off:$tree_off"
+    ok "tree view data built ($(ago "$(age_of "$meta")") ago; rebuilt only when something changes)"
     # Repos whose main branch is the same as, or contained in, another's (copied commits count as
     # the same commit). Only a note: whether to keep them in repos.txt is up to you.
     dups=$(python3 - "$meta" 2>/dev/null <<'PY'
@@ -537,7 +654,9 @@ else
     warn "the tree view has not been built yet" "sudo -u $USER_ gitreflector-tree"
 fi
 torrent="${TORRENT_ROOT:-/srv/www/torrents}/latest.torrent"
-if [ -e "$torrent" ]; then
+if [ "${TORRENT:-1}" = 0 ]; then
+    ok "torrent off (TORRENT=0)"
+elif [ -e "$torrent" ]; then
     a=$(age_of "$torrent") every=$(( ${TORRENT_EVERY_HOURS:-24} * 3600 ))
     if [ "$a" -gt $(( every * 2 + 7200 )) ]; then
         warn "the latest torrent is $(ago "$a") old (one is due every ${TORRENT_EVERY_HOURS:-24}h when something changed)" \
@@ -601,6 +720,51 @@ if [ -e "$glf" ]; then
     fi
 elif [ "$gl_src" -gt 0 ]; then
     info "$(plural "$gl_src" "GitLab address" "GitLab addresses") in REPO_SOURCES, read without a token ($glf): fine for public groups, but the API's limits are lower"
+fi
+# Forgejo and Gitea sites' tokens (FORGE_TOKEN_FILE, "host token" lines): the sync reads
+# them as the service's user. A site refuses everything asked with a wrong token, so each
+# one is tried (given to curl on its standard input, never as an argument).
+ftf=${FORGE_TOKEN_FILE:-/etc/gitreflector/forge-tokens}
+if [ -e "$ftf" ]; then
+    if [ ! -s "$ftf" ]; then
+        bad "$ftf is empty" "put a \"host token\" line in it for each token of a Forgejo or Gitea site, or delete the file"
+    elif ! as_user test -r "$ftf"; then
+        bad "$USER_ can't read $ftf, so no token in it is used" "chown root:$USER_ $ftf; chmod 640 $ftf"
+    elif [ ! -r "$ftf" ]; then
+        info "$ftf can only be checked as root"
+    else
+        [ "$in_docker" = 0 ] && [[ $(stat -Lc %A "$ftf") == ???????r* ]] &&
+            warn "$ftf can be read by every user on the server" "chown root:$USER_ $ftf; chmod 640 $ftf"
+        gv=$(git version | awk '{print $3}')
+        [ "$(printf '%s\n' 2.31 "$gv" | sort -V | head -n 1)" = 2.31 ] ||
+            warn "git $gv is too old to be given the tokens in $ftf (it takes 2.31): fetches go without them" "the repo archive and gitreflector-add still use them"
+        ln=0
+        while IFS= read -r line || [ -n "$line" ]; do
+            ln=$((ln + 1))
+            read -r site token more <<<"$(tr -d '\r' <<<"${line%%#*}")"
+            [ -n "$site" ] || continue
+            [[ $site == *://* ]] || site="https://$site"
+            site=${site%/}; site=${site,,}
+            if [[ ! $site =~ ^https?://[a-z0-9.-]+(:[0-9]+)?$ ]] || [[ ! $token =~ ^[A-Za-z0-9._~+/=-]+$ ]] || [ -n "$more" ]; then
+                bad "line $ln of $ftf isn't \"host token\", so it is skipped" "write it as: git.example.org TOKEN"
+                continue
+            fi
+            [[ $site == http://* ]] && warn "the token for ${site#*://} is sent unencrypted (http://)" "leave out http:// in $ftf if the site has HTTPS"
+            code=""
+            for api in repos/search repos/issues/search; do
+                code=$(printf 'Authorization: token %s\n' "$token" |
+                    curl -s -o /dev/null -w '%{http_code}' --max-time 15 -H @- "$site/api/v1/$api?limit=1" 2>/dev/null)
+                [ "$code" = 200 ] || break
+            done
+            case "$code" in
+                200) ok "${site#*://} takes its token on line $ln of $ftf" ;;
+                401) bad "${site#*://} refuses its token on line $ln of $ftf (expired or wrong), so it isn't used" "make a new token there" ;;
+                403) bad "${site#*://} refuses its token on line $ln of $ftf for /$api" "make a token there with read:repository and read:issue" ;;
+                429) warn "${site#*://} answers 429 (too many requests) even with its token on line $ln of $ftf" "another account's token may help (gitreflector-admin token ${site#*://} --add); if its limit is per address, a lower SYNC_JOBS asks less at once" ;;
+                *) warn "couldn't try the token for ${site#*://} on line $ln (HTTP ${code:-000})" "check the host name in $ftf; only Forgejo and Gitea sites are supported" ;;
+            esac
+        done < "$ftf"
+    fi
 fi
 if [ -r "$etc/blocklist.txt" ]; then
     # Lines with fields (site | owner | repo | address | category | time | comment), by
@@ -680,7 +844,9 @@ fi
 # --- Stats page -----------------------------------------------------------------
 head_ "Stats page"
 STATS_DIR="$TREE_ROOT/stats"
-if [ ! -f "$STATS_DIR/index.html" ] || [ ! -f "$STATS_DIR/stats.js" ] || [ ! -f "$STATS_DIR/stats.css" ]; then
+if [ "${STATS:-1}" = 0 ]; then
+    info "off (STATS=0)"
+elif [ ! -f "$STATS_DIR/index.html" ] || [ ! -f "$STATS_DIR/stats.js" ] || [ ! -f "$STATS_DIR/stats.css" ]; then
     bad "the stats page is not installed in $STATS_DIR, so /stats/ is empty" \
         "$([ "$in_docker" = 1 ] && echo "restart the container" || echo "run update.sh")"
 elif [ ! -x /usr/local/bin/gitreflector-stats ]; then
@@ -729,6 +895,30 @@ if [ -r /etc/cgitrc ]; then
     cache=$(sed -n 's/^cache-root=//p' /etc/cgitrc | tail -1); cache=${cache%/\$HTTP_HOST}
     [ -n "$cache" ] && [ ! -d "$cache" ] && warn "cgit's cache folder $cache is missing, so every page is rendered again" "install -d -o <web user> $cache"
     grep -q '\.cgit-count\.conf' /etc/cgitrc || warn "cgit's subtitle doesn't show the number of repos" "run update.sh"
+    # cgit's filters: file pages in colour, READMEs on the about page. Without Pygments
+    # and Python-Markdown both are shown as plain text.
+    if grep -q '^\(source\|about\)-filter=/usr/local/lib/gitreflector/' /etc/cgitrc; then
+        missing=""
+        for f in gitreflector-highlight gitreflector-about; do
+            [ -x "/usr/local/lib/gitreflector/$f" ] || missing="$missing $f"
+        done
+        if [ -n "$missing" ]; then
+            bad "cgit's filters are missing (/usr/local/lib/gitreflector:$missing), so its file and about pages come out empty" \
+                "$([ "$in_docker" = 1 ] && echo "rebuild the image" || echo "run update.sh")"
+        else
+            mods=""
+            python3 -c 'import pygments' 2>/dev/null || mods="$mods python3-pygments"
+            python3 -c 'import markdown' 2>/dev/null || mods="$mods python3-markdown"
+            if [ -n "$mods" ]; then
+                warn "$mods not installed, so cgit shows files and READMEs as plain text" \
+                     "$([ "$in_docker" = 1 ] && echo "rebuild the image" || echo "run update.sh, which installs them")"
+            else
+                ok "cgit shows files in colour and READMEs formatted"
+            fi
+        fi
+    else
+        info "cgit doesn't use git-reflector's filters (file pages in colour, READMEs on the about page); update.sh adds them"
+    fi
     # Several domains: each git.<domain> has its own title, Home link and logo link from
     # cgit-sites/<host>.conf; with the one-site /etc/cgitrc they lead back to cgit itself
     if [ -f /etc/nginx/gitreflector-common.inc ] && [ -f /etc/nginx/conf.d/gitreflector.conf ]; then
@@ -780,6 +970,7 @@ if have curl && have nginx && [ -n "${DOMAIN:-}" ]; then
     [ "$web" = http ] || [ "$in_docker" = 1 ] && port=80 web=http
     paths="/ /repos/ /torrents/stats.json /tree/ /stats/ /archive/"
     [ -f "$HOME_ROOT/.well-known/canary.txt" ] && paths="$paths /.well-known/canary.txt"
+    [ -f "$HOME_ROOT/repos.txt" ] && paths="$paths /repos.txt"
     [ -f "$HOME_ROOT/blocklist.txt" ] && paths="$paths /blocklist.txt"
     [ -f "$HOME_ROOT/moved.txt" ] && paths="$paths /moved.txt"
     for path in $paths; do
@@ -1009,6 +1200,56 @@ if have curl && [ -n "${DOMAIN:-}" ]; then
         fi
     done
     [ "$others" -gt 0 ] && [ -n "$checked" ] && ok "the same headers on$checked"
+    # Crawlers (BLOCK_CRAWLERS, BLOCK_AI_CRAWLERS): one that is blocked gets 403. While AI
+    # crawlers are let in, say when they make most of the traffic: enough of them keep
+    # cgit too busy to answer anyone.
+    crawl_inc=/etc/nginx/gitreflector-crawlers.inc
+    is_on() { case "${1,,}" in 1|on|yes|true|enable|enabled) return 0 ;; *) return 1 ;; esac; }
+    if [ ! -f "$crawl_inc" ]; then
+        warn "there is no $crawl_inc, so BLOCK_CRAWLERS and BLOCK_AI_CRAWLERS do nothing" "run update.sh (or sudo tools/install-security.sh in the checkout)"
+    else
+        want=""
+        is_on "${BLOCK_AI_CRAWLERS:-0}" && want="GPTBot/1.2|AI crawlers (BLOCK_AI_CRAWLERS)"
+        is_on "${BLOCK_CRAWLERS:-0}" && want="AhrefsBot/7.0|crawlers (BLOCK_CRAWLERS)"
+        if [ -n "$want" ]; then
+            step "asking for the homepage as a crawler…"
+            code=$(curl -sk -o /dev/null -w '%{http_code}' --max-time 15 -A "Mozilla/5.0 (compatible; ${want%%|*})" --resolve "$DOMAIN:$port:127.0.0.1" "$web://$DOMAIN/" 2>/dev/null)
+            if [ "$code" = 403 ]; then ok "${want#*|} get 403"
+            else warn "${want#*|} are still let in (one got $code)" "run update.sh (or sudo tools/install-security.sh in the checkout)"; fi
+            if is_on "${BLOCK_CRAWLERS:-0}" && is_on "${ALLOW_ARCHIVE_CRAWLERS:-0}"; then
+                code=$(curl -sk -o /dev/null -w '%{http_code}' --max-time 15 -A "Mozilla/5.0 (compatible; archive.org_bot +http://archive.org/details/archive.org_bot)" --resolve "$DOMAIN:$port:127.0.0.1" "$web://$DOMAIN/" 2>/dev/null)
+                case "$code" in
+                    200|301|302|304) ok "web archives' crawlers get in (ALLOW_ARCHIVE_CRAWLERS)" ;;
+                    *) warn "web archives' crawlers are turned away (one got $code), though ALLOW_ARCHIVE_CRAWLERS is on" "run update.sh (or sudo tools/install-security.sh in the checkout)" ;;
+                esac
+            fi
+        else
+            info "crawlers are let in (BLOCK_CRAWLERS=0 and BLOCK_AI_CRAWLERS=0, the defaults)"
+        fi
+        ai_re=$(sed -n 's/^# ai: //p' "$crawl_inc")
+        log=/var/log/nginx/access.log
+        if ! is_on "${BLOCK_AI_CRAWLERS:-0}" && ! is_on "${BLOCK_CRAWLERS:-0}" && [ -n "$ai_re" ] && [ -f "$log" ] && [ -r "$log" ]; then
+            step "counting AI crawlers in the access log…"
+            total=$(tail -n 20000 "$log" | wc -l)
+            bots=$(tail -n 20000 "$log" | grep -Eic -- "$ai_re")
+            if [ "$total" -ge 1000 ] && [ $((bots * 100 / total)) -ge 25 ]; then
+                warn "AI crawlers made $((bots * 100 / total))% of the last $total requests; they can keep cgit too busy to answer" "sudo gitreflector-admin config BLOCK_AI_CRAWLERS on, then sudo tools/install-security.sh in the checkout"
+            fi
+        fi
+    fi
+    # Anubis (ANUBIS=1, tools/install-anubis.sh): running, and asked about cgit's pages
+    if is_on "${ANUBIS:-0}"; then
+        if [ "$in_docker" = 1 ]; then
+            info "Docker: Anubis isn't in the image; put it in the proxy in front if you want it"
+        elif ! systemctl is-active -q anubis@gitreflector.service 2>/dev/null; then
+            bad "ANUBIS=1, but Anubis isn't running: cgit's pages give errors, or are served without it" "sudo tools/install-anubis.sh in the checkout (it says why); journalctl -u anubis@gitreflector"
+        elif ! grep -q '^location' /etc/nginx/gitreflector-anubis-server.inc 2>/dev/null ||
+             ! grep -qsF /etc/nginx/gitreflector-anubis.inc /etc/nginx/conf.d/gitreflector.conf /etc/nginx/sites-available/gitreflector; then
+            bad "ANUBIS=1, but nginx doesn't send cgit's visitors to Anubis" "sudo tools/install-anubis.sh in the checkout (it says why)"
+        else
+            ok "Anubis is in front of cgit: browsers solve a challenge first, git and curl go straight through"
+        fi
+    fi
     # Each domain's homepage (index-<domain>.html with several domains) is a page of its own
     pages=0 nocsp=""
     for f in "$HOME_ROOT"/index.html "$HOME_ROOT"/index-*.html; do
@@ -1089,6 +1330,13 @@ if [ "$in_docker" = 0 ] && have systemctl && [ -d /run/systemd/system ]; then
         else
             warn "fcgiwrap, which runs cgit and clones, has no sandbox" "sudo tools/install-security.sh in the checkout (update.sh runs it); it says why if it has to leave it out"
         fi
+        # One process answers one request at a time, and one is fcgiwrap's default
+        fn=$(systemctl show -P ExecStart "$fu.service" 2>/dev/null | sed -nE 's/.*fcgiwrap .*-c ?([0-9]+).*/\1/p' | head -n 1)
+        if [ "${fn:-1}" -gt 1 ]; then
+            ok "fcgiwrap answers $fn requests at once (FCGI_WORKERS)"
+        else
+            info "fcgiwrap may answer only one request at a time, so a slow clone holds up cgit; run update.sh, or set FCGI_WORKERS"
+        fi
     fi
 fi
 
@@ -1133,12 +1381,4 @@ if have getenforce && [ "$(getenforce 2>/dev/null)" = Enforcing ]; then
 fi
 
 # --- Summary --------------------------------------------------------------------
-spin_stop
-echo
-if [ "$problems" -gt 0 ]; then
-    printf '%s%d problem(s)%s, %d warning(s)\n' "$R" "$problems" "$N" "$warnings"; exit 1
-elif [ "$warnings" -gt 0 ]; then
-    printf '%sNo problems%s, %d warning(s)\n' "$G" "$N" "$warnings"
-else
-    printf '%sAll good%s\n' "$G" "$N"
-fi
+finish

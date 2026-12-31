@@ -6,7 +6,23 @@
 #
 # Fast enough for about 1000 repos an hour: SYNC_JOBS repos are synced at once, and a
 # repo is only fetched when one ls-remote shows upstream has something it doesn't.
+#
+# A line is an address, and any extra sources of the same repo: <url> also=<url> also=<url>
+#
+# It takes no arguments, and has to run as the gitreflector user, who owns the mirrors:
+# files that root makes there can't be updated by the hourly sync. So don't run it with
+# sudo; use one of these instead:
+#
+#   sudo systemctl start --no-block gitreflector.service   the hourly run, now
+#   sudo gitreflector-add --now URL ...                    only these repos, now
+#   sudo gitreflector-admin log sync                       follow it
 set -uo pipefail
+
+case "${1:-}" in
+    -h|--help) sed -n '2,/^set /p' "$0" | sed -e '$d' -e 's/^# \{0,1\}//'; exit 0 ;;
+    "") ;;
+    *) echo "gitreflector-sync takes no arguments (see --help)" >&2; exit 2 ;;
+esac
 
 CONFIG=${GITREFLECTOR_CONFIG:-/etc/gitreflector/config.env}
 # shellcheck source=/dev/null
@@ -33,7 +49,7 @@ PULL_SPEC='+refs/pull/*/head:refs/pull/*/head'
 # git can't fetch between the two ("mismatched algorithms: client sha1; server sha256").
 object_format() {
     local oid
-    oid=$(timeout -k 10 "${CHECK_TIMEOUT:-60}" git ls-remote "$1" 2>/dev/null | awk 'NR == 1 {print $1}')
+    oid=$(ask_host "$1" timeout -k 10 "${CHECK_TIMEOUT:-60}" git ls-remote "$1" 2>/dev/null | awk 'NR == 1 {print $1}')
     if [ "${#oid}" = 64 ]; then echo sha256; else echo sha1; fi
 }
 # init_mirror <dir> <url> <with tags 1|0>: an empty bare repo set up to fetch <url>, in
@@ -73,14 +89,38 @@ unchanged() {
     [ -z "$head" ] || [ "$head" = "$(git --git-dir="$dir" symbolic-ref -q HEAD)" ]
 }
 
+# fix_head <dir> <name>: when a mirror's default branch (HEAD) names a branch it does not
+# have, cgit and the tree view show the repo as empty though its branches are here. Points
+# HEAD at main, else master, else the branch with the newest commit. A HEAD that works is
+# never changed, and neither is a repo with no branches. Nothing is asked of the git host.
+fix_head() {
+    local dir=$1 name=$2 was ref
+    git --git-dir="$dir" rev-parse -q --verify 'HEAD^{commit}' >/dev/null 2>&1 && return 0
+    was=$(git --git-dir="$dir" symbolic-ref -q HEAD) || return 0
+    # A branch that is there but can't be read is damage, not a wrong name: leave it
+    git --git-dir="$dir" show-ref --verify --quiet "$was" && return 0
+    for ref in refs/heads/main refs/heads/master \
+               "$(git --git-dir="$dir" for-each-ref --sort=-committerdate --count=1 --format='%(refname)' refs/heads 2>/dev/null)"; do
+        [ -n "$ref" ] && git --git-dir="$dir" show-ref --verify --quiet "$ref" || continue
+        if git --git-dir="$dir" symbolic-ref HEAD "$ref"; then
+            log "HEAD $name: its default branch ${was#refs/heads/} does not exist; now ${ref#refs/heads/}"
+        else
+            log "WARN $name: could not change its default branch to ${ref#refs/heads/}"
+        fi
+        return 0
+    done
+    return 0
+}
+
 # sync_wiki <owner> <repo> <url without .git>: mirror the repo's wiki if it has one.
 # Most repos have none; that is checked once every GONE_RECHECK_HOURS, not hourly.
 WIKI_DIR="${STATE_DIR:-/var/lib/gitreflector}/no-wiki"
 sync_wiki() {
     local owner=$1 repo=$2 wurl="$3.wiki.git" wdir="$MIRROR_ROOT/$1/$2.wiki.git" none="$WIKI_DIR/$1@$2" work wlsr
+    [[ $3 =~ $RADICLE_RE ]] && return 0   # Radicle has no wikis
     if [ ! -d "$wdir" ]; then
         [ -f "$none" ] && [ -n "$(find "$none" -mmin -$(( ${GONE_RECHECK_HOURS:-24} * 60 )))" ] && return 0
-        if [ -z "$(timeout -k 10 "${CHECK_TIMEOUT:-60}" git ls-remote --heads "$wurl" 2>/dev/null)" ]; then
+        if [ -z "$(ask_host "$wurl" timeout -k 10 "${CHECK_TIMEOUT:-60}" git ls-remote --heads "$wurl" 2>/dev/null)" ]; then
             mkdir -p "$WIKI_DIR"; touch "$none"; return 0
         fi
         work="$MIRROR_ROOT/$owner/.$repo.wiki.git.partial"
@@ -89,13 +129,13 @@ sync_wiki() {
     else
         work=$wdir
         # Nothing new upstream: no fetch (the same cheap check as for the repo itself)
-        if [ "${CHECK_FIRST:-1}" = 1 ] && wlsr=$(timeout -k 10 "${CHECK_TIMEOUT:-60}" git --git-dir="$wdir" ls-remote --symref origin 2>/dev/null) &&
+        if [ "${CHECK_FIRST:-1}" = 1 ] && wlsr=$(ask_host "$wurl" timeout -k 10 "${CHECK_TIMEOUT:-60}" git --git-dir="$wdir" ls-remote --symref origin 2>/dev/null) &&
            unchanged "$wdir" "$wlsr" nohead; then
             return 0
         fi
     fi
     # No prune: a wiki page history that disappears upstream stays here
-    if timeout -k 30 "${FETCH_TIMEOUT:-1800}" git --git-dir="$work" fetch --quiet origin 2>/dev/null; then
+    if ask_host "$wurl" timeout -k 30 "${FETCH_TIMEOUT:-1800}" git --git-dir="$work" fetch --quiet origin 2>/dev/null; then
         if [ "$work" != "$wdir" ]; then
             mv "$work" "$wdir"; rm -f "$none"
             log "NEW  $owner/$repo wiki"
@@ -122,6 +162,249 @@ describe() {
     else
         printf 'Mirror of %s · %s\n' "$u" "$size" > "$1/description"
     fi
+}
+
+# A repo can have more than one source: its line in repos.txt is the main address, then
+# also=<address> for each extra one. The main one gives the mirror its own branches and
+# tags. An extra one is fetched into refs/sources/<host>/<owner>/<repo>/, so an outdated or
+# changed copy never overwrites them, and work that only it has is kept too.
+
+# A Radicle repo is fetched from a public seed over https, like any other: no Radicle node
+# runs here, and nothing is announced to its network. It has an id (rad:z...) and no owner,
+# so its line in repos.txt has the name of the mirror after the id:
+# https://<seed>/<id>/<owner>/<repo>. The seed itself only knows https://<seed>/<id>.git.
+RADICLE_RE='^(https?://[^/]+)/(z[1-9A-HJ-NP-Za-km-z]{25,29})(\.git)?(/[^/]+/[^/]+)?/?$'
+# fetch_url <address>: the address git asks for it
+fetch_url() {
+    if [[ $1 =~ $RADICLE_RE ]] && [ -n "${BASH_REMATCH[4]}" ]; then
+        printf '%s/%s.git\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
+    else
+        printf '%s\n' "$1"
+    fi
+}
+# same_url <a> <b>: the same address, whatever the letter case, .git or slash at the end
+same_url() {
+    local a=${1,,} b=${2,,}
+    a=${a%/} b=${b%/}
+    [ "${a%.git}" = "${b%.git}" ]
+}
+# source_ns <url>: where an extra source's refs go, with only characters git takes in a ref
+source_ns() {
+    local s=${1,,}
+    # A Radicle id differs by letter case, so it stays as it is: <seed>/rad/<id>
+    if [[ $1 =~ $RADICLE_RE ]]; then
+        s=${BASH_REMATCH[1],,}; s=${s#*://}; s=${s##*@}
+        printf 'refs/sources/%s/rad/%s\n' "${s//[^a-z0-9.-]/_}" "${BASH_REMATCH[2]}"; return
+    fi
+    s=${s%/}; s=${s%.git}; s=${s#*://}; s=${s##*@}
+    printf 'refs/sources/%s\n' "$(printf '%s' "$s" | sed -E 's/[^a-z0-9._/-]/_/g; s/\.\.+/_/g; s#/+#/#g; s#^/##; s#(^|/)\.#\1_#g; s#\.(/|$)#_\1#g; s#\.lock(/|$)#_lock\1#g')"
+}
+# note_source <owner> <repo> <url> <main|also> <ok|gone|failed> [changed]: when a source was
+# last asked, how that went, and when it last had something new, for cgit's sources tab
+# (gitreflector-tree --cgit reads these). One file per repo, one line per source:
+# <host>/<owner>/<repo> <checked> <updated, 0: not known> <main|also> <ok|gone|failed>.
+# Only one job at a time writes a repo's file: whoever calls this holds the repo's lock.
+SOURCE_TIMES="${STATE_DIR:-/var/lib/gitreflector}/source-times"
+note_source() {
+    local f="$SOURCE_TIMES/$1@$2" key
+    key=$(source_ns "$3"); key=${key#refs/sources/}
+    mkdir -p "$SOURCE_TIMES" && [ -f "$f" ] || : > "$f"
+    # There is one main source: the one before it, if another, is an extra one now
+    awk -v k="$key" -v role="$4" -v how="$5" -v new="${6:+1}" -v now="$(date +%s)" '
+        $1 == k { was = $3; next }
+        NF == 5 { if (role == "main") $4 = "also"; print }
+        END { print k, now, (new ? now : was + 0), role, how }' "$f" > "$f.tmp" && mv "$f.tmp" "$f" ||
+        log "WARN $1/$2: could not note when $3 was checked"
+}
+# tips <dir> [namespace]: one line that changes when a source's branches, tags or pull
+# requests here do
+tips() {
+    local p=${2:-refs}
+    git --git-dir="$1" for-each-ref --format='%(objectname) %(refname)' "$p/heads" "$p/tags" "$p/pull" 2>/dev/null | cksum
+}
+# source_refs <dir> <namespace>: an extra source's branches and tags here
+source_refs() { git --git-dir="$1" for-each-ref --format='%(objectname) %(refname)' "$2/heads" "$2/tags" 2>/dev/null; }
+# merge_packs <dir>: merge small packs geometrically instead of a full gc: the big main
+# pack is left untouched, so torrent snapshots keep sharing it on disk
+merge_packs() {
+    if [ "$(find "$1/objects/pack" -maxdepth 1 -name '*.pack' | wc -l)" -gt "${MAX_PACKS:-16}" ]; then
+        git -C "$1" repack -d -q --geometric=2 && git -C "$1" prune-packed
+    fi
+}
+# write_graph <dir> <name for the log>: git's commit-graph, a small index of every commit and
+# its parents. cgit's log pages draw their graph from it, instead of reading the whole
+# history for each page. A fetch adds a small file to it (--split), and git merges those by
+# itself. A mirror works the same without one, only slower.
+write_graph() {
+    # A lock left by a run that was killed; only this job writes here (the repo's lock)
+    find "$1/objects/info" -name 'commit-graph*.lock' -mmin +1440 -delete 2>/dev/null
+    git --git-dir="$1" commit-graph write --reachable --split --no-progress 2>/dev/null ||
+        log "WARN $2: could not write its commit-graph; its log pages stay slower"
+}
+# first_graph <dir> <name for the log>: write it for a mirror that has none yet
+first_graph() {
+    [ -f "$1/objects/info/commit-graph" ] || [ -f "$1/objects/info/commit-graphs/commit-graph-chain" ] ||
+        write_graph "$1" "$2"
+}
+# keep_lost <dir> <name for the log> <refs before> <refs now> <prefix> <place>: a ref under
+# <prefix> that is gone, or moved to where its old tip isn't part of it, keeps that tip
+# under <place>. Sets $archived to how many were kept. Run before any repack, while the
+# old objects are still there. False when git could not write them; doing it again is safe.
+keep_lost() {
+    local dir=$1 name=$2 prefix=$5 place=$6 cmds="" oid ref cur
+    local -A now=()
+    archived=0
+    while read -r oid ref; do [ -n "$ref" ] && now[$ref]=$oid; done <<<"$4"
+    while read -r oid ref; do
+        [ -n "$ref" ] || continue
+        cur=${now[$ref]:-}
+        [ "$cur" = "$oid" ] && continue
+        # A branch that only moved forward lost nothing
+        if [ -n "$cur" ] && [[ $ref == "$prefix"heads/* ]] &&
+           git --git-dir="$dir" merge-base --is-ancestor "$oid" "$cur" 2>/dev/null; then
+            continue
+        fi
+        # In a damaged mirror the old tip itself may be missing: there is nothing to keep
+        if ! git --git-dir="$dir" cat-file -e "$oid" 2>/dev/null; then
+            log "WARN $name: $ref pointed to $oid, which is missing here, so it can't be kept"
+            continue
+        fi
+        cmds+="update $place/${ref#"$prefix"} $oid"$'\n'
+    done <<<"$3"
+    [ -n "$cmds" ] || return 0
+    if printf '%s' "$cmds" | git --git-dir="$dir" update-ref --stdin; then
+        archived=$(grep -c . <<<"$cmds")
+        log "KEPT $name: $(plural "$archived" "rewritten or deleted ref") under $place"
+    else
+        log "WARN $name: could not keep rewritten refs"
+        return 1
+    fi
+}
+# A fetch deletes and moves refs, and git does that even when the fetch then fails, or is
+# stopped halfway. So what the refs were is saved in the mirror before each fetch, in
+# refs-before/<source>, and that file only goes once keep_lost has kept what was lost: right
+# after the fetch, however it went, or in the next run when this one was killed.
+# <source> is "main", or an extra source's namespace without refs/sources/, with @ for /.
+#
+# refs_for <dir> <source>: its branches and tags now
+refs_for() {
+    if [ "$2" = main ]; then refs_of "$1"; else source_refs "$1" "refs/sources/${2//@//}"; fi
+}
+# settle_refs <dir> <name for the log> <source>: keep what was lost since refs-before/<source>
+# was saved. Sets $archived. False, and the file stays for the next try, when that didn't work.
+settle_refs() {
+    local f="$1/refs-before/$3" prefix=refs/ place=refs/archive
+    archived=0
+    [ -f "$f" ] || return 0
+    [ "$3" = main ] || { prefix="refs/sources/${3//@//}/"; place="${prefix}archive"; }
+    # Named after when the file was saved, so that a second try writes the same refs again
+    keep_lost "$1" "$2" "$(cat "$f")" "$(refs_for "$1" "$3")" "$prefix" "$place/$(date -u -r "$f" +%Y%m%dT%H%M%SZ)" &&
+        rm -f "$f"
+}
+# settle_all <dir> <name for the log>: the same for every source a killed run left a file for
+settle_all() {
+    local f archived ok=0
+    for f in "$1"/refs-before/*; do
+        [ -f "$f" ] || continue
+        if [[ $f == *.tmp ]]; then rm -f "$f"; continue; fi   # half written: its fetch never began
+        settle_refs "$1" "$2" "${f##*/}" || ok=1
+    done
+    return $ok
+}
+# remember_refs <dir> <name for the log> <source>: save its refs before a fetch. False when
+# they can't be saved: then don't fetch.
+remember_refs() {
+    local f="$1/refs-before/$3" refs archived
+    [ "${KEEP_REWRITTEN:-1}" = 1 ] || return 0
+    settle_refs "$1" "$2" "$3" || return 1
+    refs=$(refs_for "$1" "$3")
+    [ -n "$refs" ] || return 0
+    mkdir -p "$1/refs-before" && printf '%s\n' "$refs" > "$f.tmp" && mv "$f.tmp" "$f"
+}
+# switch_main <dir> <name for the log> <new url>: repos.txt has another main address for
+# this mirror than it was fetching. What the old one gave it (branches, tags and pull
+# requests, whose numbers mean something else on another host) is first saved as an extra
+# source's refs, then the mirror follows the new one. Changes nothing if that fails.
+switch_main() {
+    local dir=$1 name=$2 url=$3 old ns before archived
+    old=$(git --git-dir="$dir" config --get remote.origin.url) || return 1
+    ns=$(source_ns "$old")
+    before=$(source_refs "$dir" "$ns")
+    if ! git --git-dir="$dir" for-each-ref --format='%(objectname) %(refname)' refs/heads refs/tags refs/pull |
+         awk -v ns="$ns" '{oid = $1; sub(/^[^ ]+ refs/, ""); print "update " ns $0 " " oid}' |
+         git --git-dir="$dir" update-ref --stdin; then
+        log "WARN $name: could not save what $old had, so it is still the main source"
+        return 1
+    fi
+    keep_lost "$dir" "$name" "$before" "$(source_refs "$dir" "$ns")" "$ns/" "$ns/archive/$(date -u +%Y%m%dT%H%M%SZ)"
+    git --git-dir="$dir" config remote.origin.url "$url" || return 1
+    log "MAIN $name: now follows $url; what $old had is kept under $ns"
+}
+# sync_sources <owner> <repo> <main url> <extra url>...: fetch a repo's extra sources, also
+# when its main one is gone. One that can't be fetched is logged, and asked again every
+# GONE_RECHECK_HOURS; it doesn't count as a failed repo.
+DOWN_DIR="${STATE_DIR:-/var/lib/gitreflector}/source-down"
+sync_sources() {
+    local owner=$1 repo=$2 main=$3 dir="$MIRROR_ROOT/$1/$2.git" url ns key down want lsr remote here err rc only archived specs tips_before asked
+    shift 3
+    is_repo "$dir" || return 0   # the main source makes the mirror
+    if [ -n "$LOCK_DIR" ]; then
+        exec 9>"$LOCK_DIR/$owner@$repo.lock"
+        flock -w "${LOCK_WAIT:-600}" 9 || { log "WARN $owner/$repo: busy; its extra sources are tried again next run"; return 0; }
+    fi
+    settle_all "$dir" "$owner/$repo" || return 0   # logged; tried again next run
+    for url in "$@"; do
+        same_url "$url" "$main" && continue
+        ns=$(source_ns "$url")
+        key=${ns#refs/sources/}; key=${key//\//@}
+        down="$DOWN_DIR/$owner@$repo@$key"
+        [ -f "$down" ] && [ -n "$(find "$down" -mmin -$(( ${GONE_RECHECK_HOURS:-24} * 60 )))" ] && continue
+        specs=("+refs/heads/*:$ns/heads/*" "+refs/tags/*:$ns/tags/*")
+        want='^refs/(heads/|tags/[^^]*$)'
+        if [ "${FETCH_PULLS:-1}" = 1 ]; then
+            specs+=("+refs/pull/*/head:$ns/pull/*/head")
+            want='^refs/(heads/|tags/[^^]*$|pull/[0-9]+/head$)'
+        fi
+        host_down "$url" && continue   # logged once for the host; asked again next run
+        asked=$SECONDS
+        tips_before=$(tips "$dir" "$ns")
+        if lsr=$(ask_host "$url" timeout -k 10 "${CHECK_TIMEOUT:-60}" git ls-remote "$url" 2>&1) ||
+           { without_token "$lsr" && lsr=$(ask_host "$url" timeout -k 10 "${CHECK_TIMEOUT:-60}" git ls-remote "$url" 2>&1); }; then
+            remote=$(awk -v w="$want" '$2 ~ w {print $1, $2}' <<<"$lsr" | LC_ALL=C sort)
+            here=$(git --git-dir="$dir" for-each-ref --format='%(objectname) %(refname)' "$ns" |
+                awk -v n="${#ns}" -v w="$want" '{r = "refs" substr($2, n + 1); if (r ~ w) print $1, r}' | LC_ALL=C sort)
+            if [ "$remote" = "$here" ]; then
+                rm -f "$down"; host_answers "$url"; note_source "$owner" "$repo" "$url" also ok; continue
+            fi
+            if ! remember_refs "$dir" "$owner/$repo" "$key"; then
+                log "WARN $owner/$repo: could not save the refs of $url before fetching it (disk full?); tried again next run"
+                continue
+            fi
+            rc=0
+            err=$(ask_host "$url" timeout -k 30 "${FETCH_TIMEOUT:-1800}" git --git-dir="$dir" fetch --quiet --prune --no-tags "$url" "${specs[@]}" 2>&1) || rc=$?
+            # Also when it failed: it may have deleted refs before that
+            settle_refs "$dir" "$owner/$repo" "$key"
+        else
+            err=${lsr:-no answer} rc=1
+        fi
+        if [ "$rc" -ne 0 ]; then
+            if [ $((SECONDS - asked)) -ge "$HOST_SLOW" ] && no_answer "$err"; then
+                host_silent "$url" "$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 "${url%.git}" 2>/dev/null || true)" $((SECONDS - asked))
+            fi
+            [ -f "$down" ] || log "WARN $owner/$repo: could not fetch its extra source $url, asked again in ${GONE_RECHECK_HOURS:-24}h: $(printf '%s' "$err" | tail -n 2 | tr '\n' ' ')$(token_note "$url" "$err")"
+            mkdir -p "$DOWN_DIR"; touch "$down"
+            note_source "$owner" "$repo" "$url" also failed
+            continue
+        fi
+        rm -f "$down"; host_answers "$url"
+        note_source "$owner" "$repo" "$url" also ok "$([ "$(tips "$dir" "$ns")" = "$tips_before" ] || echo changed)"
+        merge_packs "$dir"
+        write_graph "$dir" "$owner/$repo"
+        git -C "$dir" update-server-info
+        describe "$dir" "$main" "$([ -f "$GONE_DIR/$owner@$repo" ] && echo 1 || echo 0)"
+        only=$(git --git-dir="$dir" rev-list --count --glob="$ns/heads/*" --glob="$ns/tags/*" --not --branches --tags 2>/dev/null || echo 0)
+        log "ALSO $owner/$repo: fetched $url ($(plural "$only" commit) the main source doesn't have)"
+    done
 }
 
 mkdir -p "$MIRROR_ROOT"
@@ -151,7 +434,60 @@ fi
 # New repos found empty upstream (SKIP_EMPTY=1), and when they were last asked
 EMPTY_DIR="${STATE_DIR:-/var/lib/gitreflector}/empty"
 mkdir -p "$GONE_DIR"
-failed=0 ok=0 gone=0 i=0 low_space=0
+# Repos whose git host doesn't answer, one file each: "<runs in a row> <not asked again
+# before, in epoch seconds> <address>". The first failure is tried again the next hour, as it
+# may be a hiccup; after that the wait doubles each time (2h, 4h, 8h...), up to
+# BACKOFF_MAX_HOURS. The file goes as soon as the host answers.
+NO_ANSWER_DIR="${STATE_DIR:-/var/lib/gitreflector}/no-answer"
+BACKOFF_MAX=${BACKOFF_MAX_HOURS:-24}
+[[ $BACKOFF_MAX =~ ^[0-9]{1,4}$ ]] || BACKOFF_MAX=24
+BACKOFF_MAX=$((10#$BACKOFF_MAX))
+run_epoch=$(date +%s)
+# backing_off <owner> <repo> <url>: true while this repo is waiting. A new address in
+# repos.txt is asked at once.
+backing_off() {
+    local fails next url
+    [ "$BACKOFF_MAX" -gt 0 ] && [ -f "$NO_ANSWER_DIR/$1@$2" ] || return 1
+    read -r fails next url < "$NO_ANSWER_DIR/$1@$2" || return 1
+    [[ $next =~ ^[0-9]+$ ]] && [ "$run_epoch" -lt "$next" ] && same_url "$url" "$3"
+}
+# no_answer <git's error>: true when the host couldn't be reached, broke off or refused. No
+# error at all means that the fetch was stopped by FETCH_TIMEOUT. Trouble on this server (a
+# full disk, a damaged mirror) is not the host's, so it is tried again every hour.
+no_answer() {
+    [[ $1 != *"No space left"* ]] || return 1
+    [ -z "$1" ] || grep -qiE 'unable to access|could not read from remote|rpc failed|early eof|hung up|timed out|connection (refused|reset|closed)|could not resolve' <<<"$1"
+}
+# A git host that hangs costs minutes for each of its repos, every one waiting for the same
+# silence. After HOST_STRIKES of them in a row its other repos are left for the next run.
+# $HOST_DIR has a file per host with a line for each of those, and <host>.down once it is
+# skipped; any answer from the host clears both. All jobs share it.
+HOST_STRIKES=3
+HOST_SLOW=30   # seconds: a repo that failed sooner cost little, and may be a short hiccup
+HOST_DIR=""
+host_file() { local SITE; site_of "$1"; printf '%s/%s' "$HOST_DIR" "${SITE//\//_}"; }
+host_down() { [ -d "$(host_file "$1").down" ]; }
+host_answers() {
+    local f; f=$(host_file "$1")
+    [ ! -e "$f" ] || rm -f "$f"
+    [ ! -d "$f.down" ] || rmdir "$f.down" 2>/dev/null || true
+}
+# host_silent <url> <HTTP status of its web page> <seconds spent on it>: call this when git
+# got no answer. The host only counts as silent when its web page didn't answer either (000).
+host_silent() {
+    local f n
+    [[ $1 == http*://* ]] || return 0
+    if [ "$2" != 000 ]; then host_answers "$1"; return 0; fi
+    [ "$3" -ge "$HOST_SLOW" ] || return 0
+    f=$(host_file "$1")
+    echo x >> "$f"
+    n=$(wc -l < "$f" 2>/dev/null) || n=0
+    # mkdir works for one job only, so this is logged once
+    if [ "$n" -ge "$HOST_STRIKES" ] && mkdir "$f.down" 2>/dev/null; then
+        log "DOWN ${1%"${1#*://*/}"} doesn't answer ($n repos in a row); its other repos are left for the next run"
+    fi
+}
+failed=0 ok=0 gone=0 waiting=0 i=0 low_space=0
 # A gitreflector-admin task that moves or deletes mirrors (trim --apply, block --remove,
 # unpack --apply) holds this lock while it works: wait for it, up to an hour, rather than
 # fetch under it. The admin task checks that no sync runs before it starts, so the lock
@@ -170,25 +506,33 @@ total=$(grep -cvE '^[[:space:]]*(#|$)' "$REPO_LIST" || true)
 log "sync start: $total repos"
 
 # Live status for the homepage's sync panel (served at /torrents/status.json): rewritten
-# before every repo, so visitors see a sync in progress, and at the end with the counts.
+# as each repo starts and as each of the last ones finishes, so visitors see a sync in
+# progress, and at the end with the counts.
 # Which repos failed, and why, stays in the journal.
 STATUS_FILE=${STATUS_FILE:-${TORRENT_ROOT:+$TORRENT_ROOT/status.json}}
 [ -n "$STATUS_FILE" ] && [ -d "$(dirname "$STATUS_FILE")" ] || STATUS_FILE=""
 state=running st_started=$(date -u +%FT%TZ) st_finished="" st_done=0 st_skipped=0 current=""
 json_str() { local s=${1//\\/\\\\}; s=${s//\"/\\\"}; printf '"%s"' "$s"; }
 write_status() {
+    [ "$state" != running ] || progress_step "Syncing: $st_done of $total repos done${current:+, now $current}"
     [ -n "$STATUS_FILE" ] || return 0
     local fin=null
     [ -n "$st_finished" ] && fin="\"$st_finished\""
-    printf '{"state": "%s", "started": "%s", "updated": "%s", "finished": %s, "total": %d, "done": %d, "ok": %d, "gone": %d, "failed": %d, "skipped": %d, "current": %s}\n' \
-        "$state" "$st_started" "$(date -u +%FT%TZ)" "$fin" "$total" "$st_done" "$ok" "$gone" "$failed" "$st_skipped" \
+    printf '{"state": "%s", "started": "%s", "updated": "%s", "finished": %s, "total": %d, "done": %d, "ok": %d, "gone": %d, "failed": %d, "waiting": %d, "skipped": %d, "current": %s}\n' \
+        "$state" "$st_started" "$(date -u +%FT%TZ)" "$fin" "$total" "$st_done" "$ok" "$gone" "$failed" "$waiting" "$st_skipped" \
         "$(json_str "$current")" > "$STATUS_FILE.tmp" 2>/dev/null \
         && chmod 644 "$STATUS_FILE.tmp" && mv "$STATUS_FILE.tmp" "$STATUS_FILE"
 }
 # Stopped part way (the service was stopped, or the server shut down): say so, rather
 # than leave the panel saying a sync is running
-trap 'if [ "$state" = running ]; then state=interrupted st_finished=$(date -u +%FT%TZ) current=""; write_status; fi; rm -f "${RESULTS:-}"' EXIT
+trap 'if [ "$state" = running ]; then state=interrupted st_finished=$(date -u +%FT%TZ) current=""; write_status; fi; rm -f "${RESULTS:-}"; [ -z "${RUN_DIR:-}" ] || rm -rf "$RUN_DIR"; [ -z "${LIMIT_DIR:-}" ] || rm -rf "$LIMIT_DIR"; [ -z "${HOST_DIR:-}" ] || rm -rf "$HOST_DIR"' EXIT
 trap 'exit 143' TERM INT HUP
+# In a terminal (run by hand), a line under the log shows that it is still going
+for f in "$(dirname "$(readlink -f "$0")")/../tools/progress.sh" /usr/local/lib/gitreflector/progress.sh; do
+    # shellcheck source=tools/progress.sh
+    if [ -f "$f" ]; then . "$f"; break; fi
+done
+progress_start "Syncing"
 write_status
 pct=$(free_pct)
 if [ -n "$pct" ] && [ "$ALERT_PCT" -gt 0 ] && [ "$pct" -lt "$ALERT_PCT" ] && [ "$pct" -ge "$MIN_PCT" ]; then
@@ -219,27 +563,181 @@ fi
 # Each repo's outcome, one line each: the counts are read from here
 RESULTS=$(mktemp "${TMPDIR:-/tmp}/gitreflector-sync.XXXXXX")
 result() { printf '%s\n' "$1" >> "$RESULTS"; }
+# One empty file per repo being fetched now (owner@repo), made when its job starts and
+# removed when it ends. The panel's "now" is the one that has run longest: the repo the
+# sync is waiting on, not just the last one started (which may have finished long ago).
+RUN_DIR=$(mktemp -d "${TMPDIR:-/tmp}/gitreflector-running.XXXXXX")
+HOST_DIR=$(mktemp -d "${TMPDIR:-/tmp}/gitreflector-hosts.XXXXXX")
+oldest_running() { local f; f=$(ls -1tr "$RUN_DIR" 2>/dev/null | head -n 1); printf '%s' "${f/@//}"; }
 tally() {
-    read -r ok gone failed n < <(awk '{c[$1]++} END {printf "%d %d %d %d\n", c["ok"], c["gone"], c["failed"], NR}' "$RESULTS")
+    read -r ok gone failed waiting n < <(awk '{c[$1]++} END {printf "%d %d %d %d %d\n", c["ok"], c["gone"], c["failed"], c["waiting"], NR}' "$RESULTS")
     failed=$((failed + stop_failed)) st_done=$n
 }
 stop_failed=0
 running() { jobs -rp | wc -l; }
 
+# Tokens for Forgejo and Gitea sites (FORGE_TOKEN_FILE: a "host token" line each), sent with
+# every request git makes to that site and to no other. Git sends a stored password only
+# when it is asked to log in, which a public repo never does, so it goes in as a header. The
+# settings are passed in the environment (git 2.31 or newer), where other users can't see them.
+# A site answers a wrong or expired token with "log in", even for public repos, which would
+# look like every repo there was deleted: so each token is tried first, and left out of this
+# run when the site refuses it.
+# A site can have several lines, a token each: requests are spread over them, and one that is
+# answered 429 (too many requests) is asked again with the next (see ask_host).
+declare -A FORGE_TOKENS=()   # https://host -> its tokens, separated by spaces
+declare -A TOKEN_NAMES=()    # https://host -> what the log calls each of those tokens, a line each
+declare -A TOKEN_SLOT=()     # https://host -> the number of the setting that holds its header
+LIMIT_DIR=""                 # a file for each token a site limits now: until when. All jobs share it
+git_setting() {
+    local n=${GIT_CONFIG_COUNT:-0}
+    export GIT_CONFIG_COUNT=$((n + 1)) "GIT_CONFIG_KEY_$n=$1" "GIT_CONFIG_VALUE_$n=$2"
+}
+# Git would hand the header on to wherever a site redirects, so redirects are off where a
+# token is sent. A renamed repo does redirect: without_token <git's error> is true when that
+# is why git failed, and takes the tokens away from what this repo's job asks after it.
+NO_TOKEN_COUNT=${GIT_CONFIG_COUNT:-0}
+without_token() {
+    [ "${GIT_CONFIG_COUNT:-0}" -gt "$NO_TOKEN_COUNT" ] && [[ $1 == *"returned error: 30"* ]] || return 1
+    export GIT_CONFIG_COUNT=$NO_TOKEN_COUNT
+}
+basic_auth() { printf 'Authorization: Basic %s' "$(printf 'git-reflector:%s' "$1" | base64 | tr -d '\n')"; }
+# site_of <url>: sets SITE to https://host, as in FORGE_TOKENS
+site_of() {
+    SITE=${1#*://}; SITE=${SITE%%/*}; SITE=${1%%://*}://${SITE##*@}; SITE=${SITE,,}
+}
+# use_token <site>: sets TOKEN_NO to one of the site's tokens that isn't limited now, picked
+# at random so the jobs share them out, and has git send it. False when all are limited: any
+# one is sent then.
+use_token() {
+    local -a all; read -ra all <<<"${FORGE_TOKENS[$1]}"
+    local count=${#all[@]} first=$((RANDOM % ${#all[@]})) k no until now free=1
+    printf -v now '%(%s)T' -1
+    TOKEN_NO=$first
+    for ((k = 0; k < count; k++)); do
+        no=$(((first + k) % count)) until=0
+        { read -r until < "$LIMIT_DIR/${TOKEN_SLOT[$1]}.$no"; } 2>/dev/null
+        if [ "${until:-0}" -le "$now" ]; then TOKEN_NO=$no free=0; break; fi
+    done
+    export "GIT_CONFIG_VALUE_${TOKEN_SLOT[$1]}=$(basic_auth "${all[TOKEN_NO]}")"
+    return $free
+}
+# token_used <url>: which token the last request to url was sent with, for the log, such as
+# " [token 2 of 3 for git.example.org, line 7 of /etc/gitreflector/forge-tokens]". Never the
+# token itself. Says nothing when that isn't known.
+token_used() {
+    local SITE no=0
+    local -a names
+    site_of "$1"
+    if [ -z "${FORGE_TOKENS[$SITE]:-}" ] || [ "${GIT_CONFIG_COUNT:-0}" -le "$NO_TOKEN_COUNT" ]; then
+        printf ' [sent without a token]'; return 0
+    fi
+    # With several, ask_host noted which one it used
+    if [[ ${FORGE_TOKENS[$SITE]} == *" "* ]]; then
+        { read -r no < "$LIMIT_DIR/used.${1//\//@}"; } 2>/dev/null || return 0
+    fi
+    mapfile -t names <<<"${TOKEN_NAMES[$SITE]}"
+    printf ' [%s]' "${names[no]}"
+}
+# token_note <url> <git's error>: token_used, for a failed request. Where no token was sent
+# that is only said for a 429 (too many requests), which a token may help with.
+token_note() {
+    local used; used=$(token_used "$1")
+    [[ $used == *"without a token"* ]] && ! grep -qE "$LIMITED_RE" <<<"$2" || printf '%s' "$used"
+}
+LIMITED_RE='returned error: 429|rate limited'   # what git says when a host limits requests
+# ask_host <url> <command...>: runs a git command that asks url's host. For a site with several
+# tokens, one answered 429 is left alone for five minutes and the command runs again with the
+# next, until none is left.
+ask_host() {
+    local url=$1 SITE TOKEN_NO rc=0 errors now
+    shift
+    site_of "$url"
+    if [[ ${FORGE_TOKENS[$SITE]:-} != *" "* ]] || [ "${GIT_CONFIG_COUNT:-0}" -le "$NO_TOKEN_COUNT" ] ||
+       ! errors=$(mktemp "$LIMIT_DIR/errors.XXXXXX"); then
+        "$@"; return
+    fi
+    use_token "$SITE"
+    while :; do
+        echo "$TOKEN_NO" > "$LIMIT_DIR/used.${url//\//@}"   # for token_used: this runs in a subshell
+        rc=0; "$@" 2>"$errors" || rc=$?
+        [ "$rc" -ne 0 ] && grep -qE "$LIMITED_RE" "$errors" || break
+        printf -v now '%(%s)T' -1
+        echo $((now + 300)) > "$LIMIT_DIR/${TOKEN_SLOT[$SITE]}.$TOKEN_NO"
+        use_token "$SITE" || break
+    done
+    cat "$errors" >&2; rm -f "$errors"
+    return "$rc"
+}
+load_forge_tokens() {
+    local file=${FORGE_TOKEN_FILE:-/etc/gitreflector/forge-tokens} line site token more code ln=0 good n total
+    local -A lines=()   # "https://host token" -> its line's number, to name a token without printing it
+    [ -e "$file" ] || return 0
+    [ -r "$file" ] || { log "WARN can't read $file, so no tokens are used (chown root:gitreflector, chmod 640)"; return 0; }
+    while IFS= read -r line || [ -n "$line" ]; do
+        ln=$((ln + 1))
+        read -r site token more <<<"$(tr -d '\r' <<<"${line%%#*}")"
+        [ -n "$site" ] || continue
+        [[ $site == *://* ]] || site="https://$site"
+        site=${site%/}; site=${site,,}
+        if [[ ! $site =~ ^https?://[a-z0-9.-]+(:[0-9]+)?$ ]] || [[ ! $token =~ ^[A-Za-z0-9._~+/=-]+$ ]] || [ -n "$more" ]; then
+            log "WARN $file has a line that isn't \"host token\"; skipped"; continue   # never print it: it may hold a token
+        fi
+        [ -z "${lines["$site $token"]:-}" ] || continue   # the same line twice
+        lines["$site $token"]=$ln
+        FORGE_TOKENS[$site]+="${FORGE_TOKENS[$site]:+ }$token"
+    done < "$file"
+    for site in "${!FORGE_TOKENS[@]}"; do
+        good="" n=0 total=$(wc -w <<<"${FORGE_TOKENS[$site]}")
+        for token in ${FORGE_TOKENS[$site]}; do
+            n=$((n + 1))   # counted as gitreflector-admin token does, refused ones too
+            code=$(printf 'Authorization: token %s\n' "$token" |
+                curl -s -o /dev/null -w '%{http_code}' --max-time 20 -H @- "$site/api/v1/repos/search?limit=1" 2>/dev/null || true)
+            case "$code" in 401|403)
+                log "WARN ${site#*://} refused its token on line ${lines["$site $token"]} of $file (HTTP $code: expired, wrong, or without read:repository); going on without it"
+                continue ;;
+            esac
+            TOKEN_NAMES[$site]+="${good:+$'\n'}token$([ "$total" = 1 ] || echo " $n of $total") for ${site#*://}, line ${lines["$site $token"]} of $file"
+            good+="${good:+ }$token"
+        done
+        if [ -z "$good" ]; then unset "FORGE_TOKENS[$site]"; continue; fi
+        FORGE_TOKENS[$site]=$good
+        # The empty value first drops a header set for this site in a gitconfig, so two are never sent
+        git_setting "http.$site/.followRedirects" false
+        git_setting "http.$site/.extraHeader" ""
+        TOKEN_SLOT[$site]=${GIT_CONFIG_COUNT:-0}
+        git_setting "http.$site/.extraHeader" "$(basic_auth "${good%% *}")"
+        if [[ $good == *" "* ]] && [ -z "$LIMIT_DIR" ]; then
+            LIMIT_DIR=$(mktemp -d "${TMPDIR:-/tmp}/gitreflector-limits.XXXXXX")
+        fi
+    done
+}
+load_forge_tokens
+
 # sync_repo <url> <owner> <repo> <url without .git>: fetch one repo, record what changed,
-# and add one line (ok, gone or failed) to $RESULTS. Runs in the background, up to
+# and add one line (ok, gone, failed or waiting) to $RESULTS. Runs in the background, up to
 # SYNC_JOBS at once, so it only changes files, never the main script's variables.
 sync_repo() {
     local url=$1 owner=$2 repo=$3 u=$4
     trap - EXIT TERM INT HUP
+    # Its file in $RUN_DIR (made by the main loop) goes when this job ends, however it ends
+    trap "rm -f $(printf %q "$RUN_DIR/$owner@$repo")" EXIT
     parent="$MIRROR_ROOT/$owner"
     dir="$parent/$repo.git"
     marker="$GONE_DIR/$owner@$repo"
 
+    # repos.txt names another main address than the one this mirror fetches
+    was=$(git --git-dir="$dir" config --get remote.origin.url 2>/dev/null || true) switch=0
+    [ -n "$was" ] && ! same_url "$was" "$url" && switch=1
+
     # Known gone and checked recently: skip quietly until the next re-check
-    if [ -f "$marker" ] && [ -n "$(find "$marker" -mmin -$(( ${GONE_RECHECK_HOURS:-24} * 60 )))" ]; then
+    if [ "$switch" = 0 ] && [ -f "$marker" ] && [ -n "$(find "$marker" -mmin -$(( ${GONE_RECHECK_HOURS:-24} * 60 )))" ]; then
         result gone; return
     fi
+    # Its host didn't answer the last few times: not asked again until the wait is over
+    if backing_off "$owner" "$repo" "$url"; then result waiting; return; fi
+    # Its host has stopped answering during this run
+    if host_down "$url"; then result waiting; return; fi
 
     # One process at a time per repo: gitreflector-add fetching the same new repo, or the
     # torrent snapshot hard-linking this repo, wait for each other instead of clashing
@@ -251,12 +749,29 @@ sync_repo() {
         fi
     fi
 
+    asked=$SECONDS   # after the wait for the lock, which isn't the host's fault
+
     # A folder that exists but isn't a valid repo (e.g. an interrupted earlier
     # run) is moved aside as a hidden folder and re-created from scratch.
     if [ -e "$dir" ] && ! is_repo "$dir"; then
         aside="$parent/.$repo.git.broken-$(date -u +%Y%m%d%H%M%S)"
         mv "$dir" "$aside"
         log "BROKEN $owner/$repo: moved to $aside, re-creating"
+    fi
+
+    # A run that was killed in the middle of a fetch: keep what that fetch deleted
+    if ! settle_all "$dir" "$owner/$repo"; then result failed; return; fi
+
+    if [ "$switch" = 1 ] && is_repo "$dir"; then
+        if ! switch_main "$dir" "$owner/$repo" "$url"; then result failed; return; fi
+        [ -f "$marker" ] && touch -d @0 "$marker"   # the old address was gone: ask the new one now
+        rm -f "$WIKI_DIR/$owner@$repo"
+        # Its wiki too, if the new address has one; if not, the old wiki stays as it is
+        wiki="$parent/$repo.wiki.git"
+        if [ "${SAVE_WIKIS:-1}" = 1 ] && is_repo "$wiki" &&
+           [ -n "$(ask_host "$u.wiki.git" timeout -k 10 "${CHECK_TIMEOUT:-60}" git ls-remote --heads "$u.wiki.git" 2>/dev/null)" ]; then
+            switch_main "$wiki" "$owner/$repo wiki" "$u.wiki.git"
+        fi
     fi
 
     # New repos are built in a hidden .partial folder and only moved into place
@@ -274,7 +789,7 @@ sync_repo() {
             fi
             # Only a clear answer counts: if the git host can't be asked, the fetch below
             # finds out why (gone, taken down, or a network problem)
-            if heads=$(timeout -k 10 "${CHECK_TIMEOUT:-60}" git ls-remote "$url" 2>/dev/null); then
+            if heads=$(ask_host "$url" timeout -k 10 "${CHECK_TIMEOUT:-60}" git ls-remote "$url" 2>/dev/null); then
                 if ! grep -qE $'\trefs/(heads|tags)/' <<<"$heads"; then
                     [ -f "$empty" ] || log "EMPTY $owner/$repo: no branches or tags upstream; not mirrored (SKIP_EMPTY=1), asked again in ${GONE_RECHECK_HOURS:-24}h"
                     mkdir -p "$EMPTY_DIR"; touch "$empty"
@@ -283,6 +798,7 @@ sync_repo() {
             fi
             rm -f "$empty"
         fi
+        if host_down "$url"; then result waiting; return; fi
         free_mb=$(df -Pm "$MIRROR_ROOT" | awk 'NR==2 {print $4}')
         if [ "$free_mb" -lt "${MIN_FREE_MB:-2048}" ]; then
             log "SKIP $owner/$repo: only ${free_mb} MB free (MIN_FREE_MB=${MIN_FREE_MB:-2048})"
@@ -309,21 +825,34 @@ sync_repo() {
     # A repo marked gone takes the full path, so that its return is noticed and recorded.
     lsr=""
     if [ "$new" = 0 ] && [ ! -f "$marker" ] && [ "${CHECK_FIRST:-1}" = 1 ]; then
-        if lsr=$(timeout -k 10 "${CHECK_TIMEOUT:-60}" git --git-dir="$dir" ls-remote --symref origin 2>/dev/null); then
+        if lsr=$(ask_host "$url" timeout -k 10 "${CHECK_TIMEOUT:-60}" git --git-dir="$dir" ls-remote --symref origin 2>/dev/null); then
+            rm -f "$NO_ANSWER_DIR/$owner@$repo"; host_answers "$url"
             if unchanged "$dir" "$lsr"; then
+                note_source "$owner" "$repo" "$url" main ok
                 [ "${SAVE_WIKIS:-1}" = 1 ] && sync_wiki "$owner" "$repo" "$u"
+                first_graph "$dir" "$owner/$repo"
                 result "ok unchanged"; return
             fi
         else
             lsr=""   # the fetch below finds out why (gone, taken down, or a network problem)
+            # Others found out meanwhile that the host doesn't answer: don't wait for it again
+            if host_down "$url"; then result waiting; return; fi
         fi
     fi
 
     old_refs=$(refs_of "$work")
     old_pulls=$(pulls_of "$work")
+    tips_before=$(tips "$work")
     bytes_before=$(pack_bytes "$work")
-    if err=$(timeout -k 30 "${FETCH_TIMEOUT:-1800}" git --git-dir="$work" fetch --quiet --prune origin 2>&1); then
+    if [ "$new" = 0 ] && ! remember_refs "$dir" "$owner/$repo" main; then
+        log "FAIL $owner/$repo: could not save its refs before the fetch (disk full?); trying again next run"
+        result failed; return
+    fi
+    if err=$(ask_host "$url" timeout -k 30 "${FETCH_TIMEOUT:-1800}" git --git-dir="$work" fetch --quiet --prune origin 2>&1) ||
+       { without_token "$err" && err=$(ask_host "$url" timeout -k 30 "${FETCH_TIMEOUT:-1800}" git --git-dir="$work" fetch --quiet --prune origin 2>&1); }; then
         [ "$new" = 1 ] && mv "$work" "$dir"
+        rm -f "$NO_ANSWER_DIR/$owner@$repo"; host_answers "$url"
+        note_source "$owner" "$repo" "$url" main ok "$([ "$(tips "$dir")" = "$tips_before" ] || echo changed)"
         # What this fetch downloaded, for the summary: measured before any repack
         got=$(( $(pack_bytes "$dir") - bytes_before ))
         [ "$got" -ge 0 ] || got=0
@@ -331,40 +860,14 @@ sync_repo() {
         # removed, or a tag that moved, keeps its old tip under refs/archive/<UTC time>/.
         # Done before any repack, while the old objects are still there. The fetch
         # refspecs and prune only touch refs/heads and refs/tags, so these stay.
-        archived=0
-        if [ "$new" = 0 ] && [ "${KEEP_REWRITTEN:-1}" = 1 ] && [ -n "$old_refs" ]; then
-            unset now; declare -A now=()
-            while read -r oid ref; do [ -n "$ref" ] && now[$ref]=$oid; done < <(refs_of "$dir")
-            stamp=$(date -u +%Y%m%dT%H%M%SZ) cmds=""
-            while read -r oid ref; do
-                cur=${now[$ref]:-}
-                [ -z "$ref" ] || [ "$cur" = "$oid" ] && continue
-                # A branch that only moved forward lost nothing
-                if [ -n "$cur" ] && [[ $ref == refs/heads/* ]] &&
-                   git --git-dir="$dir" merge-base --is-ancestor "$oid" "$cur" 2>/dev/null; then
-                    continue
-                fi
-                cmds+="create refs/archive/$stamp/${ref#refs/} $oid"$'\n'
-            done <<<"$old_refs"
-            if [ -n "$cmds" ]; then
-                if printf '%s' "$cmds" | git --git-dir="$dir" update-ref --stdin; then
-                    archived=$(grep -c . <<<"$cmds")
-                    log "KEPT $owner/$repo: $(plural "$archived" "rewritten or deleted ref") under refs/archive/$stamp"
-                else
-                    log "WARN $owner/$repo: could not keep rewritten refs"
-                fi
-            fi
-        fi
+        settle_refs "$dir" "$owner/$repo" main
         # Track upstream's default branch (handles master -> main renames)
         # (from the check above when there was one: no second trip to the git host)
         if [ -n "$lsr" ]; then head=$(awk '$1 == "ref:" && $3 == "HEAD" {print $2; exit}' <<<"$lsr")
-        else head=$(timeout -k 10 "${CHECK_TIMEOUT:-60}" git -C "$dir" ls-remote --symref origin HEAD 2>/dev/null | awk '/^ref:/ {print $2; exit}'); fi
+        else head=$(ask_host "$url" timeout -k 10 "${CHECK_TIMEOUT:-60}" git -C "$dir" ls-remote --symref origin HEAD 2>/dev/null | awk '/^ref:/ {print $2; exit}'); fi
         [ -n "$head" ] && git -C "$dir" symbolic-ref HEAD "$head"
-        # Merge small packs geometrically instead of a full gc: the big main pack
-        # is left untouched, so torrent snapshots keep sharing it on disk
-        if [ "$(find "$dir/objects/pack" -maxdepth 1 -name '*.pack' | wc -l)" -gt "${MAX_PACKS:-16}" ]; then
-            git -C "$dir" repack -d -q --geometric=2 && git -C "$dir" prune-packed
-        fi
+        merge_packs "$dir"
+        write_graph "$dir" "$owner/$repo"
         git -C "$dir" update-server-info
         describe "$dir" "$url" 0
         new_refs=$(refs_of "$dir")
@@ -405,19 +908,34 @@ sync_repo() {
         if [ "$new" = 1 ]; then result "ok new $got"; else result "ok fetched $got"; fi
     else
         [ "$new" = 1 ] && rm -rf "$work"
+        # It may have deleted refs before it failed: keep those too
+        settle_refs "$dir" "$owner/$repo" main
         # Was it deleted, made private or taken down? For a public repo, GitHub
         # asking for a login ("could not read Username") means it no longer
         # exists publicly. The web page status (404/451) is a second signal.
-        why=""
-        case "$err" in
-            *"could not read Username"*|*"Repository not found"*|*"repository"*"not found"*) why="needs login: deleted or made private" ;;
-            *"DMCA"*|*"unavailable due to"*|*"access to this repository has been disabled"*) why="taken down" ;;
-        esac
-        if [ -z "$why" ]; then
-            code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 "${url%.git}" 2>/dev/null || true)
-            case "$code" in 404|410) why="HTTP $code: deleted" ;; 451) why="HTTP 451: taken down" ;; esac
+        why="" code=""
+        if [[ $url =~ $RADICLE_RE ]]; then
+            # A Radicle seed answers git with an error of its own (HTTP 500) for a repo it
+            # doesn't have, and has no web page for any: only its API tells
+            code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 "${BASH_REMATCH[1]}/api/v1/repos/rad:${BASH_REMATCH[2]}" 2>/dev/null || true)
+            [ "$code" = 404 ] && why="HTTP 404: the Radicle seed doesn't have it"
+        else
+            case "$err" in
+                # Where a token is sent, being asked to log in can also mean that the token stopped
+                # working: there only the web page, asked without the token, tells
+                *"could not read Username"*)
+                    site_of "$url"
+                    [ -n "${FORGE_TOKENS[$SITE]:-}" ] || why="needs login: deleted or made private" ;;
+                *"Repository not found"*|*"repository"*"not found"*) why="needs login: deleted or made private" ;;
+                *"DMCA"*|*"unavailable due to"*|*"access to this repository has been disabled"*) why="taken down" ;;
+            esac
+            if [ -z "$why" ]; then
+                code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 "${url%.git}" 2>/dev/null || true)
+                case "$code" in 404|410) why="HTTP $code: deleted" ;; 451) why="HTTP 451: taken down" ;; esac
+            fi
         fi
         if [ -n "$why" ]; then
+            rm -f "$NO_ANSWER_DIR/$owner@$repo"; host_answers "$url"
             if [ ! -f "$marker" ]; then
                 log "GONE $owner/$repo ($why)$( [ -d "$dir" ] && echo '; keeping your existing copy' || echo '; no copy was ever made')"
                 event gone "$owner/$repo" "$owner/$repo is no longer accessible on its git host" \
@@ -425,8 +943,15 @@ sync_repo() {
                 [ -d "$dir" ] && describe "$dir" "$url" 1
             fi
             touch "$marker"; result gone
+            [ -d "$dir" ] && note_source "$owner" "$repo" "$url" main gone
+            [ -d "$dir" ] && first_graph "$dir" "$owner/$repo"
         else
-            log "FAIL $owner/$repo ($url): $(printf '%s' "$err" | tail -n 2 | tr '\n' ' ')"; result failed
+            [ -d "$dir" ] && note_source "$owner" "$repo" "$url" main failed
+            log "FAIL $owner/$repo ($url): $(printf '%s' "$err" | tail -n 2 | tr '\n' ' ')$(token_note "$url" "$err")"
+            if no_answer "$err"; then
+                host_silent "$url" "$code" $((SECONDS - asked))
+                result "failed no-answer $owner/$repo $url"
+            else result failed; fi
         fi
     fi
 }
@@ -470,11 +995,43 @@ is_blocked() {
     return 1
 }
 
+# SYNC_SHUFFLE=1: the lines of $REPO_LIST in a random order, without the comments. Lines for
+# the same mirror (owner/repo) get the same random number and the sort is stable, so they
+# keep their order: the first one in the file still counts (see SEEN below).
+shuffled_list() {
+    LC_ALL=C awk -v seed="$RANDOM$RANDOM" '
+        BEGIN { srand(seed) }
+        {
+            line = $0; gsub(/\r/, "", line); sub(/#.*/, "", line)
+            n = split(line, word, /[ \t]+/); url = ""
+            for (j = 1; j <= n; j++) if (word[j] !~ /^also=/) url = url word[j]
+            if (line !~ /[^ \t]/) next
+            sub(/\/$/, "", url); sub(/\.git$/, "", url)
+            n = split(url, p, "/"); key = tolower(p[n - 1] "/" p[n])
+            if (!(key in at)) at[key] = sprintf("%.9f", rand())
+            print at[key] "\t" line
+        }' "$REPO_LIST" | LC_ALL=C sort -s -t $'\t' -k1,1 | cut -f2-
+}
+shuffled=""
+if [ "${SYNC_SHUFFLE:-0}" = 1 ]; then
+    if shuffled=$(shuffled_list) && [ -n "$shuffled" ]; then
+        log "syncing in a random order (SYNC_SHUFFLE=1)"
+    elif [ "$total" -gt 0 ]; then
+        log "WARN could not shuffle $REPO_LIST; syncing in its own order"; shuffled=""
+    fi
+fi
+if [ -n "$shuffled" ]; then exec {list_fd}<<<"$shuffled"; else exec {list_fd}<"$REPO_LIST"; fi
+
 started=$SECONDS
+declare -A SEEN=()   # owner/repo -> the address of its first line
 while IFS= read -r line || [ -n "$line" ]; do
-    url=${line%%#*}
-    url=$(printf '%s' "$url" | tr -d '[:space:]')
-    [ -z "$url" ] && continue
+    # The main address, then also=<address> for each extra source
+    read -ra words <<<"$(tr -d '\r' <<<"${line%%#*}")"
+    [ "${#words[@]}" -gt 0 ] || continue
+    url="" extras=()
+    for word in "${words[@]}"; do
+        if [[ $word == also=* ]]; then extras+=("${word#also=}"); else url+=$word; fi
+    done
     i=$((i+1))
 
     # https://github.com/owner/repo(.git)(/) -> owner/repo
@@ -496,11 +1053,31 @@ while IFS= read -r line || [ -n "$line" ]; do
         log "SKIP $owner/$repo: trimmed into $kept (moved.txt), so not mirrored again; comment out its line in $REPO_LIST"
         result "ok retired"; continue
     fi
+    # Two lines for one mirror: the first counts. Following both would switch it back and
+    # forth every hour; another address goes on the first line, as also=<address>.
+    if [ -n "${SEEN["$owner/$repo"]:-}" ]; then
+        same_url "${SEEN["$owner/$repo"]}" "$url" ||
+            log "SKIP $url: $owner/$repo already follows ${SEEN["$owner/$repo"]}; to fetch this one too, put also=$url on that line"
+        result "ok duplicate"; continue
+    fi
+    SEEN["$owner/$repo"]=$url
+    # From here on, the address git asks (a Radicle repo's line has its name in it too)
+    url=$(fetch_url "$url"); u=${url%/}; u=${u%.git}
+    more=()
+    for extra in "${extras[@]}"; do
+        eu=${extra%/}; eu=${eu%.git}; eu=${eu#*://}; eu=${eu#*@}
+        er=${eu##*/} eo=${eu%/*}; eo=${eo##*/}
+        if [[ $extra != *://* ]]; then
+            log "WARN $owner/$repo: extra source $extra is not a full address (https://<host>/<owner>/<repo>); skipped"
+        elif [ "${#BLOCKED[@]}" -gt 0 ] && is_blocked "${eu%%[/:]*}/$eo/$er"; then
+            log "SKIP $owner/$repo: extra source $extra is blocked in $BLOCKLIST; not fetched"
+        else
+            more+=("$(fetch_url "$extra")")
+        fi
+    done
     # Wait for a free slot
     while [ "$(running)" -ge "$JOBS" ]; do wait -n 2>/dev/null || sleep 0.2; done
     tally
-    current="$owner/$repo"
-    write_status
     # Checked before every repo: fetches of existing repos fill the disk too
     pct=$(free_pct)
     if [ "$MIN_PCT" -gt 0 ] && [ -n "$pct" ] && [ "$pct" -lt "$MIN_PCT" ]; then
@@ -517,20 +1094,42 @@ while IFS= read -r line || [ -n "$line" ]; do
             left=$((ran * (total - st_done) / st_done))
             eta=", about $(dur "$left") left (done around $(date -u -d "@$(( $(date +%s) + left ))" +%H:%MZ))"
         fi
-        log "progress: $i/$total started, $st_done done ($ok ok, $gone gone, $failed failed so far), running $(dur "$ran")$eta"
+        log "progress: $i/$total started, $st_done done ($ok ok, $gone gone, $failed failed, $waiting waiting so far), running $(dur "$ran")$eta"
     fi
-    sync_repo "$url" "$owner" "$repo" "$u" &
-done < "$REPO_LIST"
+    : > "$RUN_DIR/$owner@$repo"
+    { sync_repo "$url" "$owner" "$repo" "$u"
+      [ "${#more[@]}" = 0 ] || sync_sources "$owner" "$repo" "$url" "${more[@]}"; } &
+    current=$(oldest_running)
+    write_status
+done <&"$list_fd"
+exec {list_fd}<&-
 # The last ones
 while [ "$(running)" -gt 0 ]; do
     wait -n 2>/dev/null || sleep 0.2
-    tally; write_status
+    tally; current=$(oldest_running); write_status
 done
-wait
+# (No plain "wait" here: it could wait for the progress line, which ends after this script)
 tally
+progress_step "Checking the mirrors' descriptions"
 # For the summary: how many were unchanged (not fetched), fetched, and new, and how much
 # the fetches downloaded
 read -r n_unchanged n_fetched n_new n_bytes < <(awk '$1 == "ok" {c[$2]++; b += $3} END {printf "%d %d %d %d\n", c["unchanged"], c["fetched"], c["new"], b}' "$RESULTS")
+# How long to leave the repos whose host didn't answer (see NO_ANSWER_DIR). Only when some
+# other repo was reached: if none was, it is this server that is offline, and every repo
+# should be tried again as soon as it is back.
+if [ "$BACKOFF_MAX" -gt 0 ] && [ $((n_unchanged + n_fetched + n_new)) -gt 0 ] && mkdir -p "$NO_ANSWER_DIR"; then
+    while read -r _ _ name url; do
+        f="$NO_ANSWER_DIR/${name/\//@}" fails=0 was=""
+        [ -f "$f" ] && read -r fails _ was < "$f"
+        [[ $fails =~ ^[0-9]{1,6}$ ]] && same_url "$was" "$url" || fails=0
+        fails=$((fails + 1)) hours=$BACKOFF_MAX
+        [ "$fails" -gt 10 ] || hours=$((1 << (fails - 1)))
+        [ "$hours" -le "$BACKOFF_MAX" ] || hours=$BACKOFF_MAX
+        # Ten minutes short of it, so that the run at that hour isn't just too early
+        printf '%s %s %s\n' "$fails" $((run_epoch + hours * 3600 - 600)) "$url" > "$f.tmp" && mv "$f.tmp" "$f"
+        [ "$hours" -le 1 ] || log "WAIT $name: no answer $fails times in a row; asked again in ${hours}h"
+    done < <(grep '^failed no-answer ' "$RESULTS")
+fi
 rm -f "$RESULTS"
 
 # Descriptions in an older form ("Mirror of github.com/...", or without the size, as an
@@ -540,6 +1139,9 @@ rm -f "$RESULTS"
 shopt -s nullglob
 for d in "$MIRROR_ROOT"/*/*.git; do
     [ -f "$d/HEAD" ] || continue
+    # Every mirror, wikis and repos gone upstream too: the loop above can't set a default
+    # branch for those, nor where the git host names none
+    n=${d#"$MIRROR_ROOT"/}; fix_head "$d" "${n%.git}"
     desc=$(head -n 1 "$d/description" 2>/dev/null)
     case "$d" in *.wiki.git) continue ;; esac   # wikis keep their own description
     case "$desc" in "Mirror of http"*" · "*|"Archived copy of http"*" · "*" (upstream gone)") continue ;; esac
@@ -573,16 +1175,17 @@ banner() {
         "new" "$n_new (first backup)" \
         "gone" "$gone (deleted or taken down upstream; the copy here is kept)" \
         "failed" "$failed$([ "$failed" -gt 0 ] && echo " (each one is logged above, with the reason)")" \
+        "waiting" "$waiting$([ "$waiting" -gt 0 ] && echo " (their git host doesn't answer, so they are asked later)")" \
         "downloaded" "$(human "$n_bytes") (new packs from the updated and new repos)"
     [ "$low_space" = 1 ] && printf '  %-12s %s\n' "stopped" "$st_skipped not checked: under MIN_FREE_PERCENT=$MIN_PCT% free disk"
     [ -n "${size_bytes:-}" ] && printf '  %-12s %s\n' "mirrors" "$(plural "$repos" repo), $(human "$size_bytes") on disk"
-    printf '  %-12s %s\n' "next" "$([ "${AUTO_TRIM:-0}" = 1 ] && echo "trim --auto, ")cgit's groups and Idle dates, then the publish run: archive, tree view, stats" \
+    printf '  %-12s %s\n' "next" "$([ "${AUTO_REMOVE_BLOCKED:-0}" = 1 ] && echo "delete blocked repos, ")$([ "${AUTO_TRIM:-0}" = 1 ] && echo "trim --auto, ")cgit's groups and Idle dates, then the publish run: archive, tree view, stats" \
         "" "(gitreflector-publish.service; follow it with: gitreflector-admin log publish)," \
-        "" "and the torrent when a new ${TORRENT_EVERY_HOURS:-24}-hour window has begun (gitreflector-admin log torrent)"
+        "" "$([ "${TORRENT:-1}" = 0 ] && echo "and no torrent (TORRENT=0)" || echo "and the torrent when a new ${TORRENT_EVERY_HOURS:-24}-hour window has begun (gitreflector-admin log torrent)")"
     printf '\n'
 }
 if [ "$low_space" = 1 ]; then state=stopped
-elif [ "$failed" -gt 0 ]; then state=problems
+elif [ $((failed + waiting)) -gt 0 ]; then state=problems
 else state=ok; fi
 st_finished=$(date -u +%FT%TZ) current=""
 write_status
@@ -612,6 +1215,7 @@ repo_bytes() {
 
 # Public stats for the homepage (served at /torrents/stats.json)
 STATS_FILE=${STATS_FILE:-$TORRENT_ROOT/stats.json}
+progress_step "Measuring the mirrors"
 if [ -n "${TORRENT_ROOT:-}" ] && [ -d "$(dirname "$STATS_FILE")" ]; then
     repos=$(find "$MIRROR_ROOT" -mindepth 2 -maxdepth 2 -type d -name '*.git' ! -name '.*' ! -name '*.wiki.git' | wc -l)
     preserved=0
@@ -633,8 +1237,8 @@ if [ -n "${TORRENT_ROOT:-}" ] && [ -d "$(dirname "$STATS_FILE")" ]; then
         next_sync=$(date -u -d "@$t" +%FT%TZ)
     fi
     [ -n "$next_sync" ] || next_sync=$(date -u -d "@$(( (now / 3600 + 1) * 3600 ))" +%FT%TZ)
-    printf '{"repos": %d, "size_bytes": %d, "attic_bytes": %d, "last_sync": "%s", "next_sync": "%s", "ok": %d, "gone": %d, "preserved": %d, "failed": %d}\n' \
-        "$repos" "$size_bytes" "$attic_bytes" "$(date -u +%FT%TZ)" "$next_sync" "$ok" "$gone" "$preserved" "$failed" > "$STATS_FILE.tmp" \
+    printf '{"repos": %d, "size_bytes": %d, "attic_bytes": %d, "last_sync": "%s", "next_sync": "%s", "ok": %d, "gone": %d, "preserved": %d, "failed": %d, "waiting": %d}\n' \
+        "$repos" "$size_bytes" "$attic_bytes" "$(date -u +%FT%TZ)" "$next_sync" "$ok" "$gone" "$preserved" "$failed" "$waiting" > "$STATS_FILE.tmp" \
         && chmod 644 "$STATS_FILE.tmp" && mv "$STATS_FILE.tmp" "$STATS_FILE"
 
     # cgit's subtitle with the total: its root-desc from /etc/cgitrc plus the count,
@@ -701,6 +1305,6 @@ fi
 # "Finished" and "Consumed" lines
 banner
 log "sync done in $(dur $((SECONDS - started))): $st_done of $total repos checked, $n_fetched updated, $n_new new," \
-    "$gone gone, $failed failed, $(human "$n_bytes") downloaded$([ "$low_space" = 1 ] && echo "; stopped early: under MIN_FREE_PERCENT=$MIN_PCT% free")"
+    "$gone gone, $failed failed, $waiting waiting, $(human "$n_bytes") downloaded$([ "$low_space" = 1 ] && echo "; stopped early: under MIN_FREE_PERCENT=$MIN_PCT% free")"
 # The exit status: non-zero when a repo failed
 [ "$failed" -eq 0 ]

@@ -18,12 +18,22 @@ let pos = 0, playing = false, speed = 1, gen = 0, lastFrame = 0, lastPanel = 0, 
 
 // --- Loading ---------------------------------------------------------------
 
+const showLoading = loadingBar($("status"), "Loading the timeline");
+// Downloading the two data files is the first part of the bar, going through the commits the
+// rest. Once the files are here (another project picked), the commits are all of it.
+const DOWNLOAD = 0.8;
+let commitsFrom = 0;
+followDownload((text, part) => {
+  if (part !== undefined) commitsFrom = DOWNLOAD;
+  showLoading(text, part);
+}, ["commits.json", "stats.json"], DOWNLOAD);
+
 async function load() {
   const mine = ++gen;
   setPlaying(false);
   commits = [];
   syncUrl();
-  $("status").textContent = "Loading…";
+  if (!commitsFrom) showLoading("Loading…");   // else the first file is in, and the bar goes on from there
   try {
     for (let attempt = 0; ; attempt++) {
       const got = await fetchAll(mine);
@@ -33,19 +43,32 @@ async function load() {
       if (attempt === 2) throw new Error("the data kept changing; reload the page");
     }
     $("status").textContent = `${commits.length.toLocaleString()} commit${commits.length === 1 ? "" : "s"}`;
+    commitsFrom = 0;
     seek(0);
     if (commits.length && !calm.matches) setPlaying(true);
-  } catch (e) { if (mine === gen) $("status").textContent = `Could not load: ${e.message}`; }
+  } catch (e) {
+    if (mine !== gen) return;
+    commitsFrom = 0;
+    $("status").textContent = `Could not load: ${e.message}`;
+  }
 }
 async function fetchAll(mine) {
   const q = { repos: opts.repos.join(","), mode: opts.mode }, stats = await api("stats", q), items = [];
+  let drawn = performance.now();
   do {
     const d = await api("log", { ...q, branch: "", archived: 0, pulls: 0, q: "", skip: items.length, limit: PAGE });
     if (mine !== gen) return null;
     if (d.fp !== stats.fp || d.total !== stats.commits.length) return null;
     if (!d.items.length) break;
     items.push(...d.items);
-    $("status").textContent = `Loading ${items.length.toLocaleString()} of ${d.total.toLocaleString()} commits`;
+    showLoading(`Loading ${items.length.toLocaleString()} of ${d.total.toLocaleString()} commits`,
+      commitsFrom + (1 - commitsFrom) * items.length / d.total);
+    // On the published site nothing here waits for the network, so let the browser draw now and then.
+    if (performance.now() - drawn > 50) {
+      await breathe();
+      if (mine !== gen) return null;
+      drawn = performance.now();
+    }
   } while (items.length < stats.commits.length);
   return items.length === stats.commits.length ? { stats, items } : null;
 }
@@ -536,6 +559,7 @@ function markAt(e) {
   return best;
 }
 function listUrl(c) {
+  if (OFF.includes("tree")) return commitUrl(c.r, c.h);   // no list page to open it in
   return `${LIST_URL}?${new URLSearchParams({ repos: opts.repos.join(","), mode: opts.mode, commit: c.h, project: c.r })}`;
 }
 strip.addEventListener("pointermove", (e) => {
@@ -777,6 +801,7 @@ $("jump").addEventListener("change", (e) => {
   if (m) { seek(m.v); announce(m.text, m.kind); if (!playing) holdBanners(); }
 });
 for (const m of ["default", "all"]) $(`mode-${m}`).addEventListener("click", () => { opts.mode = m; load(); });
+searchable($("project"));
 $("project").addEventListener("change", (e) => { if (e.target.value !== "*") { opts.repos = e.target.value ? [e.target.value] : []; load(); } });
 document.addEventListener("keydown", (e) => {
   if (e.ctrlKey || e.metaKey || e.altKey || /SELECT|TEXTAREA/.test(document.activeElement.tagName)) return;

@@ -7,4 +7,5 @@
 *.bak-*
 *.tmp
 github-token
+forge-tokens
 docker/docker-compose.yml

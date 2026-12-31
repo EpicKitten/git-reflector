@@ -7,7 +7,9 @@
 <meta name="robots" content="noindex">
 <link rel="icon" href="/cgit-static/favicon.ico">
 <link rel="alternate" type="application/rss+xml" title="Repository updates" href="/torrents/updates.xml">
+<!-- @TORRENT@ -->
 <link rel="alternate" type="application/rss+xml" title="Snapshot torrents" href="/torrents/feed.xml">
+<!-- @/TORRENT@ -->
 <style>
   :root {
     --bg: #f7f7f5; --fg: #1d1d1b; --muted: #6b6b66; --card: #ffffff;
@@ -83,6 +85,23 @@
   .card p { margin: 0; color: var(--muted); font-size: 0.93rem; }
   .stat { font-size: 0.85rem; color: var(--muted); min-height: 1.3em; }
   .stat b { color: var(--fg); font-weight: 600; }
+  /* A yellow box with a warning triangle, for something to know before opening a page */
+  .notice {
+    display: flex; align-items: flex-start; gap: 8px; padding: 8px 10px; font-size: 0.85rem;
+    border: 1px solid #d9a514; border-radius: 7px; background: rgba(240, 185, 11, .14);
+  }
+  .notice[hidden] { display: none; }
+  .notice svg { flex: none; margin-top: 2px; color: var(--caution); }
+  /* Contributors card: the people and the bots who added the most lines, side by side
+     where there is room */
+  .tops { display: flex; flex-wrap: wrap; gap: 10px 20px; font-size: 0.85rem; }
+  .tops[hidden] { display: none; }
+  .tops div { flex: 1 1 170px; min-width: 0; }
+  .tops h3 { font-size: 0.8rem; font-weight: 600; color: var(--muted); margin: 0 0 4px; }
+  .tops ol { list-style: none; margin: 0; padding: 0; }
+  .tops li { display: flex; justify-content: space-between; gap: 10px; }
+  .tops li span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tops li b { color: var(--accent); font-weight: 600; font-variant-numeric: tabular-nums; }
   .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: auto; padding-top: 6px; }
   .actions + p { margin-top: 6px; }
   .btn {
@@ -131,8 +150,11 @@
   .how p { margin: 0 0 6px; color: var(--muted); font-size: 0.93rem; }
   footer {
     margin-top: 36px; padding-top: 16px; border-top: 1px solid var(--line);
-    color: var(--muted); font-size: 0.85rem; display: flex; flex-wrap: wrap; gap: 6px 18px;
+    color: var(--muted); font-size: 0.85rem; display: grid; gap: 6px;
   }
+  /* One row per group: its name, then its links */
+  footer div { display: grid; grid-template-columns: 6em 1fr; }
+  footer nav { display: flex; flex-wrap: wrap; gap: 2px 18px; }
   footer a, .how a { color: var(--accent); }
 </style>
 </head>
@@ -167,16 +189,23 @@
       <h2>Browse repositories</h2>
       <p>Explore code, history and branches in the web viewer, or clone any repo directly.</p>
       <div class="stat" id="repo-stat">&nbsp;</div>
+      <div class="notice" id="repo-slow" hidden>
+        <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" d="M8 2 1.5 13.5h13zM8 6.5v3M8 11.5v.01"/></svg>
+        <span>With this many repos, the list may be slow to open the first time.</span>
+      </div>
       <div class="actions"><a class="btn primary" href="@SCHEME@://git.@DOMAIN@/"><span class="emo" aria-hidden="true">📂</span> Open repositories</a></div>
     </div>
 
+    <!-- @ARCHIVE@ (left out with SAVE_RELEASES, SAVE_ISSUES and SAVE_FORKS all 0) -->
     <div class="card" id="archive" hidden>
       <h2>Repo archive</h2>
       <p>What git does not carry: release downloads, issue and pull request discussions, and forks. Kept even if the git host loses them.</p>
       <div class="stat" id="archive-stat">&nbsp;</div>
       <div class="actions"><a class="btn primary" href="/archive/"><span class="emo" aria-hidden="true">🗄️</span> Open archive</a></div>
     </div>
+    <!-- @/ARCHIVE@ -->
 
+    <!-- @TREE@ (left out with TREE=0 in config.env, by tools/render-homepage.sh) -->
     <div class="card">
       <h2>Tree view</h2>
       <p>Every project's history side by side, as a list or as one zoomable tree, with branch lines and the forks and merges between projects.</p>
@@ -186,28 +215,37 @@
         <a class="btn" href="/tree/graph/"><span class="emo" aria-hidden="true">🌳</span> Full tree</a>
       </div>
     </div>
+    <!-- @/TREE@ -->
 
+    <!-- @TIMELINE@ (left out with TIMELINE=0) -->
     <div class="card">
       <h2>Timeline</h2>
       <p>The commits of every project played back over time, with the moments that mattered marked along the way.</p>
       <div class="stat" id="timeline-stat">&nbsp;</div>
       <div class="actions"><a class="btn primary" href="/timeline/"><span class="emo" aria-hidden="true">⏱️</span> Open timeline</a></div>
     </div>
+    <!-- @/TIMELINE@ -->
 
+    <!-- @CONTRIBUTORS@ (left out with CONTRIBUTORS=0) -->
     <div class="card">
       <h2>Contributors</h2>
       <p>Who wrote how many lines, across all projects or one, for any period. Bots and bulk commits can be left out.</p>
       <div class="stat" id="people-stat">&nbsp;</div>
+      <div class="tops" id="people-top" hidden></div>
       <div class="actions"><a class="btn primary" href="/contributors/"><span class="emo" aria-hidden="true">👥</span> Open contributors</a></div>
     </div>
+    <!-- @/CONTRIBUTORS@ -->
 
+    <!-- @STATS@ (left out with STATS=0) -->
     <div class="card">
       <h2>Stats</h2>
       <p>How many repos there are and how big, the latest commit, the repos added and removed most recently, and how the last sync went.</p>
       <div class="stat" id="stats-stat">&nbsp;</div>
       <div class="actions"><a class="btn primary" href="/stats/"><span class="emo" aria-hidden="true">📊</span> Open stats</a></div>
     </div>
+    <!-- @/STATS@ -->
 
+    <!-- @TORRENT@ (left out with TORRENT=0) -->
     <div class="card">
       <h2>Torrent snapshot</h2>
       <p>Every repo as a ready-to-clone folder in one torrent. Download it all, or pick the repos you want.</p>
@@ -217,6 +255,7 @@
         <a class="btn" id="magnet" href="#" hidden title="Includes the web seed and a link to the .torrent file. If your client waits for peers, use Download .torrent instead."><span class="emo" aria-hidden="true">🧲</span> Magnet link</a>
       </div>
     </div>
+    <!-- @/TORRENT@ -->
 
     <div class="card">
       <h2>RSS feeds</h2>
@@ -225,11 +264,13 @@
         <a class="btn primary" href="/torrents/updates.xml"><span class="emo" aria-hidden="true">📰</span> Updates feed</a>
         <button class="btn copy-feed" type="button" data-feed="/torrents/updates.xml">📋 Copy</button>
       </div>
+      <!-- @TORRENT@ -->
       <p><b>Torrent snapshots:</b> add to your torrent client's RSS downloader and save every snapshot to the same folder. Each new one only downloads what changed.</p>
       <div class="actions">
         <a class="btn" href="/torrents/feed.xml"><span class="emo" aria-hidden="true">📡</span> Torrent feed</a>
         <button class="btn copy-feed" type="button" data-feed="/torrents/feed.xml">📋 Copy</button>
       </div>
+      <!-- @/TORRENT@ -->
     </div>
 
     <!-- Always shown; the links appear once /.well-known/canary.txt is signed (tools/sign-canary.sh) -->
@@ -250,28 +291,65 @@
     <h2>Using the mirrors</h2>
     <p>Clone a repository:</p>
     <pre>git clone @SCHEME@://git.@DOMAIN@/git/&lt;owner&gt;/&lt;repo&gt;.git</pre>
+    <!-- @TORRENT@ -->
     <p>Clone from the latest snapshot instead, frozen at the time it was taken (no torrent client needed):</p>
     <pre>git clone @SCHEME@://@DOMAIN@/snapshots/latest/&lt;owner&gt;/&lt;repo&gt;.git</pre>
     <p>Or use a repository from a downloaded torrent (each <code>.git</code> folder is a full repo):</p>
     <pre>git clone &lt;owner&gt;/&lt;repo&gt;.git</pre>
     <p>The snapshot's <code>MANIFEST.tsv</code> lists every repo with its original URL on its git host.</p>
+    <!-- @/TORRENT@ -->
   </section>
 
   <footer>
-    <a href="@SCHEME@://git.@DOMAIN@/">Repositories</a>
-    <a href="/tree/">Tree view</a>
-    <a href="/timeline/">Timeline</a>
-    <a href="/contributors/">Contributors</a>
-    <a href="/archive/">Repo archive</a>
-    <a href="/stats/">Stats</a>
-    <a href="/blocklist.txt">Blocklist (what this mirror refuses to mirror)</a>
-    <a href="/moved.txt">Trimmed repos (copies folded into another)</a>
-    <a href="/torrents/">All torrents</a>
-    <a href="/snapshots/">Snapshot files (HTTP)</a>
-    <a href="/torrents/updates.xml">Updates RSS</a>
-    <a href="/torrents/feed.xml">Torrent RSS</a>
-    <a href="https://github.com/EpicKitten/git-reflector">Source code (git-reflector on GitHub)</a>
-    <span>News and repo info from <a href="https://portwatch-vi.xyz/" rel="external">portwatch-vi.xyz</a></span>
+    <div>
+      <span>Browse</span>
+      <nav aria-label="Browse">
+        <a href="@SCHEME@://git.@DOMAIN@/">Repositories</a>
+        <!-- @TREE@ -->
+        <a href="/tree/">Tree view</a>
+        <!-- @/TREE@ -->
+        <!-- @TIMELINE@ -->
+        <a href="/timeline/">Timeline</a>
+        <!-- @/TIMELINE@ -->
+        <!-- @CONTRIBUTORS@ -->
+        <a href="/contributors/">Contributors</a>
+        <!-- @/CONTRIBUTORS@ -->
+        <!-- @ARCHIVE@ -->
+        <a href="/archive/">Repo archive</a>
+        <!-- @/ARCHIVE@ -->
+        <!-- @STATS@ -->
+        <a href="/stats/">Stats</a>
+        <!-- @/STATS@ -->
+      </nav>
+    </div>
+    <!-- @TORRENT@ -->
+    <div>
+      <span>Download</span>
+      <nav aria-label="Download">
+        <a href="/torrents/">All torrents</a>
+        <a href="/snapshots/">Snapshot files</a>
+      </nav>
+    </div>
+    <!-- @/TORRENT@ -->
+    <div>
+      <span>RSS feeds</span>
+      <nav aria-label="RSS feeds">
+        <a href="/torrents/updates.xml">Repository updates</a>
+        <!-- @TORRENT@ -->
+        <a href="/torrents/feed.xml">Torrent snapshots</a>
+        <!-- @/TORRENT@ -->
+      </nav>
+    </div>
+    <div>
+      <span>About</span>
+      <nav aria-label="About">
+        <a href="/repos.txt" title="The address of every repo this mirror follows">Repo list (repos.txt)</a>
+        <a href="/repo_sources.txt" title="The pages this mirror takes repos from">Repo sources</a>
+        <a href="/blocklist.txt" title="What this mirror refuses to mirror">Blocklist</a>
+        <a href="/moved.txt" title="Copies folded into another">Trimmed repos</a>
+        <span>News and repo info from <a href="https://portwatch-vi.xyz/" rel="external">portwatch-vi.xyz</a></span>
+      </nav>
+    </div>
   </footer>
   <div class="page-end">
     <!-- Donation addresses (DONATIONS and DONATE_* in config.env), written in by tools/render-homepage.sh -->
@@ -351,6 +429,8 @@
     el.innerHTML = "<b>" + n.toLocaleString() + "</b> repositories" +
       (attic ? " &middot; <b>" + size(attic) + "</b> in the attic" : "");
     el.title = attic ? "The attic holds retired duplicate copies, set aside and not counted in the mirrored size" : "";
+    // A long list takes cgit a while to build when it is not cached yet
+    document.getElementById("repo-slow").hidden = n < 1000;
   }
 
   // "Mirrored": the code (the hourly sync's stats) plus the release files the repo archive
@@ -408,6 +488,7 @@
     if (running) parts.push(s.done.toLocaleString() + " of " + count(s.total, "repository", "repositories") + " checked");
     parts.push(count(s.ok, "repository", "repositories") + " up to date" + (running ? " so far" : ""));
     if (failed) parts.push(count(failed, "failed", "failed") + (running ? " so far" : ""));
+    if (s.waiting) parts.push(count(s.waiting, "repository", "repositories") + " waiting for " + (s.waiting === 1 ? "its" : "their") + " git host to answer");
     if (s.gone) parts.push(count(s.gone, "repository", "repositories") + " inaccessible on " + (s.gone === 1 ? "its" : "their") + " git host");
     if (s.state === "interrupted") parts.push("stopped after " + s.done.toLocaleString() + " of " + s.total.toLocaleString());
     if (s.skipped) parts.push(count(s.skipped, "repository", "repositories") + " not checked this time");
@@ -473,7 +554,8 @@
     else el.append(" · next at the next sync with changes");
     el.title += ". One every " + every + " hours, counted from midnight UTC, when something changed.";
   }
-  text("/torrents/schedule.json").then(function (t) {
+  // (no card for it with TORRENT=0)
+  if (document.getElementById("torrent-stat")) text("/torrents/schedule.json").then(function (t) {
     var sc = JSON.parse(t);
     snapshot(new Date(sc.last_snapshot), new Date(sc.next_after), sc.every_hours);
   }).catch(function () {
@@ -484,37 +566,63 @@
   });
 
   // Tree view: how many projects and commits it shows, from its last hourly build
-  text("/tree/data/meta.json").then(function (t) {
+  // (the tree view, timeline and contributors cards can each be left out)
+  if (document.querySelector("#tree-stat, #timeline-stat, #people-stat")) text("/tree/data/meta.json").then(function (t) {
     var meta = JSON.parse(t), el = document.getElementById("tree-stat");
-    var archived = meta.repos.reduce(function (n, r) { return n + (r.archived || 0); }, 0);
-    el.textContent = "";
-    var b = document.createElement("b"); b.textContent = meta.repos.length.toLocaleString();
-    el.append(b, " projects");
-    if (archived) el.append(" · " + archived.toLocaleString() + " rewritten versions kept");
-    var built = new Date(meta.checked * 1000);
-    el.append(" · updated ", bold(ago(built)));
-    el.title = "Built " + stamp(built) + ", after each sync";
-    var marks = (meta.milestones || []).length, tl = document.getElementById("timeline-stat");
-    tl.textContent = "";
-    tl.append(bold(meta.repos.length.toLocaleString()), " projects");
-    if (marks) tl.append(" · ", bold(marks.toLocaleString()), " milestone" + (marks === 1 ? "" : "s"));
-    // News from news.txt, with how many are good, bad and neutral on hover
-    var news = meta.news || [];
-    if (news.length) {
-      var tones = { good: 0, bad: 0, neutral: 0 };
-      news.forEach(function (n) { tones[n.tone in tones ? n.tone : "neutral"]++; });
-      tl.append(" · ", bold(news.length.toLocaleString()), " news item" + (news.length === 1 ? "" : "s"));
-      tl.title = "News: " + tones.good + " good, " + tones.bad + " bad, " + tones.neutral + " neutral";
+    var tl = document.getElementById("timeline-stat"), pe = document.getElementById("people-stat");
+    if (el) {
+      var archived = meta.repos.reduce(function (n, r) { return n + (r.archived || 0); }, 0);
+      el.textContent = "";
+      var b = document.createElement("b"); b.textContent = meta.repos.length.toLocaleString();
+      el.append(b, " projects");
+      if (archived) el.append(" · " + archived.toLocaleString() + " rewritten versions kept");
+      var built = new Date(meta.checked * 1000);
+      el.append(" · updated ", bold(ago(built)));
+      el.title = "Built " + stamp(built) + ", after each sync";
     }
+    if (tl) {
+      var marks = (meta.milestones || []).length;
+      tl.textContent = "";
+      tl.append(bold(meta.repos.length.toLocaleString()), " projects");
+      if (marks) tl.append(" · ", bold(marks.toLocaleString()), " milestone" + (marks === 1 ? "" : "s"));
+      // News from news.txt, with how many are good, bad and neutral on hover
+      var news = meta.news || [];
+      if (news.length) {
+        var tones = { good: 0, bad: 0, neutral: 0 };
+        news.forEach(function (n) { tones[n.tone in tones ? n.tone : "neutral"]++; });
+        tl.append(" · ", bold(news.length.toLocaleString()), " news item" + (news.length === 1 ? "" : "s"));
+        tl.title = "News: " + tones.good + " good, " + tones.bad + " bad, " + tones.neutral + " neutral";
+      }
+    }
+    if (!pe) return;
     if (meta.contributors != null) {
-      var pe = document.getElementById("people-stat");
       pe.textContent = "";
       pe.append(bold(meta.contributors.toLocaleString()), " contributors");
     }
+    // The people and the bots who added the most lines (not in data built by an older version)
+    var top = meta.top || {}, tops = document.getElementById("people-top");
+    tops.textContent = "";
+    [["people", "Top humans by lines added"], ["bots", "Top bots by lines added"]].forEach(function (kind) {
+      var list = top[kind[0]] || [];
+      if (!list.length) return;
+      var box = document.createElement("div"), h = document.createElement("h3"), ol = document.createElement("ol");
+      h.textContent = kind[1];
+      list.forEach(function (p) {
+        var li = document.createElement("li"), name = document.createElement("span");
+        name.textContent = name.title = p[0];
+        li.append(name, bold("+" + p[1].toLocaleString()));
+        ol.append(li);
+      });
+      box.append(h, ol);
+      tops.append(box);
+    });
+    tops.hidden = !tops.firstChild;
+    tops.title = "Lines added on the main branches, all time. Merges aren't counted.";
   }).catch(function () {});
 
   // Stats page: the latest commit across every mirror, from its data (made after each sync)
-  text("/stats/data.json").then(function (t) {
+  // (no card for it with STATS=0)
+  if (document.getElementById("stats-stat")) text("/stats/data.json").then(function (t) {
     var l = JSON.parse(t).latest, el = document.getElementById("stats-stat");
     if (!l) return;
     var at = new Date(l.t * 1000);
@@ -530,6 +638,7 @@
     repos.forEach(function (r) { files += r.files || 0; bytes += r.bytes || 0; talk += (r.issues || 0) + (r.pulls || 0); });
     sizes.releases = bytes;
     showSize();
+    if (!document.getElementById("archive")) return;   // no card for it with the archive off
     var el = document.getElementById("archive-stat"), b1 = document.createElement("b"), b2 = document.createElement("b");
     b1.textContent = files.toLocaleString(); b2.textContent = talk.toLocaleString();
     el.textContent = "";
@@ -620,7 +729,7 @@
   pick.hidden = false;
 
   // Magnet link (only exists if the server has transmission-show)
-  text("/torrents/latest.magnet").then(function (t) {
+  if (document.getElementById("magnet")) text("/torrents/latest.magnet").then(function (t) {
     t = t.trim();
     if (t.indexOf("magnet:") !== 0) return;
     var a = document.getElementById("magnet");

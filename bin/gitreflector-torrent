@@ -14,13 +14,35 @@
 #   - if no refs changed since the last build, nothing happens
 #   - object files are hard-linked from the mirrors, never copied
 #   - old snapshots are pruned (KEEP_SNAPSHOTS)
+#
+# With TORRENT=0 it does nothing: what was published stays as it is. FORCE_TORRENT=1 builds
+# one anyway.
+#
+# Run by gitreflector-torrent.service, as the gitreflector user. By hand:
+#
+#   gitreflector-torrent --due                             is a new snapshot due? changes nothing
+#   sudo systemctl start --no-block gitreflector-torrent   build one now, if it is due
+#   sudo gitreflector-admin log torrent                    follow it
 set -euo pipefail
+
+case "${1:-}" in
+    -h|--help) sed -n '2,/^set /p' "$0" | sed -e '$d' -e 's/^# \{0,1\}//'; exit 0 ;;
+    ""|--due) ;;
+    *) echo "usage: gitreflector-torrent [--due]   (see --help)" >&2; exit 2 ;;
+esac
 
 CONFIG=${GITREFLECTOR_CONFIG:-/etc/gitreflector/config.env}
 # shellcheck source=/dev/null
 . "$CONFIG"
 
 log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*"; }
+
+# TORRENT=0: off. --due says no, so gitreflector-publish --start never starts the service
+if [ "${TORRENT:-1}" = 0 ] && [ "${FORCE_TORRENT:-0}" != 1 ]; then
+    if [ "${1:-}" = --due ]; then echo "off (TORRENT=0 in config.env)"; exit 1; fi
+    log "torrent off (TORRENT=0 in config.env): the last snapshot stays as it is"
+    exit 0
+fi
 
 # --- 0. Once per window ---------------------------------------------------------
 # Windows are counted from midnight UTC, so builds stay on the same hours each day
@@ -67,6 +89,13 @@ if [ "${FORCE_TORRENT:-0}" != 1 ] && [ $(( last / window )) -eq $(( $(date +%s) 
     exit 0
 fi
 
+# In a terminal (run by hand), a line under the log shows that it is still going
+for f in "$(dirname "$(readlink -f "$0")")/../tools/progress.sh" /usr/local/lib/gitreflector/progress.sh; do
+    # shellcheck source=tools/progress.sh
+    if [ -f "$f" ]; then . "$f"; break; fi
+done
+progress_start "Reading the mirrors"
+
 refs_hash() { git -C "$1" for-each-ref --format='%(objectname) %(refname)' | sha256sum | cut -c1-64; }
 
 # A gitreflector-admin task that moves or deletes mirrors holds this lock while it works:
@@ -97,8 +126,10 @@ if [ "${#repos[@]}" -eq 0 ]; then log "no mirrors found in $MIRROR_ROOT"; exit 0
 
 declare -A rhash
 state=""
+n=0
 for r in "${repos[@]}"; do
     rel=${r#"$MIRROR_ROOT"/}; rel=${rel%.git}
+    n=$((n + 1)); progress_step "Reading the mirrors: $n of ${#repos[@]}"
     rhash[$rel]=$(refs_hash "$r")
     state+="$rel ${rhash[$rel]}"$'\n'
 done
@@ -158,6 +189,7 @@ link_tree() {   # link_tree <src dir> <dst dir>: hard-link (or copy) all files, 
         mkdir -p "$dst/$(dirname "$f")"
         # After 200 refusals in a row nothing links (another mount): stop trying
         if [ "$same_fs" = 1 ] && ln "$src/$f" "$dst/$f" 2>/dev/null; then fails=0; continue; fi
+        [ -e "$src/$f" ] || continue   # replaced or moved since it was listed
         copied=$((copied + 1)) fails=$((${fails:-0} + 1))
         [ "$fails" -lt 200 ] || same_fs=0
         if [ "$copied" = 1 ]; then
@@ -214,9 +246,10 @@ lock_repo() {
 unlock_repo() { exec 8>&-; }
 
 printf 'repo\trefs_sha256\tupstream\n' > "$content/MANIFEST.tsv"
-count=0
+count=0 n=0
 for r in "${repos[@]}"; do
     rel=${r#"$MIRROR_ROOT"/}; rel=${rel%.git}
+    n=$((n + 1)); progress_step "Making the snapshot: $n of ${#repos[@]}, $rel"
     if [ -z "$(git --git-dir="$r" for-each-ref --count=1)" ]; then
         log "skip empty repo $rel"; continue
     fi
@@ -233,6 +266,7 @@ for r in "${repos[@]}"; do
 done
 
 if [ -n "$archive" ]; then
+    progress_step "Adding the repo archive"
     link_tree "$archive" "$content/archive"
     rm -f "$content/archive/index.html" "$content/archive/archive.js"   # the web page; needs the site
 fi
@@ -246,7 +280,7 @@ and tags) as it was at the time above. Use one with:
     git clone <owner>/<repo>.git <dir>
 MANIFEST.tsv lists every repo with its original upstream URL.
 $( [ -n "$archive" ] && printf '%s\n' "archive/<owner>/<repo>/ holds what git does not: release files" \
-    "(releases/<tag>/), issues and pull request discussions (issues.json), repo" \
+    "(releases/<tag>/), issues and pull request discussions (issues/), repo" \
     "details (repo.json) and forks (forks.json).")
 EOF
 
@@ -254,6 +288,7 @@ mv "$tmp" "$SNAPSHOT_ROOT/$name"
 tmp=""   # it is the snapshot now: kept
 # The mirrors are no longer read: gitreflector-admin tasks may go ahead from here
 step checksums
+progress_step "Measuring the snapshot"
 # The snapshot is usable (and HTTP-cloneable) right away; don't make it wait for
 # the torrent below, which has to checksum every file and can take a while.
 ln -sfn "$name/$content_name" "$SNAPSHOT_ROOT/latest"
@@ -294,6 +329,7 @@ else
     how="one thread: this mktorrent can't use more"
 fi
 log "creating torrent (checksums every file, $how; can take a while for large mirrors)"
+progress_step "Computing checksums"
 mktorrent "${args[@]}" "$SNAPSHOT_ROOT/$name/$content_name" >/dev/null
 
 ln -sfn "$name.torrent" "$TORRENT_ROOT/latest.torrent"

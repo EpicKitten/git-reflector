@@ -106,6 +106,21 @@ function sortable(id, columns, fallback, row) {
 function path(name, rest) {
   return name.split("/").concat(rest ? rest.split("/") : []).map(encodeURIComponent).join("/");
 }
+// This server's cgit, from index.json. With several domains it is a list, one address for
+// each: the one on this domain's git. subdomain, or else the first.
+function cgit(idx) {
+  const all = (typeof idx.cgit === "string" ? idx.cgit : "").split(" ");
+  const u = all.find((a) => a.includes("//git." + location.hostname + "/")) || all[0];
+  return /^(https?:\/\/|\/)/.test(u) ? u.replace(/\/?$/, "/") : "/repos/";
+}
+// A link to the git host, with "On <host>" as its text unless another is given. Only web
+// addresses: the host's own answers name them, and they could hold anything.
+function upstream(url, text) {
+  let u;
+  try { u = new URL(url); } catch (e) { return null; }
+  if (u.protocol !== "https:" && u.protocol !== "http:") return null;
+  return el("a", { href: u.href, rel: "noreferrer", text: text || "On " + (u.hostname === "github.com" ? "GitHub" : u.host) });
+}
 async function json(url, fallback) {
   try {
     const r = await fetch(url, { cache: "no-cache" });
@@ -113,7 +128,7 @@ async function json(url, fallback) {
     return await r.json();
   } catch (e) { return fallback; }
 }
-function show(...kids) { main.replaceChildren(...kids); window.scrollTo(0, 0); }
+function show(...kids) { main.replaceChildren(...kids.filter(Boolean)); window.scrollTo(0, 0); }
 // "Loading…" with a spinner, while the files are fetched
 const loadingNote = () => el("p", { class: "note busy", text: "Loading…" });
 
@@ -188,8 +203,16 @@ async function repo(name) {
   const [info, releases, forks, rescue, idx] = await Promise.all([
     json(path(name, "repo.json"), null), json(path(name, "releases.json"), []),
     json(path(name, "forks.json"), []), json(path(name, "rescue.json"), null), json("index.json", { repos: [] })]);
-  let issues = null;  // loaded when its tab opens: it can be large
-  const gone = (idx.repos.find((r) => r.name === name) || {}).gone;
+  let saved = null;   // the list of issues, loaded when its tab opens: it can be large
+  const issues = () => (saved = saved || savedIssues(name));
+  const entry = idx.repos.find((r) => r.name === name) || {}, gone = entry.gone;
+  if (!info && !entry.name && !releases.length && !forks.length && !rescue) {
+    // cgit's archive tab links here for every repo, also those on hosts the archive does not read
+    show(el("h2", {}, name),
+      el("div", { class: "facts" }, el("a", { href: cgit(idx) + path(name) + "/", text: "In the mirror" })),
+      el("p", { class: "note", text: "Nothing is saved for this repo. It may not have been its turn yet, or its git host is not one the archive can read." }));
+    return;
+  }
   const facts = info ? [
     info.language, info.license && "License " + info.license, `★ ${num(info.stargazers_count)}`,
     info.created_at && "Created " + day(info.created_at), info.pushed_at && "Last push " + day(info.pushed_at),
@@ -198,8 +221,8 @@ async function repo(name) {
   const tabs = el("div", { class: "tabs" });
   const views = {
     releases: ["Releases", releases.length, () => releaseList(name, releases)],
-    issues: ["Issues", null, async () => threads(name, (issues = issues || await json(path(name, "issues.json"), [])), false)],
-    pulls: ["Pull requests", null, async () => threads(name, (issues = issues || await json(path(name, "issues.json"), [])), true)],
+    issues: ["Issues", null, async () => threads(name, await issues(), false)],
+    pulls: ["Pull requests", null, async () => threads(name, await issues(), true)],
     forks: ["Forks", forks.length, () => forkList(forks)],
   };
   if (rescue) views.rescue = ["Fork rescue", rescue.forks.length, () => rescueList(name, rescue)];
@@ -217,9 +240,9 @@ async function repo(name) {
     info && info.description && el("p", { class: "note", text: info.description }),
     el("div", { class: "facts" }, ...facts.map((f) => el("span", { text: f })),
       // This server's cgit, like the tree view's links; it is still there after the git host drops the repo
-      el("a", { href: "/repos/" + path(name) + "/", title: name + " in the repository browser, to read the code or clone it",
+      el("a", { href: cgit(idx) + path(name) + "/", title: name + " in the repository browser, to read the code or clone it",
         text: "In the mirror" }),
-      el("a", { href: "https://github.com/" + path(name), rel: "noreferrer", text: "On GitHub" }),
+      upstream((info && info.html_url) || (entry.host || "https://github.com") + "/" + path(name)),
       info && info.homepage && /^https?:\/\//.test(info.homepage) && el("a", { href: info.homepage, rel: "noreferrer nofollow", text: "Homepage" }),
       el("a", { href: path(name) + "/", text: "All files" })),
     tabs, pane);
@@ -239,14 +262,209 @@ function more(items, render, into) {
   return btn;
 }
 
+// --- all files of a release as one zip -----------------------------------------------
+
+// The zip is put together here, in the browser, when it is asked for: the files are fetched
+// one after another and written into it as they are (release files are packed already). So
+// the server keeps no zips and spends nothing on making them.
+const ZIP32 = 0xffffffff;          // sizes and places from here on need zip's 64-bit fields
+const ZIP_PIECE = 8 << 20;         // handed on in pieces of this size
+const ZIP_ASK = 512 << 20;         // from this size on, written straight to disk where the browser can
+
+const CRC = new Uint32Array(256).map((_, n) => { for (let k = 0; k < 8; k++) n = n & 1 ? 0xedb88320 ^ (n >>> 1) : n >>> 1; return n; });
+function crc32(crc, data) {
+  for (let i = 0; i < data.length; i++) crc = CRC[(crc ^ data[i]) & 255] ^ (crc >>> 8);
+  return crc;
+}
+// Numbers as zip stores them, lowest byte first: [bytes, value], ... (text is added as it is)
+function packed(...fields) {
+  const out = new Uint8Array(fields.reduce((n, f) => n + (f instanceof Uint8Array ? f.length : f[0]), 0)), view = new DataView(out.buffer);
+  let at = 0;
+  for (const f of fields) {
+    if (f instanceof Uint8Array) { out.set(f, at); at += f.length; continue; }
+    const [bytes, value] = f;
+    if (bytes === 2) view.setUint16(at, value, true);
+    else if (bytes === 4) view.setUint32(at, value, true);
+    else view.setBigUint64(at, BigInt(value), true);
+    at += bytes;
+  }
+  return out;
+}
+// What a file's header and its line in the zip's list share. e: { name, time, crc, size, wide }
+function zipFields(e) {
+  const t = e.time, year = Math.max(t.getFullYear(), 1980), size = e.wide ? ZIP32 : e.size;
+  return [[2, e.wide ? 45 : 20], [2, 0x800], [2, 0],   // version needed; names are UTF-8; stored as they are
+    [2, t.getHours() << 11 | t.getMinutes() << 5 | t.getSeconds() >> 1], [2, (year - 1980) << 9 | (t.getMonth() + 1) << 5 | t.getDate()],
+    [4, e.crc], [4, size], [4, size], [2, e.name.length]];
+}
+function zipHeader(e) {
+  const extra = e.wide ? packed([2, 1], [2, 16], [8, e.size], [8, e.size]) : new Uint8Array();
+  return packed([4, 0x04034b50], ...zipFields(e), [2, extra.length], e.name, extra);
+}
+// The list at the end of the zip: every file and where it starts
+function zipList(entries, at) {
+  const lines = entries.map((e) => {
+    const far = e.at >= ZIP32, more = [...(e.wide ? [[8, e.size], [8, e.size]] : []), ...(far ? [[8, e.at]] : [])];
+    const extra = more.length ? packed([2, 1], [2, more.length * 8], ...more) : new Uint8Array();
+    return packed([4, 0x02014b50], [2, 45], ...zipFields(e), [2, extra.length], [2, 0], [2, 0], [2, 0], [4, 0], [4, far ? ZIP32 : e.at], e.name, extra);
+  });
+  const n = entries.length, size = lines.reduce((a, l) => a + l.length, 0);
+  if (at >= ZIP32 || size >= ZIP32 || n >= 0xffff) {
+    lines.push(packed([4, 0x06064b50], [8, 44], [2, 45], [2, 45], [4, 0], [4, 0], [8, n], [8, n], [8, size], [8, at]),
+      packed([4, 0x07064b50], [4, 0], [8, at + size], [4, 1]));
+  }
+  const short = Math.min(n, 0xffff);
+  lines.push(packed([4, 0x06054b50], [2, 0], [2, 0], [2, short], [2, short], [4, Math.min(size, ZIP32)], [4, Math.min(at, ZIP32)], [2, 0]));
+  return lines;
+}
+
+// Where the zip goes. add() takes the next pieces; hold() leaves room for a file's header,
+// which is only known once the whole file has been read, and returns what fills it in.
+function zipInBrowser(name) {   // kept by the browser, then saved like any download
+  const parts = [];
+  return {
+    async add(pieces) { parts.push(new Blob(pieces)); },
+    async hold() { const i = parts.push("") - 1; return async (header) => { parts[i] = header; }; },
+    async close() {
+      const url = URL.createObjectURL(new Blob(parts, { type: "application/zip" }));
+      const a = el("a", { href: url, download: name });
+      document.body.append(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+    },
+    async drop() { parts.length = 0; },
+  };
+}
+async function zipOnDisk(handle) {   // straight into the file the visitor picked
+  const file = await handle.createWritable();
+  let end = 0;
+  const add = async (pieces) => { const b = new Blob(pieces); await file.write(b); end += b.size; };
+  return {
+    add,
+    async hold(bytes) {
+      const at = end;
+      await add([new Uint8Array(bytes)]);
+      return async (header) => { await file.write({ type: "write", position: at, data: header }); await file.seek(end); };
+    },
+    close: () => file.close(),
+    async drop() {
+      await file.abort();
+      // The browser made an empty file when it was picked
+      if (handle.remove && !(await handle.getFile()).size) await handle.remove();
+    },
+  };
+}
+
+// files: { name, url, size, time }. got(bytes) is called as they arrive.
+async function makeZip(files, out, signal, got) {
+  const entries = [];
+  let at = 0;
+  for (const f of files) {
+    const r = await fetch(f.url, { cache: "no-store", signal });
+    if (!r.ok) throw new Error(`${f.name}: the server answered HTTP ${r.status}`);
+    const e = { name: new TextEncoder().encode(f.name), time: f.time, crc: 0, size: 0, at, wide: !f.size || f.size >= ZIP32 };
+    const room = zipHeader(e).length, fill = await out.hold(room), reader = r.body.getReader();
+    let crc = -1, pieces = [], waiting = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (value) {
+        crc = crc32(crc, value);
+        e.size += value.length;
+        waiting += value.length;
+        pieces.push(value);
+        got(value.length);
+      }
+      if (pieces.length && (done || waiting >= ZIP_PIECE)) { await out.add(pieces); pieces = []; waiting = 0; }
+      if (done) break;
+    }
+    if (f.size && e.size !== f.size) throw new Error(`${f.name} did not arrive whole`);
+    e.crc = (crc ^ -1) >>> 0;
+    await fill(zipHeader(e));
+    entries.push(e);
+    at += room + e.size;
+  }
+  signal.throwIfAborted();
+  await out.add(zipList(entries, at));
+  await out.close();
+}
+
+// Zips being made, in a corner of the page: they carry on while the visitor looks around
+const zips = el("div", { class: "zips" }), making = new Set();
+document.body.append(zips);
+window.addEventListener("beforeunload", (e) => { if (making.size) e.preventDefault(); });
+
+async function downloadZip(name, files) {
+  const key = files[0].url;   // forks can have the same repo name and tag
+  if (making.has(key)) return;
+  making.add(key);
+  const total = files.reduce((n, f) => n + f.size, 0), stop = new AbortController();
+  let out = null, have = 0, shown = 0;
+  const bar = el("progress", { max: total || 1, value: 0, "aria-label": "Progress of " + name });
+  const count = el("span", { class: "muted" }), label = el("div", { role: "status" });
+  const btn = el("button", { class: "btn", type: "button", text: "Cancel", onclick: () => stop.abort() });
+  const row = el("div", { class: "card" }, label, bar, el("div", { class: "total" }, count, btn));
+  const progress = () => { bar.value = have; count.textContent = `${size(have)} of ${size(total)}`; };
+  const end = (text) => { label.textContent = text; bar.remove(); btn.textContent = "Close"; btn.onclick = () => row.remove(); };
+  try {
+    if (total >= ZIP_ASK && window.showSaveFilePicker) {
+      let handle = null;
+      try {
+        handle = await showSaveFilePicker({ suggestedName: name, types: [{ description: "Zip file", accept: { "application/zip": [".zip"] } }] });
+      } catch (e) {
+        if (e.name === "AbortError") return;   // closed without picking a place
+      }
+      if (handle) out = await zipOnDisk(handle);
+    }
+    const kept = !out && total >= ZIP_ASK;
+    out = out || zipInBrowser(name);
+    label.textContent = "Making " + name;
+    if (kept) row.insertBefore(el("div", { class: "who", text: "This browser holds the whole zip until it is done. If that fails, download the files one by one." }), bar);
+    progress();
+    zips.append(row);
+    await makeZip(files, out, stop.signal, (bytes) => {
+      have += bytes;
+      if (Date.now() - shown >= 200) { shown = Date.now(); progress(); }
+    });
+    progress();
+    end(name + " is ready");
+    setTimeout(() => row.remove(), 10000);
+  } catch (e) {
+    const cancelled = stop.signal.aborted;
+    stop.abort();
+    if (out) await out.drop().catch(() => {});
+    if (cancelled) { row.remove(); return; }
+    zips.append(row);
+    end(`Could not make ${name}: ${e.message}`);
+    count.textContent = "The files can still be downloaded one by one.";
+  } finally { making.delete(key); }
+}
+
+// How many files a release has and their size together, and the button for all of them
+function releaseFiles(name, r) {
+  const saved = r.assets.filter((a) => a.file), bytes = saved.reduce((n, a) => n + (a.size || 0), 0);
+  const text = saved.length === r.assets.length ? plural(saved.length, "file") : `${num(saved.length)} of ${plural(r.assets.length, "file")} saved`;
+  // The saved names: no two in a release are the same, and they are safe as file names
+  const part = (a, i) => a.file.split("/").at(i);
+  const when = (a) => { const t = new Date(a.created_at || r.published_at || r.created_at || NaN); return isNaN(t) ? new Date() : t; };
+  return el("div", { class: "total" },
+    el("span", { class: "muted", text: text + (saved.length ? " · " + size(bytes) : "") }),
+    saved.length > 1 && el("button", { class: "btn", type: "button", text: "Download all (.zip)",
+      title: `All ${num(saved.length)} files in one zip, made in your browser`,
+      onclick: () => downloadZip(`${name.split("/")[1]}-${part(saved[0], -2)}.zip`,
+        saved.map((a) => ({ name: part(a, -1), url: path(name, a.file), size: a.size || 0, time: when(a) }))) }));
+}
+
 function releaseList(name, releases) {
   if (!releases.length) return el("p", { class: "note", text: "No releases saved." });
   const box = el("div"), foot = el("div"), count = el("span", { class: "muted" });
+  const saved = releases.flatMap((r) => r.assets.filter((a) => a.file));
+  const all = saved.length ? `, ${plural(saved.length, "file")} · ${size(saved.reduce((n, a) => n + (a.size || 0), 0))}` : "";
   const [hideBare, hideBox] = toggle("hide-bare-releases", "Hide releases without files",
     "Leaves out releases that have only notes: their source code is in the mirror anyway", update);
   function update() {
     const shown = releases.filter((r) => !(hideBox.checked && !r.assets.length));
-    count.textContent = shown.length === releases.length ? plural(releases.length, "release") : `${num(shown.length)} of ${plural(releases.length, "release")}`;
+    count.textContent = (shown.length === releases.length ? plural(releases.length, "release") : `${num(shown.length)} of ${plural(releases.length, "release")}`) + all;
     box.replaceChildren();
     foot.replaceChildren(shown.length ? more(shown, card, box) : el("p", { class: "note", text: "No releases with files." }));
   }
@@ -256,6 +474,7 @@ function releaseList(name, releases) {
       r.removed_upstream && el("span", { class: "badge warn", text: "removed upstream " + day(r.removed_upstream) })),
     el("div", { class: "who", text: [r.tag, day(r.published_at || r.created_at), r.author && "by " + r.author].filter(Boolean).join(" · ") }),
     r.body && el("details", {}, el("summary", { text: "Release notes" }), el("div", { class: "text", text: r.body })),
+    r.assets.length > 0 && releaseFiles(name, r),
     r.assets.length ? el("ul", { class: "files" }, ...r.assets.map((a) => el("li", {},
       el("span", {}, a.file ? el("a", { href: path(name, a.file), download: a.name, text: a.name }) : el("span", { text: a.name }),
         a.removed_upstream && el("span", { class: "badge warn", text: "removed upstream" }),
@@ -266,8 +485,33 @@ function releaseList(name, releases) {
   return el("div", {}, el("div", { class: "tools" }, hideBare, count), box, foot);
 }
 
-function threads(name, all, pulls) {
-  const items = all.filter((i) => !!i.pull === pulls && i.title);
+// A repo's issues and pull requests: a list without their text, and the text in pieces (numbers
+// n to n + per - 1 in issues/<n>.json), read when it is needed. Gives { items, bytes (of all
+// the text), start(i) (the piece an item is in), piece(start) }.
+const SMALL = 20 << 20;   // up to this much text is searched, and kept, without asking
+async function savedIssues(name) {
+  const list = await json(path(name, "issues/list.json"), null);
+  if (!list) {   // saved before they were in pieces: one file with everything
+    const all = await json(path(name, "issues.json"), []);
+    return { items: all.map((i) => ({ ...i, comments: i.comments.length })), bytes: 0, start: () => 0, piece: async () => all };
+  }
+  const kept = new Map();
+  return {
+    items: list.issues, bytes: list.bytes, start: (i) => Math.floor(i.number / list.per) * list.per,
+    piece(start) {
+      if (!kept.has(start)) {
+        if (list.bytes > SMALL && kept.size >= 4) kept.delete(kept.keys().next().value);
+        const p = json(path(name, `issues/${start}.json`), null);
+        kept.set(start, p);
+        p.then((got) => { if (!got) kept.delete(start); });   // failed: asked for again next time
+      }
+      return kept.get(start);
+    },
+  };
+}
+
+function threads(name, saved, pulls) {
+  const items = saved.items.filter((i) => !!i.pull === pulls && i.title);
   if (!items.length) return el("p", { class: "note", text: pulls ? "No pull requests saved." : "No issues saved." });
   const state = el("select", { "aria-label": "State" }, el("option", { value: "", text: "Open and closed" }),
     el("option", { value: "open", text: "Open" }), el("option", { value: "closed", text: "Closed" }));
@@ -278,26 +522,57 @@ function threads(name, all, pulls) {
     const d = el("details", { class: "card" }, el("summary", {},
       el("b", { text: `#${i.number} ` }), i.title,
       el("span", { class: "badge", text: i.state || "?" }),
-      i.comments.length && el("span", { class: "badge", text: `${i.comments.length} comment${i.comments.length === 1 ? "" : "s"}` })),
+      i.comments > 0 && el("span", { class: "badge", text: plural(i.comments, "comment") })),
       el("div", { class: "who", text: [i.user && "by " + i.user, day(i.created_at), i.closed_at && "closed " + day(i.closed_at),
         (i.labels || []).join(", ")].filter(Boolean).join(" · ") }), body);
-    d.addEventListener("toggle", () => {
+    d.addEventListener("toggle", async () => {
       if (!d.open || body.childElementCount) return;
-      body.append(...[el("div", { class: "text", text: i.body || "(no description)" }),
-        ...i.comments.map((c) => el("div", { class: "thread" },
+      body.append(el("div", { class: "who", role: "status", text: "Loading…" }));
+      const whole = (await saved.piece(saved.start(i)) || []).find((x) => x.number === i.number);
+      body.replaceChildren();
+      if (!whole) {
+        if (d.open) body.append(el("p", { class: "who", text: "Could not load the text." }));
+        d.addEventListener("toggle", () => body.replaceChildren(), { once: true });   // closed: try again when it opens
+        return;
+      }
+      body.append(...[el("div", { class: "text", text: whole.body || "(no description)" }),
+        ...whole.comments.map((c) => el("div", { class: "thread" },
           el("div", { class: "who", text: `${c.user || "?"} · ${day(c.created_at)}` }), el("div", { class: "text", text: c.body }))),
-        i.html_url && el("p", { class: "who" }, el("a", { href: i.html_url, rel: "noreferrer", text: "On GitHub" })),
+        whole.html_url && el("p", { class: "who" }, upstream(whole.html_url)),
         pulls && el("p", { class: "who", text: `Its commits are in the mirror as refs/pull/${i.number}/head: ` +
           `git fetch <mirror URL> pull/${i.number}/head` })].filter(Boolean));
     });
     return d;
   }
-  function update() {
-    const s = state.value, t = q.value.trim().toLowerCase();
-    const shown = items.filter((i) => (!s || i.state === s) && (!t || i.title.toLowerCase().includes(t) ||
-      (i.body || "").toLowerCase().includes(t)));
+  let turn = 0, timer = 0;   // a newer search ends the one still going
+  function draw(shown, note) {
     box.replaceChildren();
-    foot.replaceChildren(el("p", { class: "note", text: `${num(shown.length)} shown` }), more(shown, render, box));
+    foot.replaceChildren(el("p", { class: "note" }, `${num(shown.length)} shown`, note || null), more(shown, render, box));
+  }
+  function update() {
+    const mine = ++turn, s = state.value, t = q.value.trim().toLowerCase();
+    clearTimeout(timer);
+    const some = items.filter((i) => !s || i.state === s), found = new Set(some.filter((i) => i.title.toLowerCase().includes(t)));
+    const rest = some.filter((i) => !found.has(i));
+    if (!t || !rest.length) { draw([...found]); return; }
+    // The titles are here; the text is read a piece at a time
+    async function text() {
+      const by = Map.groupBy ? Map.groupBy(rest, saved.start) : rest.reduce((m, i) => m.set(saved.start(i), [...(m.get(saved.start(i)) || []), i]), new Map());
+      const status = el("span", { role: "status" });
+      draw([...found], status);
+      let done = 0, failed = 0;
+      for (const [start, wanted] of by) {
+        status.textContent = ` so far, searching the text: ${Math.floor(100 * done++ / by.size)}%`;
+        const got = await saved.piece(start);
+        if (mine !== turn) return;
+        if (!got) { failed++; continue; }
+        const hits = new Set(got.filter((x) => (x.body || "").toLowerCase().includes(t)).map((x) => x.number));
+        for (const i of wanted) if (hits.has(i.number)) found.add(i);
+      }
+      draw(some.filter((i) => found.has(i)), failed ? " (some of the text could not be loaded)" : null);
+    }
+    if (saved.bytes <= SMALL) { draw([...found]); timer = setTimeout(text, 250); return; }
+    draw([...found], [" by title. ", el("button", { class: "btn", type: "button", text: `Search the text too (reads ${size(saved.bytes)})`, onclick: text })]);
   }
   state.addEventListener("change", update);
   q.addEventListener("input", update);
@@ -320,7 +595,7 @@ function forkList(forks) {
     { key: "pushed", label: "Last push", n: true, sort: (f) => emptyFork(f) ? "" : f.pushed_at || "" },
     { key: "stars", label: "Stars", n: true, sort: (f) => f.stars || 0 },
   ], "pushed:desc", (f) => el("tr", {},
-    el("td", {}, el("a", { href: "https://github.com/" + path(f.full_name), rel: "noreferrer", text: f.full_name }),
+    el("td", {}, upstream(f.html_url || "https://github.com/" + path(f.full_name), f.full_name) || f.full_name,
       emptyFork(f) && el("span", { class: "badge", text: "empty", title: "No pushes since it was forked" })),
     el("td", { class: "n", text: day(f.created_at) || "–" }),
     el("td", { class: "n", text: emptyFork(f) ? "never" : day(f.pushed_at) || "–" }),
@@ -351,7 +626,7 @@ function rescueTable(forks) {
     { key: "branches", label: "Branches", n: true, sort: (f) => f.branches || 0 },
     { key: "pushed", label: "Last push", n: true, sort: (f) => f.pushed_at || "" },
   ], "ahead:desc", (f) => el("tr", {},
-    el("td", {}, el("a", { href: f.url, rel: "noreferrer", text: f.fork })),
+    el("td", {}, upstream(f.url, f.fork) || f.fork),
     el("td", { class: "n", text: num(f.ahead) }), el("td", { class: "n", text: num(f.branches) }),
     el("td", { class: "n", text: day(f.pushed_at) })));
   table.set(forks);
@@ -360,7 +635,7 @@ function rescueTable(forks) {
 
 function route() {
   const name = decodeURIComponent(location.hash.slice(1));
-  if (/^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/.test(name)) repo(name); else list();
+  if (/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(name)) repo(name); else list();
 }
 window.addEventListener("hashchange", route);
 route();

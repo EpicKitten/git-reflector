@@ -14,7 +14,10 @@
 #       into /srv/www/home: what gitreflector-admin config runs after a homepage setting
 #
 # The title, subtitle and donation addresses come from config.env (SITE_TITLE,
-# SITE_SUBTITLE, DONATIONS and DONATE_*). Called by the setup scripts, split-domains.sh,
+# SITE_SUBTITLE, DONATIONS and DONATE_*). What is turned off gets no card and no link:
+# the tree view with TREE=0, the timeline with TIMELINE=0, the contributors with
+# CONTRIBUTORS=0, the stats with STATS=0, the torrent and snapshots with TORRENT=0, and the repo archive with SAVE_RELEASES, SAVE_ISSUES and
+# SAVE_FORKS all 0. Called by the setup scripts, split-domains.sh,
 # install-tree.sh (update.sh) and gitreflector-admin config.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -56,6 +59,25 @@ if [ -n "${SITE_TITLE:-}" ]; then
 fi
 if [ -n "${SITE_SUBTITLE:-}" ]; then
     custom+=(-e "s|<p class=\"lede\">.*</p>|<p class=\"lede\">$(sedrep "$(esc "$SITE_SUBTITLE")")</p>|")
+fi
+
+# What is between the @TREE@ and @/TREE@ lines: left out with TREE=0, and the same for the
+# other parts of the site. The marker lines themselves never reach the page.
+part() {   # part <name> <0 = off>
+    if [ "$2" = 0 ]; then custom+=(-e "/<!-- @$1@/,/<!-- @\\/$1@/d")
+    else custom+=(-e "/<!-- @\\/\\{0,1\\}$1@/d"); fi
+}
+archive=1
+[ "${SAVE_RELEASES:-1}${SAVE_ISSUES:-1}${SAVE_FORKS:-1}" != 000 ] || archive=0
+part TREE "${TREE:-1}"
+part TIMELINE "${TIMELINE:-1}"
+part CONTRIBUTORS "${CONTRIBUTORS:-1}"
+part STATS "${STATS:-1}"
+part TORRENT "${TORRENT:-1}"
+part ARCHIVE "$archive"
+# The page's own subtitle names the torrent too
+if [ "${TORRENT:-1}" = 0 ] && [ -z "${SITE_SUBTITLE:-}" ]; then
+    custom+=(-e '/<p class="lede">/s/ and also published as a torrent//')
 fi
 
 # Donations: the ten biggest coins and Monero. DONATE_<COIN> is "address" or

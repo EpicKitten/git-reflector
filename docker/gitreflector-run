@@ -20,6 +20,7 @@ case "${1:-}" in
         # a time: if the last one is still going, this one is skipped.
         exec 9>"$RUN/publish.lock"
         if ! flock -n 9; then log "the archive, tree view and torrent of the last run are still being made; skipping"; exit 0; fi
+        echo "$$" > "$RUN/publish.pid"   # for gitreflector-admin kill (docker/systemctl)
         rm -f "$RUN/publish.result"
         # The lowest priority: the next hourly sync, which keeps cgit current, comes first
         prio=(nice -n 19)
@@ -36,6 +37,7 @@ case "${1:-}" in
     "")
         exec 9>"$RUN/run.lock"
         if ! flock -n 9; then log "a run is going already"; exit 0; fi
+        echo "$$" > "$RUN/run.pid"   # for gitreflector-admin kill (docker/systemctl)
         date -u '+%a %Y-%m-%d %H:%M:%S UTC' > "$RUN/run.started"
         rm -f "$RUN/run.result"
         log "start"

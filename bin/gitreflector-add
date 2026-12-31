@@ -7,6 +7,10 @@
   some-command | sudo gitreflector-add -f -    from standard input
 
   sudo gitreflector-add --now URL ...          add them and fetch them right away
+  sudo gitreflector-add --source URL           fetch a repo already here from URL too
+  sudo gitreflector-add --main URL             make URL the main source of a repo already here
+  sudo gitreflector-add rad:ID                 a Radicle repo, from a public seed
+  sudo gitreflector-add --waiting              try the repos whose git host didn't answer again now
   sudo gitreflector-add --all                  start a full sync of every repo now
   sudo gitreflector-add --from URL             the repos a web page or JSON file names
   sudo gitreflector-add --user NAME            every repo of a GitHub user or organization
@@ -21,6 +25,10 @@ Options:
   --from URL  fetch URL and take the repos in it; can be given twice. In JSON, owner/repo
               in a "repo" (or "repository", "full_name") field is a GitHub repo, and a link
               to a repo's front page anywhere counts (GitHub, GitLab, Codeberg, Bitbucket).
+              A link to any git host counts in those fields and in "repo_url" or "repoUrl",
+              and in a "url" field when it is just <host>/<owner>/<repo> (or its /releases).
+              Radicle repos count anywhere: rad:<id>, a link to a repo's page on a web explorer
+              (https://radicle.network/nodes/<seed>/rad:<id>) or https://<seed>/<id>.git.
               In a web page or text, those links. On a Gitea or Forgejo site, the front
               page or /explore/repos takes every public repo on the site, and /<owner>
               that user's or organization's, read from its API. Lists named like ignored, flagged,
@@ -58,13 +66,26 @@ Options:
   --no-screen take what the sources name without screening it, this once
   --screened  list the repos the screen turned away, and why (changes nothing)
   --trim      trim as you go, to save space: ask each new repo's host for its branches
-              first, and if its default branch is already in a mirror here (and still
-              fetched), keep its branches in that mirror under refs/forks/<owner>/<repo>/
-              instead of cloning it, as gitreflector-admin trim would later
+              first, and if its default branch is already in a mirror here (still
+              fetched, and from the same git host unless TRIM_EACH_HOST=0), keep its
+              branches in that mirror under refs/forks/<owner>/<repo>/ instead of
+              cloning it, as gitreflector-admin trim would later
   -c KEY      also put the new repos in category KEY of categories.txt
+  --source URL  another address of a repo already in the list: it is fetched too, into
+              refs/sources/<host>/<owner>/<repo>/ in the same mirror, beside the main
+              source's branches and tags. Goes on the repo's line in repos.txt as also=URL
+              (delete that to stop; what was fetched stays). Can be given twice
+  --main URL  the same, but URL becomes the main source, whose branches and tags the mirror
+              shows; the one before it becomes an extra source. Nothing it had is lost
+  --to REPO   with --source: the owner/repo here it belongs to, if URL has another name
+  --name OWNER/REPO  with one Radicle repo: what to call it here, instead of
+              radicle/<the name its project has>
   --check     ask each host first (git ls-remote) and skip repos it cannot find
   --now       fetch the repos given now (new ones and ones already listed), instead
               of waiting for the hourly sync; the tree view shows them after its next run
+  --waiting   fetch every listed repo whose git host didn't answer when last asked, without
+              waiting for its next try (BACKOFF_MAX_HOURS). Adds nothing to the list. One
+              that still doesn't answer keeps the wait it had. Goes with nothing but -n
   --all       start the whole hourly run now (every repo, then the tree view, archive
               and torrent), in the background: follow it with journalctl -fu gitreflector
   -n          only show what would be added and fetched
@@ -77,6 +98,19 @@ repos that gitreflector-admin trim retired into another copy. Repos in blocklist
 (gitreflector-admin block) are never added, from anywhere. The next hourly sync
 fetches the new ones.
 
+A Radicle repo can be given as rad:<id>, https://<seed>/<id>.git or a link to its page
+(https://radicle.network/nodes/<seed>/rad:<id>). rad:<id> alone is taken from RADICLE_SEED
+in config.env (seed.radicle.xyz). It is fetched from that seed over https like any other
+repo: no Radicle node runs here, and this server doesn't join or announce itself to the
+Radicle network. Its default branch, the project's other branches and its tags are
+mirrored; issues, patches and each contributor's own branches are not. Its line in
+repos.txt is https://<seed>/<id>/<owner>/<repo>, where the last two name the mirror.
+
+A page or file can name any address, so repos it names on a private or local one
+(localhost, 192.168.x.x, a name that leads there) are skipped, unless they are on the same
+host as the page itself or on one set in GITHUB_WEB or GITLAB_HOSTS. To mirror one, add it
+by hand: addresses you give yourself are not checked for this.
+
 Repo Screening: repos from --from, --user, --gitlab and --sources are screened first, by the rules
 port-watch's scout (github.com/4lwayz/portwatch-vi) uses on what its searches find. Each
 number is a setting in config.env (default in brackets; 0 turns that rule off). Turned away:
@@ -86,7 +120,7 @@ number is a setting in config.env (default in brackets; 0 turns that rule off). 
   - a fork with under SCREEN_FORK_MIN_STARS [10] stars (unless --forks or ?forks=1)
   - a re-upload: a README SCREEN_COPY_PERCENT [60] % the same as an older repo found with
     it, or SCREEN_SAME_NAME_PERCENT [30] % the same as a same-named mirror here
-  - under SCREEN_MIN_STARS [0] stars (not one of the scout's rules; off unless set)
+  - under SCREEN_MIN_STARS [0] stars, where the host has stars: Radicle has none (not one of the scout's rules; off unless set)
   - a README under SCREEN_MIN_README [400] characters
   - a substance score (0-100, from code, size, README and the last week's commits) under
     SCREEN_MIN_SUBSTANCE [35]
@@ -98,15 +132,20 @@ repos given by hand are not screened (unless --screen). SOURCE_SCREEN=0 in confi
 the screen off for every source; ?screen=0 on a source's address turns it off for that one
 (?screen=1 on for that one when SOURCE_SCREEN=0); --no-screen and --screen win over both.
 """
+import base64
 import fnmatch
+import http.client
+import ipaddress
 import json
 import os
 import re
 import shlex
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -116,6 +155,11 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
+# The line with a spinner that shows, in a terminal, that a long step is still going
+sys.dont_write_bytecode = True   # no __pycache__ next to it
+sys.path += [str(Path(__file__).resolve().parent.parent / "tools"), "/usr/local/lib/gitreflector"]
+import gitreflector_progress as spin  # noqa: E402
+
 # Path parts that start a page inside a repo, not the repo's own address
 BROWSE = {"-", "tree", "blob", "commit", "commits", "issues", "pull", "pulls", "merge_requests", "releases",
           "tags", "branches", "wiki", "wikis", "actions", "src", "archive", "raw", "compare", "network", "graphs"}
@@ -124,13 +168,16 @@ HOST = re.compile(r"[A-Za-z0-9.-]+(:[0-9]{1,5})?")
 SECTION = re.compile(r"\[([a-z][a-z0-9-]{0,30})\]")
 URL_IN = re.compile(r"(?:https?://|git@)\S+")
 # --from: a link to a repo's front page on a well-known git host (not a file, release or
-# user page in it), and the fields of a JSON file that name a repo
+# user page in it), and the fields of a JSON file that name a repo (lowered: repourl is repoUrl)
 REPO_LINK = re.compile(r"https?://(?:www\.)?(github\.com|gitlab\.com|codeberg\.org|bitbucket\.org)/"
                        r"([A-Za-z0-9][A-Za-z0-9._-]*)/([A-Za-z0-9._-]+?)(?:\.git)?/?(?=$|[\s\"'<>)\]},#?])")
 NOT_OWNERS = {"orgs", "sponsors", "topics", "features", "settings", "marketplace", "apps", "collections", "users",
               "about", "pricing", "login", "search", "notifications", "explore", "trending", "site", "security",
               "enterprise", "solutions", "resources", "readme", "events", "codespaces", "issues", "pulls", "dashboard"}
-REPO_KEYS = {"repo", "repository", "full_name", "repo_url", "repository_url", "html_url", "clone_url", "git", "repos"}
+REPO_KEYS = {"repo", "repository", "full_name", "repo_url", "repourl", "repository_url", "html_url", "clone_url", "git", "repos"}
+# A plain "url" field can link to anything, so there a link on any git host only counts when its
+# whole path is owner/repo, or that repo's releases page; git ls-remote then says if it is a repo
+URL_REPO = re.compile(r"https?://[A-Za-z0-9.-]+(?::[0-9]{1,5})?/([A-Za-z0-9][A-Za-z0-9._-]*)/[A-Za-z0-9._-]+(?:/releases)?/?")
 # Lists a page keeps of repos it rejects or warns about (spam, malware, copies): never taken
 SKIP_KEYS = {"ignored", "ignore", "flagged", "blocked", "blocklist", "denylist", "blacklist", "spam", "malware",
              "excluded", "exclude", "rejected", "banned", "hidden"}
@@ -167,6 +214,7 @@ def wait_for_admin():
         return
     if subprocess.run(["flock", "-s", "-n", str(lock), "true"]).returncode == 0:
         return
+    spin.step("Waiting for gitreflector-admin")
     print(f"waiting for gitreflector-admin ({lock.read_text('utf-8', 'replace')[:200].strip()}) to finish", flush=True)
     subprocess.run(["flock", "-s", "-w", "3600", str(lock), "true"])
 
@@ -192,8 +240,7 @@ def ref_part(name):
 def remote_refs(url):
     """(default branch's commit, {ref: object}) from the host, or None if it doesn't answer."""
     try:
-        p = subprocess.run(["git", "ls-remote", "--symref", url, "HEAD", "refs/heads/*", "refs/tags/*"],
-                           capture_output=True, timeout=60, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+        p = ask_git(["git", "ls-remote", "--symref", url, "HEAD", "refs/heads/*", "refs/tags/*"], url, timeout=60)
     except subprocess.TimeoutExpired:
         return None
     if p.returncode:
@@ -209,10 +256,12 @@ def remote_refs(url):
     return main, refs
 
 
-def copy_of(hub, mirrors, main, active, gone_into):
+def copy_of(hub, mirrors, main, active, gone_into, host=None):
     """The mirror here that already has commit main on a branch, and is still fetched: the
     best copy to keep, or None. From the tree build's hub, which sees every mirror's objects
-    and keeps their branches as refs/remotes/<owner>/<repo>/<branch>."""
+    and keeps their branches as refs/remotes/<owner>/<repo>/<branch>. active is
+    {owner/repo lowered: its git host}; with host, only mirrors fetched from that host count
+    (TRIM_EACH_HOST), so a repo is still cloned when it is the first copy from its host."""
     if not main or not (hub / "HEAD").exists():
         return None
     git = ["git", "--git-dir", str(hub)]
@@ -227,7 +276,8 @@ def copy_of(hub, mirrors, main, active, gone_into):
         if len(parts) < 5 or parts[2] == "_archived":
             continue
         name = f"{parts[2]}/{parts[3]}"
-        if name.lower() in active and name.lower() not in gone_into and (mirrors / f"{name}.git").is_dir():
+        if name.lower() in active and name.lower() not in gone_into and (host is None or active[name.lower()] == host) \
+                and (mirrors / f"{name}.git").is_dir():
             h = holders.setdefault(name, [False, 0])
             h[0] = h[0] or oid == main   # a branch of it is exactly this commit: the same work
             h[1] += 1                    # how many of its branches hold it
@@ -244,8 +294,8 @@ def fold_into(mirrors, keep, url, key, refs):
     owner, name = key.split("/")
     prefix = f"refs/forks/{ref_part(owner)}/{ref_part(name)}/"
     run = [*as_owner(dst), "git", "--git-dir", str(dst)]
-    p = subprocess.run([*run, "fetch", "--quiet", "--no-tags", url, f"+refs/heads/*:{prefix}heads/*", f"+refs/tags/*:{prefix}tags/*"],
-                       capture_output=True, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"}, timeout=3600)
+    p = ask_git([*run, "fetch", "--quiet", "--no-tags", url, f"+refs/heads/*:{prefix}heads/*", f"+refs/tags/*:{prefix}tags/*"],
+                url, timeout=3600)
     if p.returncode:
         return p.stderr.decode("utf-8", "replace").strip()[-300:] or "fetch failed"
     have = subprocess.run([*run, "for-each-ref", "--format=%(refname) %(objectname)", prefix], capture_output=True)
@@ -316,6 +366,134 @@ def normalize(text):
         raise ValueError("expected <host>/<owner>/<repo>")
     # The mirror is kept as <owner>/<repo>.git: the last two parts, as the sync reads them
     return f"{u.scheme}://{u.netloc.lower()}/{'/'.join(parts)}", f"{parts[-2]}/{parts[-1]}"
+
+
+# A Radicle repo's id: its address on a seed is https://<seed>/<id>.git. It has no owner, so its
+# line in the list has the name of the mirror after the id: https://<seed>/<id>/<owner>/<repo>
+RADICLE_ID = r"z[1-9A-HJ-NP-Za-km-z]{25,29}"
+RADICLE_URL = re.compile(rf"(https?://[^/\s]+)/({RADICLE_ID})(?:\.git)?(?:/([^/\s]+/[^/\s]+))?/?")
+
+
+def fetch_url(url):
+    """The address git asks for one in the list: a Radicle repo's without the mirror's name."""
+    m = RADICLE_URL.fullmatch(url)
+    return f"{m[1]}/{m[2]}.git" if m and m[3] else url
+
+
+def radicle_repo(text):
+    """(https://seed, id, owner/repo or None) for a Radicle repo as people paste it, or None
+    when it is something else. The seed is None when the text doesn't say one."""
+    text = text.strip().strip("<>\"'").replace("rad%3A", "rad:").replace("rad%3a", "rad:")
+    if m := re.fullmatch(rf"(?:rad:|rad://)({RADICLE_ID})", text):
+        return None, m[1], None
+    if not re.match(r"https?://", text):
+        text = "https://" + text
+    # A page of the web explorer names the seed it reads from
+    if m := re.match(rf"https?://[^/]+/nodes/([^/]+)/rad:({RADICLE_ID})(?=[/?#]|$)", text):
+        seed, rid, name = f"https://{m[1]}", m[2], None
+    elif m := RADICLE_URL.fullmatch(text):
+        seed, rid, name = m[1], m[2], m[3]
+    else:
+        return None
+    if not HOST.fullmatch(urlsplit(seed).netloc):
+        return None
+    return seed.lower(), rid, name.removesuffix(".git") if name else None
+
+
+# A Radicle repo in the text of a page: a web explorer's link, its address on a seed, or rad:<id>
+RADICLE_IN = re.compile(rf"https?://[A-Za-z0-9.:-]+/nodes/(?P<node>[A-Za-z0-9.:-]+)/rad(?::|%3A)(?P<a>{RADICLE_ID})(?![A-Za-z0-9])"
+                        rf"|(?P<seed>https?://[A-Za-z0-9.:-]+)/(?P<b>{RADICLE_ID})(?![A-Za-z0-9])"
+                        rf"|(?<![A-Za-z0-9])rad:(?://)?(?P<c>{RADICLE_ID})(?![A-Za-z0-9])", re.I)
+
+
+def radicle_in(text):
+    """Every Radicle repo a text names, as https://<seed>/<id>, or rad:<id> where it names no
+    seed. A name the page gives it after the id is left out: this server picks its own."""
+    out = []
+    for m in RADICLE_IN.finditer(text):
+        rid = m["a"] or m["b"] or m["c"]
+        if re.fullmatch(RADICLE_ID, rid):   # the search ignores letter case; an id doesn't
+            seed = f"https://{m['node']}" if m["node"] else m["seed"]
+            out.append(f"{seed.lower()}/{rid}" if seed else f"rad:{rid}")
+    return out
+
+
+def radicle_names(items, origin, typed, known):
+    """{item: radicle/<name>, or the ValueError that says why there is none} for the Radicle repos
+    in items that are not known yet. One a source names on a private or local address is not
+    asked for. A seed that doesn't answer is not asked again for the rest."""
+    ask, out, down = {}, {}, {}
+    for item in items:
+        rad = radicle_repo(item)
+        if rad and not rad[2] and rad[1] not in known:
+            try:
+                ask[item] = (rad[0] or radicle_seed(), rad[1])
+            except ValueError as e:
+                out[item] = e
+    private = on_private_host({f"{s}/{r}": origin[i] for i, (s, r) in ask.items() if origin.get(i) and i not in typed})
+    for item, (s, r) in list(ask.items()):
+        if f"{s}/{r}" in private and item not in typed:
+            out[item] = ValueError(f"on a private or local address, named by {origin[item]}; add it by hand to mirror it anyway")
+            del ask[item]
+
+    def look(at):
+        seed, rid = at
+        if seed in down:
+            return down[seed]
+        try:
+            return radicle_name(seed, rid)
+        except ValueError as e:
+            if isinstance(e.__context__, OSError) and not isinstance(e.__context__, urllib.error.HTTPError):
+                down[seed] = e
+            return e
+    with ThreadPoolExecutor(8) as pool:
+        out.update(zip(ask, spin.track(pool.map(look, ask.values()), len(ask), "Asking the Radicle seeds")))
+    return out
+
+
+def radicle_seed():
+    """RADICLE_SEED from config.env, as https://host."""
+    try:
+        seed = (config_values("RADICLE_SEED").get("RADICLE_SEED") or "").strip().rstrip("/").lower()
+    except (OSError, subprocess.CalledProcessError):
+        seed = ""
+    seed = seed or "seed.radicle.xyz"
+    seed = seed if re.match(r"https?://", seed) else "https://" + seed
+    if not HOST.fullmatch(re.sub(r"^https?://", "", seed)):
+        raise ValueError(f"RADICLE_SEED in config.env is not a host name: {seed}")
+    return seed
+
+
+def radicle_name(seed, rid):
+    """radicle/<name> for a repo, from its project's name on the seed. Raises ValueError. The
+    owner is always "radicle": the names people choose there are not checked by anyone, so
+    one could pass for a well-known owner on another host."""
+    try:
+        info = json.loads(fetch(f"{seed}/api/v1/repos/rad:{rid}", "application/json")[0])
+        name = info["payloads"]["xyz.radicle.project"]["data"]["name"]
+    except urllib.error.HTTPError as e:
+        raise ValueError(f"{seed} doesn't have it; try another seed: https://<seed>/{rid}.git" if e.code == 404
+                         else f"{seed} answered with HTTP {e.code}; try again later, or give its name with --name") from None
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        raise ValueError(f"could not ask {seed} for its name ({fetch_error(e) if isinstance(e, OSError) else 'unexpected answer'}); "
+                         "give one with --name owner/repo") from None
+    name = re.sub(r"[^A-Za-z0-9._-]+", "-", str(name)).strip(".-")[:100]
+    if not name or name.lower().endswith((".git", ".wiki", ".lock")):
+        raise ValueError("its name can't be used here; give one with --name owner/repo")
+    return f"radicle/{name}"
+
+
+def radicle_lines(path):
+    """{Radicle id: owner/repo lowered} for every line in the list with one, also as an extra source."""
+    out = {}
+    for line in path.read_text("utf-8").splitlines() if path.is_file() else []:
+        words = [w for w in re.split(r"[\s#]+|also=", line) if w]
+        main = parse_line(line)[0]
+        for m in filter(None, map(RADICLE_URL.fullmatch, words)):
+            # Commented out, maybe after a note: the name is in the address itself
+            if key := main or (m[3] or f"{urlsplit(m[1]).netloc}/{m[2]}").lower():
+                out.setdefault(m[2], key)
+    return out
 
 
 def block_rule(text):
@@ -400,13 +578,49 @@ def blocked(rules, url):
     return None
 
 
-def source_settings():
-    """REPO_SOURCES (space-separated addresses), SOURCE_MAX_NEW, AUTO_TRIM and SOURCE_IGNORED from config.env."""
+# Colours for the word a line starts with, in a terminal only: the hourly log, files and
+# pipes get plain text (gitreflector-admin log adds its own colours as it reads it).
+COLOURS = {"add": "32", "also": "36", "main": "36", "copy": "36", "have": "2",
+           "waiting": "33", "note": "33", "SKIP": "33"}
+
+
+def paint(code, text, stream=None):
+    stream = stream or sys.stdout
+    if stream.isatty() and os.environ.get("TERM", "dumb") != "dumb" and not os.environ.get("NO_COLOR"):
+        return f"\033[{code}m{text}\033[0m"
+    return text
+
+
+def status(word, text, at=""):
+    """One repo's line: how far through the list it is (at, from counter), the word for what
+    happened to it, then the rest."""
+    print(f"{at}{paint(COLOURS[word], word)}{' ' * max(6 - len(word), 2)}{text}", flush=True)
+
+
+def error(text):
+    print(paint("31", text, sys.stderr), file=sys.stderr)
+
+
+def config_values(*names):
+    """{name: value} for these settings in config.env, as bash reads it."""
     path = os.environ.get("GITREFLECTOR_CONFIG", "/etc/gitreflector/config.env")
     script = 'set -a; . "$1" >/dev/null; shift; for n; do printf "%s=%s\\0" "$n" "${!n}"; done'
-    out = subprocess.run([shutil.which("bash") or "bash", "-c", script, "config", path, "REPO_SOURCES", "SOURCE_MAX_NEW", "AUTO_TRIM", "SOURCE_IGNORED"],
+    out = subprocess.run([shutil.which("bash") or "bash", "-c", script, "config", path, *names],
                          capture_output=True, check=True).stdout
-    c = dict(kv.split("=", 1) for kv in out.decode("utf-8", "replace").split("\0") if "=" in kv)
+    return dict(kv.split("=", 1) for kv in out.decode("utf-8", "replace").split("\0") if "=" in kv)
+
+
+def trim_each_host():
+    """TRIM_EACH_HOST (on unless 0): a repo is only a copy if a mirror from its own git host has its work."""
+    try:
+        return (config_values("TRIM_EACH_HOST").get("TRIM_EACH_HOST") or "1").strip() != "0"
+    except (OSError, subprocess.CalledProcessError):
+        return True
+
+
+def source_settings():
+    """REPO_SOURCES (space-separated addresses), SOURCE_MAX_NEW, AUTO_TRIM and SOURCE_IGNORED from config.env."""
+    c = config_values("REPO_SOURCES", "SOURCE_MAX_NEW", "AUTO_TRIM", "SOURCE_IGNORED")
     limit = c.get("SOURCE_MAX_NEW", "").strip()
     return ((c.get("REPO_SOURCES") or "").split(), int(limit) if limit.isdigit() else 50, (c.get("AUTO_TRIM") or "").strip() == "1",
             (c.get("SOURCE_IGNORED") or "").strip() == "1")
@@ -418,7 +632,7 @@ def entry_reason(d):
 
 
 def repo_keys_in(v):
-    """owner/repo (lowered) of every repo a JSON value names, at any depth."""
+    """owner/repo (lowered) of every repo a JSON value names, at any depth, and rad:<id> of Radicle ones."""
     out = []
 
     def walk(x, key=None):
@@ -430,6 +644,7 @@ def repo_keys_in(v):
                 walk(y, key)
         elif isinstance(x, str):
             s = x.strip()
+            out.extend("rad:" + u.rsplit("/", 1)[-1].removeprefix("rad:") for u in radicle_in(s))
             if key in REPO_KEYS and OWNER_REPO.fullmatch(s):
                 out.append(s.lower())
             else:
@@ -517,9 +732,13 @@ def repos_in(text, only=None, take_ignored=False):
                 walk(x, key)
         elif isinstance(v, str):
             s = v.strip()
-            if key in REPO_KEYS and OWNER_REPO.fullmatch(s):
+            if rads := radicle_in(s):
+                found.extend(rads + [m.group(0) for m in REPO_LINK.finditer(s)])
+            elif key in REPO_KEYS and OWNER_REPO.fullmatch(s):
                 found.append(f"https://github.com/{s}")
             elif key in REPO_KEYS and re.match(r"https?://", s) and " " not in s:
+                found.append(s)
+            elif key == "url" and (m := URL_REPO.fullmatch(s)) and m[1].lower() not in NOT_OWNERS:
                 found.append(s)
             else:
                 found.extend(m.group(0) for m in REPO_LINK.finditer(s))
@@ -529,14 +748,15 @@ def repos_in(text, only=None, take_ignored=False):
     elif data is not None:
         walk(data)
     else:
-        found = [m.group(0) for m in REPO_LINK.finditer(text)]
+        found = [m.group(0) for m in REPO_LINK.finditer(text)] + radicle_in(text)
     out, seen = [], set()
     for u in found:
         m = REPO_LINK.match(u + " ")
         if m and m[2].lower() in NOT_OWNERS:
             continue
         try:
-            key = normalize(u)[1].lower()
+            rad = radicle_repo(u)
+            key = f"rad:{rad[1]}" if rad else normalize(u)[1].lower()
         except ValueError:
             continue
         if key in bad:
@@ -551,17 +771,33 @@ def fetch(url, accept="application/json, text/html;q=0.9, */*;q=0.5"):
     """(text, headers) at url (up to 32 MB), or raises OSError."""
     if not re.match(r"https?://", url):
         raise OSError("give the whole address, starting with https://")
-    req = urllib.request.Request(url, headers={"User-Agent": "git-reflector (repo list import)", "Accept": accept})
-    with urllib.request.urlopen(req, timeout=60) as r:
+    with open_url(url, {"User-Agent": "git-reflector (repo list import)", "Accept": accept}) as r:
         body = r.read(32 * 1024 * 1024 + 1)
         if len(body) > 32 * 1024 * 1024:
             raise OSError("bigger than 32 MB")
         return body.decode(r.headers.get_content_charset() or "utf-8", "replace"), r.headers
 
 
+def fetch_error(e):
+    """Why a fetch failed, for a message. An HTTP error starts with its status: the server's
+    own words for it can be empty or say nothing (Cloudflare sends "523 <none>")."""
+    reason = getattr(e, "reason", None)
+    if isinstance(e, urllib.error.HTTPError):
+        return f"HTTP {e.code}" + (f" {reason}" if reason and reason != "<none>" else "")
+    return reason or e
+
+
 def fetch_source(url):
     """The text at url (up to 32 MB), or raises OSError."""
     return fetch(url)[0]
+
+
+def forge_public(r):
+    """Whether anyone can see this repo from a Forgejo or Gitea API. A token also sees private
+    and internal ones, and those of owners only logged-in users can see (visibility "limited"),
+    which the repo itself doesn't say. The mirror is public, so they are left out."""
+    owner = r.get("owner") if isinstance(r.get("owner"), dict) else {}
+    return not r.get("private") and not r.get("internal") and (owner.get("visibility") or "public") == "public"
 
 
 def forge_repos(address):
@@ -581,7 +817,8 @@ def forge_repos(address):
     if parts in ([], ["explore"], ["explore", "repos"]):
         if not parts and host == "codeberg.org":
             return None   # the whole of a big public host is not a list anyone means
-        api = f"{base}/api/v1/repos/search?q={query.get('q', '')}"
+        # By id: in the default order repos can swap places between pages, so some are never listed
+        api = f"{base}/api/v1/repos/search?sort=id&order=asc&q={query.get('q', '')}"
         if query.get("topic") in ("1", "true") and query.get("q"):
             api += "&topic=true"
     elif len(parts) == 1 and PART.fullmatch(parts[0]) and parts[0] not in NOT_OWNERS | {"user", "api", "assets", "-"}:
@@ -602,7 +839,7 @@ def forge_repos(address):
         if not isinstance(batch, list) or not batch:
             break
         for r in batch:
-            if isinstance(r, dict) and not r.get("private") and isinstance(r.get("html_url"), str):
+            if isinstance(r, dict) and forge_public(r) and isinstance(r.get("html_url"), str):
                 found.append(r["html_url"])
         total = headers.get("X-Total-Count", "")
         if (total.isdigit() and len(found) >= int(total)) or len(found) >= cap:
@@ -630,6 +867,144 @@ def github_settings():
         pass
     web = urlsplit(c.get("GITHUB_WEB") or "https://github.com").netloc.lower() or "github.com"
     return (c.get("GITHUB_API") or "https://api.github.com").rstrip("/"), web, token
+
+
+FORGE_CHECK = threading.Lock()
+FORGE_TOKENS = {}   # {https://host: its tokens, without the ones it refused}
+FORGE_LIMITED = {}  # {(https://host, token): until when the site limits it}
+
+
+def forge_site(url):
+    u = urlsplit(url)
+    return f"{u.scheme}://{u.netloc.rpartition('@')[2]}".lower()
+
+
+def forge_token(url, skip=()):
+    """A token for the Forgejo or Gitea site a url is on, from FORGE_TOKEN_FILE (a "host token"
+    line for each), or "". A site with several has them used by turns, leaving out the ones it
+    limits now and those in skip; when it limits all of them, still the next one, unless skip
+    is given. Each is tried once: a site refuses every request with a wrong token, even for
+    public repos, so a refused one isn't used."""
+    site = forge_site(url)
+    with FORGE_CHECK:
+        if site not in FORGE_TOKENS:
+            tokens = read_forge_tokens().get(site, [])
+            FORGE_TOKENS[site] = [t for n, t in enumerate(tokens, 1) if forge_takes(site, t, n)]
+        tokens, now = FORGE_TOKENS[site], time.time()
+        free = [t for t in tokens if t not in skip and FORGE_LIMITED.get((site, t), 0) <= now]
+        token = (free or ([] if skip else tokens) or [""])[0]
+        if token:   # to the back of the queue
+            tokens.remove(token)
+            tokens.append(token)
+        return token
+
+
+def forge_takes(site, token, number):
+    """False when the site refuses this token, which is its number-th in FORGE_TOKEN_FILE."""
+    req = urllib.request.Request(f"{site}/api/v1/repos/search?limit=1", headers={"User-Agent": "git-reflector"})
+    req.add_unredirected_header("Authorization", f"token {token}")
+    try:
+        urllib.request.urlopen(req, timeout=20).close()
+    except urllib.error.HTTPError as e:
+        if e.code in (401, 403):
+            print(f"note: {site.partition('://')[2]} refused its token number {number} in FORGE_TOKEN_FILE (HTTP {e.code}: "
+                  "expired, wrong, or without read:repository); going on without it", file=sys.stderr)
+            return False
+    except (OSError, http.client.HTTPException):
+        pass   # what is asked next finds out
+    return True
+
+
+def other_token(url, tried, wait=""):
+    """After a 429 (too many requests) with the last token in tried: that one is left alone for
+    as long as the site said (wait, in seconds) or five minutes. Another to try, or ""."""
+    FORGE_LIMITED[forge_site(url), tried[-1]] = time.time() + (int(wait) if wait.isdecimal() else 300)
+    return forge_token(url, tried)
+
+
+def open_url(url, headers):
+    """urlopen for url. A Forgejo or Gitea API gets the site's token, if it has one, which isn't
+    passed on by a redirect. With several, one that is answered 429 makes way for the next."""
+    token, tried = forge_token(url) if urlsplit(url).path.startswith("/api/v1/") else "", []
+    while True:
+        req = urllib.request.Request(url, headers=headers)
+        if token:
+            req.add_unredirected_header("Authorization", f"token {token}")
+        try:
+            return urllib.request.urlopen(req, timeout=60)
+        except urllib.error.HTTPError as e:
+            if e.code != 429 or not token:
+                raise
+            tried.append(token)
+            token = other_token(url, tried, e.headers.get("Retry-After") or "")
+            if not token:
+                raise
+
+
+def forge_token_file():
+    """FORGE_TOKEN_FILE from config.env."""
+    try:
+        name = config_values("FORGE_TOKEN_FILE").get("FORGE_TOKEN_FILE")
+    except (OSError, subprocess.CalledProcessError):
+        name = ""
+    return Path(name or "/etc/gitreflector/forge-tokens")
+
+
+def forge_token_line(line):
+    """(https://host, token) for a "host token" line of FORGE_TOKEN_FILE, or None."""
+    f = line.split("#", 1)[0].split()
+    if len(f) == 2 and re.fullmatch(r"[A-Za-z0-9._~+/=-]+", f[1]):
+        return (f[0] if "://" in f[0] else "https://" + f[0]).rstrip("/").lower(), f[1]
+    return None
+
+
+def read_forge_tokens():
+    """{https://host: [tokens]} from FORGE_TOKEN_FILE. Lines that aren't "host token" are left out
+    (gitreflector-doctor reports them)."""
+    try:
+        lines = forge_token_file().read_text("utf-8", "replace").splitlines()
+    except OSError:
+        return {}
+    out = {}
+    for site, token in filter(None, map(forge_token_line, lines)):
+        if token not in out.setdefault(site, []):
+            out[site].append(token)
+    return out
+
+
+def ask_git(cmd, url, **options):
+    """subprocess.run for a git command that asks url, with the site's token if it has one,
+    and with its next one when that is answered 429 (too many requests). Git doesn't follow redirects with a token, and a renamed repo redirects: then once more
+    without it."""
+    cmd = [fetch_url(url) if c == url else c for c in cmd]
+    token, tried = forge_token(url), []
+    while True:
+        p = subprocess.run(cmd, capture_output=True, env=git_env(url, token), **options)
+        if not token or not p.returncode or not re.search(rb"returned error: 429|rate limited", p.stderr):
+            break
+        tried.append(token)
+        token = other_token(url, tried)
+        if not token:
+            break
+    if p.returncode and b"returned error: 30" in p.stderr:
+        p = subprocess.run(cmd, capture_output=True, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"}, **options)
+    return p
+
+
+def git_env(url, token):
+    """The environment for a git command that asks url: never a password prompt, and the site's
+    token, if there is one, on git's requests to that site only (as gitreflector-sync does).
+    Redirects are off with it: git would hand the token on to wherever they lead."""
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    if token:
+        u, n = urlsplit(url), int(env.get("GIT_CONFIG_COUNT") or 0)
+        site = f"http.{u.scheme}://{u.netloc.rpartition('@')[2]}/"
+        key = f"{site}.extraHeader"
+        basic = base64.b64encode(f"git-reflector:{token}".encode()).decode()
+        env.update({"GIT_CONFIG_COUNT": str(n + 3), f"GIT_CONFIG_KEY_{n}": key, f"GIT_CONFIG_VALUE_{n}": "",
+                    f"GIT_CONFIG_KEY_{n + 1}": key, f"GIT_CONFIG_VALUE_{n + 1}": f"Authorization: Basic {basic}",
+                    f"GIT_CONFIG_KEY_{n + 2}": f"{site}.followRedirects", f"GIT_CONFIG_VALUE_{n + 2}": "false"})
+    return env
 
 
 def owner_source(text, gitlab=False):
@@ -877,7 +1252,7 @@ def github_search(address):
 # repos its searches find (github.com/4lwayz/portwatch-vi, scripts/lib/pipeline.mjs and
 # core.mjs): download lures, clone networks, forks with few stars, re-uploads of a repo already
 # here, repos with no real README and thin ones with little substance. The scout's checks for
-# its own topic (GTA VI terms, "is it relevant") are left out: here the source picks the topic.
+# its own topic ("is it relevant") are left out: here the source picks the topic.
 # Repos given by hand are added as before (that is the way to take one the screen turned away).
 SCREEN_PER_RUN = 200   # at most this many repos are looked up in one run; the rest wait for the next
 RECHECK_DAYS = 7       # a repo screened out is looked at again only after this, and only if pushed since
@@ -959,10 +1334,10 @@ def without_screen(address):
 
 def api_get(url, headers, raw=False):
     """JSON (or text, with raw) at an API address; None when it isn't there (404, 409 for an
-    empty repo, 410, 451) or isn't JSON. Raises RateLimited, or OSError for other failures."""
-    req = urllib.request.Request(url, headers={"User-Agent": "git-reflector (repo screening)", **headers})
+    empty repo, 410, 451) or isn't JSON. Raises RateLimited, or OSError for other failures.
+    Requests to a Forgejo or Gitea API carry the site's token, if it has one (open_url)."""
     try:
-        with urllib.request.urlopen(req, timeout=60) as r:
+        with open_url(url, {"User-Agent": "git-reflector (repo screening)", **headers}) as r:
             body = r.read(4 * 1024 * 1024).decode("utf-8", "replace")
     except urllib.error.HTTPError as e:
         left = e.headers.get("X-RateLimit-Remaining") or e.headers.get("RateLimit-Remaining")
@@ -981,7 +1356,7 @@ def api_get(url, headers, raw=False):
 
 def repo_info(url, since, hosts):
     """What the screen needs to know about a repo, from its host's API: name, description,
-    language, size (KB, or None), stars, fork, created, pushed, readme and commits (in the week
+    language, size (KB, or None), stars (None where there are none), fork, created, pushed, readme and commits (in the week
     to since, or None). GitHub, GitLab (gitlab.com and GITLAB_HOSTS) and Gitea or Forgejo
     sites are asked; None for a host whose API can't be read, or a repo it doesn't have.
     hosts: (github_settings(), gitlab_settings()). Raises RateLimited or OSError."""
@@ -991,6 +1366,31 @@ def repo_info(url, since, hosts):
     parts = [p for p in u.path.split("/") if p]
     owner, name = parts[-2], parts[-1]
     q = urllib.parse.quote
+    if rad := RADICLE_URL.fullmatch(url):
+        # Its seed's API. Radicle has no stars or forks, and doesn't say the language or size.
+        # How many nodes seed a repo says little: many seed everything.
+        h, base = {"Accept": "application/json"}, f"{rad[1]}/api/v1/repos/rad:{rad[2]}"
+        d = api_get(base, h)
+        if not isinstance(d, dict):
+            return None
+        try:
+            project = d["payloads"]["xyz.radicle.project"]["data"]
+            refs, br = d["refs"]["refs"], str(project["defaultBranch"])
+            head = refs.get(br) or refs.get(f"refs/heads/{br}")
+        except (KeyError, TypeError, AttributeError):
+            return None
+        readme = api_get(f"{base}/readme/{q(str(head))}", h) if head else None
+        last = api_get(f"{base}/commits?perPage=1", h)
+        c = api_get(f"{base}/commits?" + urllib.parse.urlencode({
+            "since": int(datetime.fromisoformat(since.replace("Z", "+00:00")).timestamp()), "perPage": 100}), h)
+        try:
+            pushed = datetime.fromtimestamp(last[0]["committer"]["time"], timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        except (LookupError, TypeError, ValueError, OverflowError, OSError):
+            pushed = ""
+        text = readme.get("content") if isinstance(readme, dict) and not readme.get("binary") else ""
+        return {"name": str(project.get("name") or name), "description": str(project.get("description") or ""),
+                "language": "?", "size": None, "stars": None, "fork": False, "created": "", "pushed": pushed,
+                "readme": text if isinstance(text, str) else "", "commits": len(c) if isinstance(c, list) else None}
     if host in {"github.com", "www.github.com", web}:
         if len(parts) != 2:
             return None
@@ -1078,6 +1478,8 @@ def substance(info):
         score -= 25
     if JOKE.search(text):
         score -= 20
+    if info["size"] is None and info["stars"] is None:   # Radicle doesn't say the size: out of the points left
+        score = round(score * 100 / 86)
     return max(0, min(100, score))
 
 
@@ -1160,7 +1562,7 @@ def screen_batch(infos, forks_ok, mirrors, active, rules, settled=False):
             why = "download lure (its description)"
         elif i["fork"] and i["stars"] < fork_stars and not forks_ok.get(u):
             why = f"fork with {i['stars']} stars (needs {fork_stars})"
-        elif i["stars"] < rules["SCREEN_MIN_STARS"]:
+        elif i["stars"] is not None and i["stars"] < rules["SCREEN_MIN_STARS"]:
             why = f"{i['stars']} stars (needs {rules['SCREEN_MIN_STARS']})"
         if not why and same_pct and settled:
             for v in sorted(by_name[name.lower()], key=lambda v: infos[v]["created"] or "9"):
@@ -1193,7 +1595,7 @@ def screen_batch(infos, forks_ok, mirrors, active, rules, settled=False):
             why = f"clone network (the same name under {len(owners[name.lower()])} owners)"
         if not why and name == ".github":
             why = "organization profile, not a project"
-        popular = rules["SCREEN_PASS_STARS"] and i["stars"] >= rules["SCREEN_PASS_STARS"]
+        popular = rules["SCREEN_PASS_STARS"] and (i["stars"] or 0) >= rules["SCREEN_PASS_STARS"]
         if not why and not popular and len(readme) < min_readme:
             why = f"no real README (under {min_readme} characters)"
         if not why and not popular and sub < least:
@@ -1260,7 +1662,7 @@ def screen(urls, forks_ok, origin, have, mirrors, rules, limit, quiet, dry):
         if old and old.get("at", "") > (now - timedelta(days=RECHECK_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ"):
             away.append(u)
             if not quiet:
-                print(f"{at[u]}SKIP  {u}: screened out {old.get('at', '')[:10]}: {old.get('why')}; add it by hand to take it anyway")
+                status("SKIP", f"{u}: screened out {old.get('at', '')[:10]}: {old.get('why')}; add it by hand to take it anyway", at=at[u])
         else:
             fresh.append(u)
     cap = min(SCREEN_PER_RUN, max(3 * limit, 30)) if limit else SCREEN_PER_RUN
@@ -1275,14 +1677,14 @@ def screen(urls, forks_ok, origin, have, mirrors, rules, limit, quiet, dry):
         except OSError as e:
             return "error", str(e)
     with ThreadPoolExecutor(4) as pool:
-        answers = dict(zip(todo, pool.map(look, todo)))
+        answers = dict(zip(todo, spin.track(pool.map(look, todo), len(todo), "Screening new repos")))
     infos, passed, limited, newly = {}, [], set(), 0
     for u in todo:
         kind, got = answers[u]
         if kind == "ok" and got is None:
             passed.append(u)   # nothing to screen it with: as before
             if not quiet:
-                print(f"{at[u]}note  {u}: not screened (no API on its host to ask)")
+                status("note", f"{u}: not screened (no API on its host to ask)", at=at[u])
         elif kind == "ok":
             old = state.get(screen_key(u))
             if old and got["pushed"] and got["pushed"] <= old.get("pushed", ""):
@@ -1295,7 +1697,7 @@ def screen(urls, forks_ok, origin, have, mirrors, rules, limit, quiet, dry):
             if kind == "limit":
                 limited.add(got)
             elif not quiet:
-                print(f"{at[u]}note  {u}: couldn't be screened ({got}); tried again next run")
+                status("note", f"{u}: couldn't be screened ({got}); tried again next run", at=at[u])
     verdict = screen_batch(infos, forks_ok, mirrors, {k for k, v in have.items() if v[2]}, rules) if infos else {}
     for u in todo:
         if u not in infos:
@@ -1305,13 +1707,14 @@ def screen(urls, forks_ok, origin, have, mirrors, rules, limit, quiet, dry):
             newly += 1
             state[screen_key(u)] = {"why": verdict[u], "at": stamp, "pushed": infos[u]["pushed"], "from": origin.get(u) or ""}
             if not quiet:
-                print(f"{at[u]}SKIP  {u}: screened out: {verdict[u]}")
+                status("SKIP", f"{u}: screened out: {verdict[u]}", at=at[u])
         else:
             passed.append(u)
             state.pop(screen_key(u), None)
     if limited:
         print(f"the API limit of {', '.join(sorted(limited))} is used up; the rest are screened next run"
-              + ("" if github_settings()[2] else " (a token in GITHUB_TOKEN_FILE raises GitHub's)"))
+              + ("" if github_settings()[2] else " (a token in GITHUB_TOKEN_FILE raises GitHub's)")
+              + " (one in FORGE_TOKEN_FILE can raise a Forgejo or Gitea site's)")
     if not dry:
         try:
             save_screened(state)
@@ -1333,13 +1736,18 @@ def list_screened():
     return 0
 
 
+ALSO = re.compile(r"(?<!\S)also=(\S+)")   # an extra source, after the main address on its line
+
+
 def listed(path):
     """{owner/repo lowered: (line number, url, still active)} for every address in the list,
-    including commented-out ones (repos gone upstream are kept as comments)."""
+    including commented-out ones (repos gone upstream are kept as comments). Extra sources
+    (also=URL) are left out: see extra_sources."""
     out = {}
     if not path.is_file():
         return out
     for n, line in enumerate(path.read_text("utf-8").splitlines(), 1):
+        line = ALSO.sub(" ", line)
         active = line.split("#", 1)[0].strip()
         for raw in URL_IN.findall(line):
             try:
@@ -1350,10 +1758,166 @@ def listed(path):
     return out
 
 
+def extra_sources(path):
+    """{line number: [extra source urls]} for the lines still active in the list."""
+    out = {}
+    if path.is_file():
+        for n, line in enumerate(path.read_text("utf-8").splitlines(), 1):
+            if urls := ALSO.findall(line.split("#", 1)[0]):
+                out[n] = urls
+    return out
+
+
+def same_url(a, b):
+    a, b = (fetch_url(u).rstrip("/").removesuffix(".git").lower() for u in (a, b))
+    return a == b
+
+
+def list_line(url, extras):
+    """A repo's line in the list, as gitreflector-sync reads it."""
+    return " ".join([url, *(f"also={u}" for u in extras)])
+
+
+def set_sources(sources, mains, to, dry, now):
+    """--source and --main: puts more addresses on the line of a repo already in the list.
+    Returns the exit status."""
+    repo_list = config()[0]
+    _, rules = blocklist()
+    lines = repo_list.read_text("utf-8").splitlines() if repo_list.is_file() else []
+    problems, changed = 0, []
+    for item, main in [(u, False) for u in sources] + [(u, True) for u in mains]:
+        try:
+            if rad := radicle_repo(item):
+                # It has no owner/repo of its own to go by: --to says it, or the line that has it
+                seed, rid, key = rad
+                key = to or key or radicle_lines(repo_list).get(rid)
+                if not key:
+                    raise ValueError("say which repo here it belongs to: --to owner/repo")
+                url = f"{seed or radicle_seed()}/{rid}" + (f"/{key}" if main else "")
+            else:
+                url, key = normalize(item)
+        except ValueError as e:
+            status("SKIP", f"{item}: {e}")
+            problems += 1
+            continue
+        want = to or key
+        # The first line for it, as the sync reads the list (lines may have changed just above)
+        n, old = next(((i, u) for i, (k, u, _) in enumerate(map(parse_line, lines), 1) if k == want.lower()), (0, None))
+        was = None if old else listed(repo_list).get(want.lower())
+        why = None
+        if was:
+            why = f"{want} is commented out on line {was[0]}; remove the # there first"
+        elif not old:
+            why = f"{want} is not in {repo_list}" + ("" if to else "; if it has another name here, add --to owner/repo")
+        elif hit := blocked(rules, f"{url}/{key}" if RADICLE_URL.fullmatch(url) and not main else url):
+            why = f"blocked ({hit[1]})"
+        if why:
+            status("SKIP", f"{url}: {why}")
+            problems += 1
+            continue
+        _, _, extras = parse_line(lines[n - 1])
+        name = normalize(old)[1]
+        if main and key != name:
+            # The mirror's folder is named by its main address: keep the list's spelling
+            if key.lower() != name.lower():
+                status("SKIP", f"{url}: a main source has to be named {name}, like its mirror; add it with --source --to {name}")
+                problems += 1
+                continue
+            url = url[:-len(key)] + name
+        if same_url(url, old) or (not main and any(same_url(url, u) for u in extras)):
+            status("have", f"{url}: already {'the main' if same_url(url, old) else 'an extra'} source of {name} (line {n})")
+            if n not in changed:
+                changed.append(n)
+            continue
+        if remote_refs(url) is None:
+            status("SKIP", f"{url}: the host does not answer for it (wrong address, private or deleted?)")
+            problems += 1
+            continue
+        if main:
+            extras = [old] + [u for u in extras if not same_url(u, url)]
+            status("main", f"{name}: {url} (was {old}, now an extra source)")
+            old = url
+        else:
+            extras = extras + [url]
+            status("also", f"{name}: {url} (main: {old})")
+        note = lines[n - 1].partition("#")
+        lines[n - 1] = list_line(old, extras) + (f"   #{note[2]}" if note[1] else "")
+        if n not in changed:
+            changed.append(n)
+    text = "\n".join(lines) + "\n"
+    if dry:
+        print("(nothing written)")
+        return 1 if problems else 0
+    if changed and text != repo_list.read_text("utf-8"):
+        try:
+            with open(repo_list, "w", encoding="utf-8", newline="\n") as f:
+                f.write(text)
+        except PermissionError as e:
+            error(f"cannot write {e.filename}: run it with sudo")
+            return 1
+    code = 0
+    if changed and now:
+        if sync_running():
+            print("A sync is running now; these are fetched by the next one. Follow it with: journalctl -fu gitreflector")
+        else:
+            code = fetch_now([lines[n - 1].split("#", 1)[0].strip() for n in changed])
+    elif changed:
+        print("The next hourly sync fetches from there. To fetch now, run this again with --now")
+    return 1 if problems or code else 0
+
+
+def parse_line(line):
+    """(owner/repo lowered or None, main url, [extra source urls]) for a line in the list."""
+    line = line.split("#", 1)[0]
+    url = "".join(ALSO.sub(" ", line).split())
+    try:
+        key = normalize(url)[1].lower() if url else None
+    except ValueError:
+        # A Radicle repo added by hand without a name: the sync names it <seed>/<id>
+        m = RADICLE_URL.fullmatch(url)
+        key = f"{urlsplit(m[1]).netloc}/{m[2]}".lower() if m else None
+    return key, url, ALSO.findall(line)
+
+
+def is_private(host):
+    """True when a host name leads to an address that is not on the public internet: this
+    machine, the local network, a VPN. One such address among several is enough. False when the
+    name can't be looked up: behind a proxy that is normal, and a repo on a host that doesn't
+    exist is skipped when it doesn't answer."""
+    try:
+        found = {a[4][0].split("%")[0] for a in socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)}
+    except (OSError, UnicodeError):
+        return False
+    for text in found:
+        ip = ipaddress.ip_address(text)
+        ip = getattr(ip, "ipv4_mapped", None) or ip   # ::ffff:127.0.0.1 is 127.0.0.1
+        if not ip.is_global or ip.is_multicast:
+            return True
+    return False
+
+
+def on_private_host(origin):
+    """Of {url: the source that named it}, the urls on a private or local address. Whoever
+    writes a source must not be able to make this server ask machines only it can reach.
+    Hosts the operator named pass (the source's own, GITHUB_WEB, GITLAB_HOSTS), and so do
+    the well-known ones."""
+    if not origin:
+        return set()
+    named = {github_settings()[1]} | gitlab_settings()[1]
+    ask = {}   # host name: the urls on it
+    for url, src in origin.items():
+        u = urlsplit(url)
+        if u.netloc in named or u.netloc == urlsplit(src).netloc.lower() or REPO_LINK.match(f"https://{u.netloc}/a/b "):
+            continue
+        ask.setdefault(u.hostname, []).append(url)
+    with ThreadPoolExecutor(8) as pool:
+        private = dict(zip(ask, spin.track(pool.map(is_private, ask), len(ask), "Looking up the repos' hosts")))
+    return {url for host, urls in ask.items() if private[host] for url in urls}
+
+
 def reachable(url):
     try:
-        return subprocess.run(["git", "ls-remote", "--heads", url], capture_output=True, timeout=60,
-                              env={**os.environ, "GIT_TERMINAL_PROMPT": "0"}).returncode == 0
+        return ask_git(["git", "ls-remote", "--heads", url], url, timeout=60).returncode == 0
     except subprocess.TimeoutExpired:
         return False
 
@@ -1368,14 +1932,15 @@ def sync_running():
 def fetch_now(urls):
     """Runs gitreflector-sync over just these repos, as the service's user. It reads the same
     config, with REPO_LIST pointed at a list of these. Its stats and status for the homepage go to a
-    scratch file: they would count only these repos. Returns the sync's exit status."""
+    scratch file: they would count only these repos. Repos whose host didn't answer lately are
+    asked too (BACKOFF_MAX_HOURS=0): the operator wants them now. Returns the sync's exit status."""
     sync = shutil.which("gitreflector-sync") or "/usr/local/bin/gitreflector-sync"
     conf = os.environ.get("GITREFLECTOR_CONFIG", "/etc/gitreflector/config.env")
     with tempfile.TemporaryDirectory(prefix="gitreflector-add.") as d:
         os.chmod(d, 0o755)   # the sync runs as the service's user, which must read these
         lst, cfg = Path(d) / "repos.txt", Path(d) / "config.env"
         lst.write_text("".join(u + "\n" for u in urls), "utf-8", newline="\n")
-        cfg.write_text(f". {shlex.quote(conf)}\nREPO_LIST={shlex.quote(str(lst))}\n"
+        cfg.write_text(f". {shlex.quote(conf)}\nREPO_LIST={shlex.quote(str(lst))}\nBACKOFF_MAX_HOURS=0\n"
                        f"STATS_FILE={shlex.quote(str(Path(d) / 'stats.json'))}\n"
                        f"STATUS_FILE={shlex.quote(str(Path(d) / 'status.json'))}\n", "utf-8", newline="\n")
         for f in (lst, cfg):
@@ -1385,7 +1950,8 @@ def fetch_now(urls):
             user = subprocess.run(["systemctl", "show", "-p", "User", "--value", "gitreflector.service"],
                                   capture_output=True, text=True).stdout.strip() or "gitreflector"
             cmd = ["runuser", "-u", user, "--", sync]
-        return subprocess.run(cmd, env={**os.environ, "GITREFLECTOR_CONFIG": str(cfg)}).returncode
+        with spin.paused():   # the sync shows its own
+            return subprocess.run(cmd, env={**os.environ, "GITREFLECTOR_CONFIG": str(cfg)}).returncode
 
 
 def sync_all():
@@ -1394,10 +1960,44 @@ def sync_all():
         return 0
     p = subprocess.run(["systemctl", "start", "--no-block", "gitreflector.service"], capture_output=True, text=True)
     if p.returncode:
-        print(f"could not start the sync: {p.stderr.strip() or 'run it with sudo'}", file=sys.stderr)
+        error(f"could not start the sync: {p.stderr.strip() or 'run it with sudo'}")
         return 1
     print("Full sync started in the background. Follow it with: journalctl -fu gitreflector")
     return 0
+
+
+def retry_waiting(dry):
+    """--waiting: fetches the listed repos whose git host didn't answer when last asked, which
+    gitreflector-sync notes in STATE_DIR/no-answer/<owner>@<repo>. Files of repos not in the
+    list any more are passed over. Returns the exit status."""
+    repo_list, _, pending, _ = config()
+    folder = pending.parent / "no-answer"
+    try:
+        noted = {n.lower() for n in os.listdir(folder)}
+    except FileNotFoundError:
+        noted = set()
+    except PermissionError:
+        error(f"cannot read {folder}: run it with sudo")
+        return 1
+    extras = extra_sources(repo_list)
+    _, rules = blocklist()
+    fetch = []
+    for key, (n, url, active) in listed(repo_list).items():
+        if active and key.replace("/", "@") in noted and not blocked(rules, url):
+            status("waiting", f"{url} (line {n})")
+            fetch.append(list_line(url, extras.get(n, [])))
+    if not fetch:
+        print("No repos are waiting for their git host to answer.")
+        return 0
+    if dry:
+        print(f"\n{len(fetch)} would be fetched now")
+        return 0
+    if sync_running():
+        error("A sync is running now, so nothing was tried: run this again when it ends. "
+              "Follow it with: journalctl -fu gitreflector")
+        return 1
+    print(f"Fetching {len(fetch)} now:", flush=True)
+    return fetch_now(fetch)
 
 
 def add_to_category(path, key, repos):
@@ -1422,20 +2022,22 @@ def report_rejected(sources):
     """--rejected: the repos in repos.txt (still fetched) that the JSON pages in sources reject,
     as lines for gitreflector-admin block -f. Changes nothing."""
     if not sources:
-        print("--rejected needs --from URL or --sources", file=sys.stderr)
+        error("--rejected needs --from URL or --sources")
         return 2
     repo_list = config()[0]
     have = {k: v for k, v in listed(repo_list).items() if v[2]}
+    radicle = radicle_lines(repo_list)
     found, failed = {}, 0
     for src in sources:
         address = src.partition("#")[0]
         try:
             data = json.loads(fetch_source(address))
         except (OSError, ValueError) as e:
-            print(f"# cannot read {src} as JSON: {getattr(e, 'reason', None) or e}", file=sys.stderr)
+            print(f"# cannot read {src} as JSON: {fetch_error(e)}", file=sys.stderr)
             failed += 1
             continue
         for key, (cat, why) in rejected_in(data).items():
+            key = radicle.get(key[4:], key) if key.startswith("rad:") else key
             if key in have:
                 found.setdefault(key, (cat, why, address))
     print(f"# Repos in {repo_list} that {', '.join(s.partition('#')[0] for s in sources)} reject{'s' * (len(sources) == 1)}: "
@@ -1456,29 +2058,44 @@ def main(argv):
     if any(a in ("-h", "--help") for a in argv):
         print(__doc__.strip())
         return 0
+    if "--waiting" in argv:
+        if any(a not in ("--waiting", "--now", "-n", "--dry-run") for a in argv):
+            error("--waiting goes with nothing but -n (see --help)")
+            return 2
+        return retry_waiting("-n" in argv or "--dry-run" in argv)
     items, files, category, check, dry, now, everything = [], [], None, False, False, False, False
     sources, quiet, limit, origin, trim = [], False, 0, {}, False
+    also, mains, to, name_as = [], [], None, None
     forks, archived, take_ignored, report = False, True, False, False
     screen_cli, screen_of, forks_of = None, {}, {}
     args = iter(argv)
     for a in args:
-        if a in ("-f", "--file", "-c", "--category", "--from", "-u", "--user", "--org", "--gitlab"):
+        if a in ("-f", "--file", "-c", "--category", "--from", "-u", "--user", "--org", "--gitlab",
+                 "--source", "--main", "--to", "--name"):
             value = next(args, None)
             if value is None:
-                print(f"{a} needs a value (see --help)", file=sys.stderr)
+                error(f"{a} needs a value (see --help)")
                 return 2
             if a == "--from":
                 sources.append(value)
             elif a in ("-u", "--user", "--org", "--gitlab"):
                 page = owner_source(value, gitlab=a == "--gitlab")
                 if not page:
-                    print(f"{a} {value}: give a GitHub user or organization (octocat, https://github.com/octocat), "
+                    error(f"{a} {value}: give a GitHub user or organization (octocat, https://github.com/octocat), "
                           "or a GitLab user or group (--gitlab gitlab-org, https://gitlab.com/gitlab-org/ci-cd); "
-                          "a self-hosted GitLab goes in GITLAB_HOSTS first", file=sys.stderr)
+                          "a self-hosted GitLab goes in GITLAB_HOSTS first")
                     return 2
                 sources.append(page)
             elif a in ("-f", "--file"):
                 files.append(value)
+            elif a == "--source":
+                also.append(value)
+            elif a == "--main":
+                mains.append(value)
+            elif a == "--to":
+                to = value
+            elif a == "--name":
+                name_as = value
             else:
                 category = value
         elif a == "--trim":
@@ -1516,7 +2133,7 @@ def main(argv):
         elif a == "--all":
             everything = True
         elif a.startswith("-") and a != "-":
-            print(f"unknown option {a} (see --help)", file=sys.stderr)
+            error(f"unknown option {a} (see --help)")
             return 2
         else:
             items.append(a)
@@ -1524,13 +2141,29 @@ def main(argv):
         try:
             text = sys.stdin.read() if name == "-" else Path(name).read_text("utf-8")
         except OSError as e:
-            print(f"cannot read {name}: {e.strerror}", file=sys.stderr)
+            error(f"cannot read {name}: {e.strerror}")
             return 1
         for line in text.splitlines():
             line = line.split("#", 1)[0].strip()
             items.extend(line.split())
     if report:
         return report_rejected(sources)
+    if name_as is not None:
+        if len(items) != 1 or sources or also or mains or not radicle_repo(items[0]):
+            error("--name goes with one Radicle repo: gitreflector-add rad:<id> --name owner/repo")
+            return 2
+        if not OWNER_REPO.fullmatch(name_as) or name_as.lower().endswith((".git", ".wiki", ".lock")):
+            error(f"--name {name_as}: give owner/repo")
+            return 2
+    if also or mains or to:
+        if items or sources or everything or category is not None or not (also or mains):
+            error("--source and --main go with nothing but --to, --now and -n: add new repos on their own first")
+            return 2
+        if len(mains) > 1:
+            error("give one --main at a time")
+            return 2
+        return set_sources(also, mains, to, dry, now)
+    typed = set(items)   # given by hand, even if a source names them too
     failed_sources = 0
     screen_default, screen_rules = screen_settings() if sources or screen_cli else (False, dict(SCREEN_RULES))
     for src in sources:
@@ -1539,6 +2172,7 @@ def main(argv):
         screen_here = screen_cli if screen_cli is not None else screen_here if screen_here is not None else screen_default
         query = dict(kv.partition("=")[::2] for kv in urlsplit(address).query.split("&") if kv)
         forks_here = forks or query.get("forks") in ("1", "true", "yes")
+        spin.step(f"Reading {address}")
         try:
             left = None
             got = github_search(address)
@@ -1553,7 +2187,7 @@ def main(argv):
             if got is None:
                 got = repos_in(fetch_source(address), [k for k in keys_wanted.split(",") if k] or None, take_ignored)
         except (OSError, ValueError) as e:
-            print(f"cannot read {src}: {getattr(e, 'reason', None) or e}", file=sys.stderr)
+            error(f"cannot read {src}: {fetch_error(e)}")
             failed_sources += 1
             continue
         left = left or {}
@@ -1575,37 +2209,76 @@ def main(argv):
             return 0
         return sync_all()
     if not items:
-        print("nothing to add: give addresses, or -f FILE (see --help)", file=sys.stderr)
+        error("nothing to add: give addresses, or -f FILE (see --help)")
         return 2
 
     repo_list, cats, pending, mirrors = config()
     if category is not None:
         if not cats.is_file():
-            print(f"no {cats}: make it first, or leave out -c", file=sys.stderr)
+            error(f"no {cats}: make it first, or leave out -c")
             return 1
         keys = [m[1] for l in cats.read_text("utf-8").splitlines() if (m := SECTION.match(l.split("#", 1)[0].strip()))]
         if category not in keys:
-            print(f"no category [{category}] in {cats}; there are: {', '.join(keys) or 'none'}", file=sys.stderr)
+            error(f"no category [{category}] in {cats}; there are: {', '.join(keys) or 'none'}")
             return 1
 
     have = listed(repo_list)
+    extras = extra_sources(repo_list)
+    # An extra source may have another owner/repo than its mirror: it isn't a new repo
+    source_of = {u.rstrip("/").removesuffix(".git").lower(): n for n, us in extras.items() for u in us}
     gone_into = trimmed()
     block_file, rules = blocklist()
     new, keys, fetch, problems = [], [], [], 0
+    radicle = radicle_lines(repo_list)
+    names = {} if name_as is not None else radicle_names(items, origin, typed, radicle)
+    nameless = 0   # Radicle repos a source names whose seed didn't say what they are called
+    by_hand = set()   # of new, the ones typed or in an -f file
     for i, item in enumerate(items, 1):
         at = counter(i, len(items))
         try:
-            url, key = normalize(item)
+            if rad := radicle_repo(item):
+                seed, rid, name = rad
+                if known := radicle.get(rid):   # also when it's from another seed, or has another name here
+                    n, old_url, active = have.get(known, (0, "", True))
+                    if not quiet:
+                        status("have", f"rad:{rid}: {known}" + (f" (line {n})" if n else "")
+                              + ("" if active else ", commented out; remove the # there to fetch it again"), at=at)
+                        if active and n:
+                            fetch.append(list_line(old_url, extras.get(n, [])))
+                            keys.append(normalize(old_url)[1])
+                    continue
+                name = name_as or name or names[item]
+                if isinstance(name, ValueError):
+                    if quiet:
+                        nameless += 1
+                        continue
+                    raise name
+                seed = seed or radicle_seed()
+                # Two projects can have the same name. For one a source names there is nobody to
+                # ask for another, so part of its id goes after it
+                if item not in typed and name.lower() in have:
+                    name = f"{name[:90]}-{rid[1:9]}"
+                url, key = normalize(f"{seed}/{rid}/{name}")
+                if key.lower() in have:
+                    raise ValueError(f"there is already a {key} in the list, from {have[key.lower()][1]}; "
+                                     "add it under another name with --name owner/repo")
+                radicle[rid] = key.lower()
+            else:
+                url, key = normalize(item)
         except ValueError as e:
-            print(f"{at}SKIP  {item}: {e}")
+            status("SKIP", f"{item}: {e}", at=at)
             problems += 1
             continue
         hit = blocked(rules, url)
         if hit:
             if not quiet:   # the hourly run: a page that keeps naming a blocked repo is not news
-                print(f"{at}SKIP  {url}: blocked by {block_file} line {hit[0]} ({hit[1]}); "
-                      f"gitreflector-admin unblock {shlex.quote(hit[1])} lets it in again")
+                status("SKIP", f"{url}: blocked by {block_file} line {hit[0]} ({hit[1]}); "
+                               f"gitreflector-admin unblock {shlex.quote(hit[1])} lets it in again", at=at)
                 problems += 1
+            continue
+        if url.lower() in source_of:
+            if not quiet:
+                status("have", f"{url}: an extra source on line {source_of[url.lower()]}", at=at)
             continue
         old = have.get(key.lower())
         kept = gone_into.get(key.lower())
@@ -1613,31 +2286,53 @@ def main(argv):
             if quiet:
                 continue
             o, r = key.split("/")
-            print(f"{at}have  {url}: trimmed into {kept}, which has all its branches and tags under refs/forks/{o}/{r}/; "
-                  f"its addresses lead there. To mirror it on its own again, delete its line in moved.txt, "
-                  f"run gitreflector-admin trim --redirects and add it again")
+            status("have", f"{url}: trimmed into {kept}, which has all its branches and tags under refs/forks/{o}/{r}/; "
+                           f"its addresses lead there. To mirror it on its own again, delete its line in moved.txt, "
+                           f"run gitreflector-admin trim --redirects and add it again", at=at)
             continue
         if old:
             n, old_url, active = old
             if quiet:   # the hourly run: only what's new is worth a line in the log
                 continue
             if old_url.lower() != url.lower():
-                print(f"{at}SKIP  {url}: {key} is already in the list from {old_url} (line {n}); the mirror keeps one copy per owner/repo")
+                status("SKIP", f"{url}: {key} is already in the list from {old_url} (line {n}); the mirror keeps one copy per owner/repo. "
+                               f"To fetch from here too: gitreflector-add --source {shlex.quote(url)}   "
+                               f"To make it the main source: gitreflector-add --main {shlex.quote(url)}", at=at)
                 problems += 1
                 continue
             if active:
-                print(f"{at}have  {url} (line {n})")
-                fetch.append(old_url)
+                status("have", f"{url} (line {n})", at=at)
+                fetch.append(list_line(old_url, extras.get(n, [])))
             else:
-                print(f"{at}have  {url}: commented out on line {n} (gone upstream?); remove the # there to fetch it again")
+                status("have", f"{url}: commented out on line {n} (gone upstream?); remove the # there to fetch it again", at=at)
             keys.append(normalize(old_url)[1])   # as the list spells it
             continue
         have[key.lower()] = (0, url, True)
         new.append(url)
+        if item in typed:
+            by_hand.add(url)
         origin[url] = origin.get(item)
         screen_of[url] = screen_of.get(item, screen_cli is True)   # by hand: only with --screen
         forks_of[url] = forks_of.get(item, True)
         keys.append(key)
+    if nameless:
+        print(f"{nameless} named Radicle repos skipped: their seed doesn't have them, or didn't answer")
+    # Before anything asks the hosts: a source can't send this server to private addresses
+    private = on_private_host({u: origin[u] for u in new if origin.get(u) and u not in by_hand})
+    if private:
+        for i, u in enumerate(new, 1):
+            if u in private and not quiet:
+                status("SKIP", f"{u}: on a private or local address, named by {origin[u]}; "
+                               f"to mirror it anyway, add it by hand: gitreflector-add {shlex.quote(u)}", at=counter(i, len(new)))
+        if quiet:
+            print(f"{len(private)} named repos are on private or local addresses; skipped (add one by hand to mirror it)")
+        else:
+            problems += len(private)
+        new = [u for u in new if u not in private]
+        cut = {normalize(u)[1] for u in private}
+        for k in cut:
+            have.pop(k.lower(), None)
+        keys = [k for k in keys if k not in cut]
     if any(screen_of.get(u) for u in new):   # port-watch's checks, before anything asks the host
         passed, away, later, newly = screen([u for u in new if screen_of.get(u)], forks_of, origin, have, mirrors,
                                      screen_rules, limit, quiet, dry)
@@ -1654,11 +2349,11 @@ def main(argv):
     folded = []   # (url, owner/repo, copy kept): copies saved in a mirror here, never cloned
     if (check or trim) and new:   # ask the hosts, 8 at a time
         with ThreadPoolExecutor(8) as pool:
-            answers = dict(zip(new, pool.map(remote_refs if trim else reachable, new)))
+            answers = dict(zip(new, spin.track(pool.map(remote_refs if trim else reachable, new), len(new), "Asking the git hosts")))
         missing = [u for u in new if not answers[u]]
         for i, u in enumerate(new, 1):
             if not quiet and not answers[u]:
-                print(f"{counter(i, len(new))}SKIP  {u}: the host does not answer for it (wrong address, private or deleted?)")
+                status("SKIP", f"{u}: the host does not answer for it (wrong address, private or deleted?)", at=counter(i, len(new)))
         if missing and quiet:
             print(f"{len(missing)} named repos don't answer on their host (deleted, private or renamed); skipped")
         problems += 0 if quiet else len(missing)
@@ -1666,27 +2361,29 @@ def main(argv):
         new = [u for u in new if answers[u]]
         keys = [k for k in keys if k not in gone]
         if trim:
-            active = {k for k, (_, _, on) in have.items() if on and k not in {normalize(u)[1].lower() for u in new}}
+            fresh = {normalize(u)[1].lower() for u in new}
+            active = {k: urlsplit(url).netloc.lower() for k, (_, url, on) in have.items() if on and k not in fresh}
+            each_host = trim_each_host()
             hub = pending.parent / "tree" / "hub.git"
             if not (hub / "HEAD").exists():
                 print(f"note: no {hub} yet (the tree view hasn't been built), so copies can't be found before cloning")
             for i, u in enumerate(list(new), 1):
                 at = counter(i, len(answers) - len(missing))
+                spin.step(f"Looking for copies: {u}")
                 main, refs = answers[u]
-                keep = copy_of(hub, mirrors, main, active, gone_into)
+                keep = copy_of(hub, mirrors, main, active, gone_into, urlsplit(u).netloc.lower() if each_host else None)
                 if not keep:
                     continue
                 key = normalize(u)[1]
                 if dry:
-                    print(f"{at}copy  {u}: its work is already in {keep}; would be kept there, not cloned")
+                    status("copy", f"{u}: its work is already in {keep}; would be kept there, not cloned", at=at)
                 else:
                     err = fold_into(mirrors, keep, u, key, refs)
                     if err:
-                        print(f"{at}note  {u}: a copy of {keep}, but saving it there failed ({err}); adding it as usual")
+                        status("note", f"{u}: a copy of {keep}, but saving it there failed ({err}); adding it as usual", at=at)
                         continue
-                    print(f"{at}copy  {u}: its work is already in {keep}; its branches are kept there "
-                          f"(refs/forks/{ref_part(key.split('/')[0])}/{ref_part(key.split('/')[1])}/), not cloned",
-                          flush=True)   # a long list: show how far it is as it goes
+                    status("copy", f"{u}: its work is already in {keep}; its branches are kept there "
+                                   f"(refs/forks/{ref_part(key.split('/')[0])}/{ref_part(key.split('/')[1])}/), not cloned", at=at)
                 folded.append((u, key, keep))
                 new.remove(u)
                 keys = [k for k in keys if k != key]
@@ -1695,7 +2392,7 @@ def main(argv):
         cut = {normalize(u)[1] for u in new[limit:]}
         new, keys = new[:limit], [k for k in keys if k not in cut]
     for i, u in enumerate(new, 1):
-        print(f"{counter(i, len(new))}add   {u}")
+        status("add", f"{u}", at=counter(i, len(new)))
     fetch += new
 
     if quiet and not new and not folded:
@@ -1718,15 +2415,15 @@ def main(argv):
                 groups = {}
                 for u in new:
                     groups.setdefault(origin.get(u), []).append(u)
-                for src, urls in groups.items():
+                for src, urls in groups.items():   # the blank line ends the group: a line added by hand below isn't in it
                     f.write(f"# added {stamp} " + (f"from {src}" if src else "with gitreflector-add") + "\n"
-                            + "".join(u + "\n" for u in urls))
+                            + "".join(u + "\n" for u in urls) + "\n")
         note_new(pending, [normalize(u)[1] for u in new])
         if folded:   # on record like a repo trimmed later: commented out, and in moved.txt
             stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d")
             with open(repo_list, "a", encoding="utf-8", newline="\n") as f:
                 f.write(f"# added {stamp}, already here as a copy (gitreflector-add --trim)\n"
-                        + "".join(f"# {u}   # trimmed {stamp}: copy kept is {keep}\n" for u, _, keep in folded))
+                        + "".join(f"# {u}   # trimmed {stamp}: copy kept is {keep}\n" for u, _, keep in folded) + "\n")
             moved = moved_path()
             when = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
             with open(moved, "a", encoding="utf-8", newline="\n") as f:
@@ -1734,13 +2431,14 @@ def main(argv):
             os.chmod(moved, 0o644)
         placed = add_to_category(cats, category, keys) if category is not None and keys else []
     except PermissionError as e:
-        print(f"cannot write {e.filename}: run it with sudo", file=sys.stderr)
+        error(f"cannot write {e.filename}: run it with sudo")
         return 1
     if folded:   # their addresses on this site lead to the copy kept, as for any trimmed repo
         admin = shutil.which("gitreflector-admin") or "/usr/local/bin/gitreflector-admin"
         if Path(admin).exists():
-            subprocess.run([admin, "trim", "--redirects"])
-    print(f"\n{len(new)} added to {repo_list}" + (f", {len(folded)} kept in mirrors here as copies (no new folder)" if folded else "")
+            with spin.paused():
+                subprocess.run([admin, "trim", "--redirects"])
+    print("\n" + paint("1;32", f"{len(new)} added to {repo_list}") + (f", {len(folded)} kept in mirrors here as copies (no new folder)" if folded else "")
           + (f", {len(placed)} put in [{category}] of {cats}" if category is not None else ""))
     if everything:
         code = sync_all()
@@ -1762,4 +2460,6 @@ def main(argv):
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    with spin.spinner("Reading the lists"):
+        code = main(sys.argv[1:])
+    sys.exit(code)

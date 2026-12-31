@@ -20,7 +20,7 @@ RUN set -eux; \
         --home-dir /var/lib/gitreflector --no-create-home --shell /usr/sbin/nologin gitreflector; \
     apt-get update -q; \
     DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
-        ca-certificates curl git nginx fcgiwrap cgit mktorrent python3 tini \
+        ca-certificates curl git nginx fcgiwrap cgit mktorrent python3 python3-pygments python3-markdown tini \
         transmission-daemon transmission-cli; \
     rm -rf /var/lib/apt/lists/*; \
     rm -f /etc/nginx/sites-enabled/default
@@ -32,11 +32,15 @@ RUN set -eux; \
     find . -name __pycache__ -prune -exec rm -rf {} +; \
     chmod -R a+rX,go-w .; \
     install -m 755 bin/gitreflector-sync bin/gitreflector-github bin/gitreflector-torrent \
-        bin/gitreflector-tree bin/gitreflector-stats bin/gitreflector-publish bin/gitreflector-doctor bin/gitreflector-add bin/gitreflector-admin /usr/local/bin/; \
-    install -d /usr/local/share/gitreflector/tree /usr/local/lib/gitreflector; \
+        bin/gitreflector-tree bin/gitreflector-stats bin/gitreflector-publish bin/gitreflector-doctor bin/gitreflector-add bin/gitreflector-admin bin/gitreflector-links /usr/local/bin/; \
+    install -d /usr/local/share/gitreflector/tree /usr/local/share/gitreflector/timeline /usr/local/share/gitreflector/contributors /usr/local/lib/gitreflector; \
     install -m 644 tree/* /usr/local/share/gitreflector/tree/; \
+    install -m 644 timeline/* /usr/local/share/gitreflector/timeline/; \
+    install -m 644 contributors/* /usr/local/share/gitreflector/contributors/; \
+    install -m 644 tools/progress.sh tools/gitreflector_progress.py tools/gitreflector_issues.py /usr/local/lib/gitreflector/; \
     install -m 755 docker/entrypoint.sh /usr/local/lib/gitreflector/entrypoint; \
     install -m 755 docker/healthcheck.sh /usr/local/lib/gitreflector/healthcheck; \
+    install -m 755 cgit/gitreflector-highlight cgit/gitreflector-about cgit/gitreflector-commit /usr/local/lib/gitreflector/; \
     install -m 755 docker/gitreflector-run /usr/local/bin/gitreflector-run; \
     install -m 755 docker/systemctl /usr/local/bin/systemctl; \
     install -m 644 docker/nginx.conf /etc/nginx/nginx.conf; \
@@ -48,6 +52,7 @@ RUN set -eux; \
     ln -sf /run/gitreflector/cgitrc /etc/cgitrc; \
     ln -sf /run/gitreflector/nginx/gitreflector-tree.inc /etc/nginx/gitreflector-tree.inc; \
     ln -sf /run/gitreflector/nginx/gitreflector-hsts.inc /etc/nginx/gitreflector-hsts.inc; \
+    ln -sf /run/gitreflector/nginx/gitreflector-crawlers.inc /etc/nginx/gitreflector-crawlers.inc; \
     ln -sf /run/gitreflector/nginx/site.conf /etc/nginx/sites-available/gitreflector; \
     ln -sf /etc/nginx/sites-available/gitreflector /etc/nginx/sites-enabled/gitreflector; \
     # nginx opens its built-in log path before it reads the config

@@ -1,0 +1,224 @@
+#!/usr/bin/env python3
+"""cgit about-filter: shows a repo's README on its "about" page.
+
+cgit runs it with the file's path in the repo as the only argument and the file on
+stdin, and puts what it prints into the page as it is. READMEs come from any git host,
+so nothing in them is trusted: Markdown is turned into HTML and then only a short list
+of plain tags and attributes is kept (no scripts, styles, frames, forms or event
+handlers), every tag is closed, and links may only be http, https, mailto or paths in
+the repo. Images from other sites are not loaded (that would tell those sites who is
+reading); each becomes a link to the image instead.
+
+Markdown is formatted with Python-Markdown (python3-markdown, installed by setup and
+updates). Any other kind of file, or any file if it is missing, is shown as plain text.
+"""
+import html
+import posixpath
+import re
+import sys
+from html.parser import HTMLParser
+from urllib.parse import quote
+
+MAX_BYTES = 1024 * 1024  # bigger files are shown as plain text
+MARKDOWN = (".md", ".markdown", ".mkd", ".mkdn", ".mdown", ".mdwn")
+
+STYLE = ("<style>"
+         ".gr-readme{max-width:60em;line-height:1.45}"
+         ".gr-readme img{max-width:100%}"
+         ".gr-readme pre{background:#f6f6f6;padding:6px 8px;overflow:auto}"
+         ".gr-readme table{border-collapse:collapse}"
+         ".gr-readme td,.gr-readme th{border:1px solid #ccc;padding:2px 6px}"
+         ".gr-readme blockquote{margin-left:0;padding-left:1em;border-left:3px solid #ccc;color:#555}"
+         "</style>")
+
+ALIGN = {"left", "right", "center"}
+NUMBER = re.compile(r"^\d{1,4}%?$")
+IDENT = re.compile(r"^[A-Za-z0-9_.:-]{1,100}$")
+SCHEME = re.compile(r"^([A-Za-z][A-Za-z0-9+.-]*):")
+DATA_IMAGE = re.compile(r"^data:image/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/=\s]+$")
+
+# Tag -> the attributes it may keep. Tags not listed are dropped, their text kept.
+TAGS = {
+    "a": {"href", "title", "name", "id"},
+    "img": {"src", "alt", "title", "width", "height", "align"},
+    "p": {"align"}, "div": {"align"}, "span": set(),
+    "h1": {"id", "align"}, "h2": {"id", "align"}, "h3": {"id", "align"},
+    "h4": {"id", "align"}, "h5": {"id", "align"}, "h6": {"id", "align"},
+    "ul": set(), "ol": {"start"}, "li": set(), "dl": set(), "dt": set(), "dd": set(),
+    "blockquote": set(), "pre": set(), "code": set(), "kbd": set(), "samp": set(),
+    "em": set(), "strong": set(), "b": set(), "i": set(), "u": set(), "s": set(),
+    "del": set(), "ins": set(), "sub": set(), "sup": set(), "mark": set(),
+    "small": set(), "abbr": {"title"}, "br": set(), "hr": set(),
+    "table": set(), "caption": set(), "thead": set(), "tbody": set(), "tfoot": set(),
+    "tr": set(), "th": {"align", "colspan", "rowspan"}, "td": {"align", "colspan", "rowspan"},
+    "details": {"open"}, "summary": set(),
+}
+VOID = {"img", "br", "hr"}
+# Dropped with everything in them
+SKIP = {"script", "style", "iframe", "object", "embed", "noscript", "template",
+        "textarea", "select", "svg", "math", "title", "head", "frame", "frameset"}
+
+
+class Cleaner(HTMLParser):
+    def __init__(self, path):
+        super().__init__(convert_charrefs=True)
+        folder = posixpath.dirname(path)
+        self.folder = folder
+        # The about page is .../<repo>/about/<path>; this leads back to .../<repo>/
+        self.up = "../" * (1 + (folder.count("/") + 1 if folder else 0))
+        self.out = []
+        self.open = []   # tags written and not closed yet
+        self.skip = 0    # inside a SKIP tag
+
+    # A path in the repo, from a link or image in the file; None if it leaves the repo
+    def repo_path(self, target):
+        if target.startswith("/"):
+            p = posixpath.normpath(target.lstrip("/") or ".")
+        else:
+            p = posixpath.normpath(posixpath.join(self.folder, target))
+        if p == ".":
+            return ""
+        if p.startswith("../") or p == "..":
+            return None
+        return p
+
+    def link(self, value):
+        v = re.sub(r"[\x00-\x20\x7f]", "", value)
+        if not v:
+            return None
+        m = SCHEME.match(v)
+        if m:
+            return v if m.group(1).lower() in ("http", "https", "mailto") else None
+        if v.startswith("//"):
+            return "https:" + v
+        if v.startswith("#") or v.startswith("?"):
+            return v
+        target, _, frag = v.partition("#")
+        target = target.partition("?")[0]
+        p = self.repo_path(target)
+        if p is None:
+            return None
+        # Other Markdown files open on the about page too; anything else in the file view
+        page = "about/" if p.lower().endswith(MARKDOWN) else "tree/"
+        return self.up + page + quote(p, safe="/") + ("#" + frag if frag else "")
+
+    def image(self, value):
+        v = value.strip()
+        if DATA_IMAGE.match(v):
+            return v, False
+        v = re.sub(r"[\x00-\x20\x7f]", "", v)
+        if not v:
+            return None, False
+        if SCHEME.match(v) or v.startswith("//"):
+            return self.link(v), True
+        p = self.repo_path(v.partition("#")[0].partition("?")[0])
+        if not p:
+            return None, False
+        return self.up + "plain/" + quote(p, safe="/"), False
+
+    def handle_starttag(self, tag, attrs):
+        self.start(tag, attrs, False)
+
+    def handle_startendtag(self, tag, attrs):
+        self.start(tag, attrs, True)
+
+    def start(self, tag, attrs, closed):
+        if tag in SKIP:
+            if not closed:
+                self.skip += 1
+            return
+        if self.skip or tag not in TAGS:
+            return
+        keep = []
+        for name, value in attrs:
+            value = value or ""
+            if name not in TAGS[tag]:
+                continue
+            if name == "href":
+                value = self.link(value)
+            elif name == "src":
+                value, outside = self.image(value)
+                if outside:
+                    self.outside_image(value, dict(attrs).get("alt") or "")
+                    return
+            elif name in ("width", "height", "colspan", "rowspan", "start"):
+                value = value.strip() if NUMBER.match(value.strip()) else None
+            elif name == "align":
+                value = value.strip().lower() if value.strip().lower() in ALIGN else None
+            elif name in ("id", "name"):
+                value = value if IDENT.match(value) else None
+            elif name == "open":
+                value = ""
+            if value is not None:
+                keep.append(f' {name}="{html.escape(value, quote=True)}"' if value or name != "open" else " open")
+        if tag == "img" and not any(a.startswith(" src=") for a in keep):
+            return
+        self.out.append(f"<{tag}{''.join(keep)}>")
+        if tag not in VOID:
+            self.open.append(tag)
+
+    def outside_image(self, url, alt):
+        label = html.escape(alt.strip() or "image", quote=False)
+        if url and "a" not in self.open:
+            self.out.append(f'<a href="{html.escape(url, quote=True)}">[{label}]</a>')
+        elif alt.strip():
+            self.out.append(label)
+
+    def handle_endtag(self, tag):
+        if tag in SKIP:
+            self.skip = max(0, self.skip - 1)
+            return
+        if self.skip or tag not in self.open:
+            return
+        while self.open:
+            t = self.open.pop()
+            self.out.append(f"</{t}>")
+            if t == tag:
+                break
+
+    def handle_data(self, data):
+        if not self.skip:
+            self.out.append(html.escape(data, quote=False))
+
+    def result(self):
+        self.close()
+        while self.open:
+            self.out.append(f"</{self.open.pop()}>")
+        return "".join(self.out)
+
+
+def render_markdown(text):
+    try:
+        import markdown
+    except ImportError:
+        return None
+    for extensions in (["extra", "sane_lists", "toc"], ["extra"], []):
+        try:
+            return markdown.markdown(text, extensions=extensions, output_format="html")
+        except Exception:
+            continue
+    return None
+
+
+def main():
+    path = sys.argv[1] if len(sys.argv) > 1 else ""
+    data = sys.stdin.buffer.read()
+    text = data.decode("utf-8", "replace")
+    out = sys.stdout
+    body = None
+    if len(data) <= MAX_BYTES and path.lower().endswith(MARKDOWN):
+        rendered = render_markdown(text)
+        if rendered is not None:
+            cleaner = Cleaner(path.lstrip("/"))
+            cleaner.feed(rendered)
+            body = cleaner.result()
+    if body is None:
+        body = "<pre>" + html.escape(text, quote=False) + "</pre>"
+    out.write(STYLE + '<div class="gr-readme">' + body + "</div>")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except BrokenPipeError:
+        pass

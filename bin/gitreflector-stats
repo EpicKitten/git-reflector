@@ -13,6 +13,12 @@ Which repos failed to sync is not published: only how many (the journal has the 
 Repos taken off repos.txt are noticed by comparing it with the last run's copy, kept in
 $STATE_DIR/stats/, with each branch tip's commit date (heads.json), so a run only reads
 the commits that are new since the last one. Repos in blocklist.txt never show as added or removed.
+
+Each run also adds a line to $STATE_DIR/stats/history.tsv (repos, size, how the last sync
+went, new commits backed up since the run before), which the page's charts are drawn from,
+and one to $STATE_DIR/stats/blocked.tsv (how many repos, owners and git hosts are blocked).
+
+With STATS=0 it does nothing: the page's last data stays as it is.
 """
 import fnmatch
 import json
@@ -28,6 +34,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
+# The line with a spinner that shows, in a terminal, that a long step is still going
+sys.dont_write_bytecode = True   # no __pycache__ next to it
+sys.path += [str(Path(__file__).resolve().parent.parent / "tools"), "/usr/local/lib/gitreflector"]
+import gitreflector_progress as spin  # noqa: E402
+
 ENV = {**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0", "GIT_NO_LAZY_FETCH": "1",
        "GIT_CONFIG_NOSYSTEM": "1", "LC_ALL": "C"}
 EMAIL = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)*\.[A-Za-z]{2,}")
@@ -40,6 +51,20 @@ KEEP_CHANGES = 1000
 PROGRESS_EVERY = 30
 # A commit dated further ahead than this is a wrong clock, not the latest commit
 FUTURE = 86400
+# How many days of history.tsv are kept: STATS_HISTORY_DAYS, 365 unless it is set, kept
+# between these limits
+HISTORY_DAYS, MIN_HISTORY_DAYS, MAX_HISTORY_DAYS = 365, 1, 3650
+# How many days the charts show: STATS_CHART_DAYS, 7 unless it is set, kept between these
+# limits and to the history kept. Only those days go to data.json.
+CHART_DAYS, MIN_CHART_DAYS, MAX_CHART_DAYS = 7, 1, 365
+# The repo count and size charts keep one point a day, but every run's point from this
+# many days back, so a new install has a line after its second run instead of next day
+GROWTH_HOURLY_DAYS = 2
+# Size and age groups for the charts: (label, upper limit)
+SIZES = [("under 1 MB", 1024 ** 2), ("1–10 MB", 10 * 1024 ** 2), ("10–100 MB", 100 * 1024 ** 2),
+         ("100 MB – 1 GB", 1024 ** 3), ("1 GB or more", None)]
+AGES = [("in the last 24 hours", 86400), ("1–7 days ago", 7 * 86400), ("1–4 weeks ago", 30 * 86400),
+        ("1–12 months ago", 365 * 86400), ("over a year ago", None)]
 UNITS = {"B": 1, "KB": 1024, "MB": 1024 ** 2, "GB": 1024 ** 3, "TB": 1024 ** 4}
 BROWSE = {"-", "tree", "blob", "commit", "commits", "issues", "pull", "pulls", "merge_requests", "releases",
           "tags", "branches", "wiki", "wikis", "actions", "src", "archive", "raw", "compare", "network", "graphs"}
@@ -68,7 +93,8 @@ def clean(text):
 def config():
     """Settings from config.env, read the way the shell scripts read it."""
     path = os.environ.get("GITREFLECTOR_CONFIG", "/etc/gitreflector/config.env")
-    names = ["MIRROR_ROOT", "STATE_DIR", "TREE_ROOT", "TORRENT_ROOT", "ARCHIVE_ROOT", "REPO_LIST", "CGIT_URL", "DOMAIN", "SYNC_JOBS"]
+    names = ["MIRROR_ROOT", "STATE_DIR", "TREE_ROOT", "TORRENT_ROOT", "ARCHIVE_ROOT", "REPO_LIST", "CGIT_URL", "DOMAIN", "SYNC_JOBS",
+             "STATS", "STATS_HISTORY_DAYS", "STATS_CHART_DAYS"]
     script = 'set -a; . "$1" >/dev/null; shift; for n; do printf "%s=%s\\0" "$n" "${!n}"; done'
     bash = shutil.which("bash") or "bash"
     out = subprocess.run([bash, "-c", script, "config", path, *names], capture_output=True, check=True).stdout
@@ -76,6 +102,7 @@ def config():
     etc = Path(path).parent
     state = Path(c.get("STATE_DIR") or "/var/lib/gitreflector")
     return {
+        "on": (c.get("STATS") or "1").strip() != "0",
         "mirrors": Path(c.get("MIRROR_ROOT") or "/srv/git/mirrors"),
         "state": state,
         "work": state / "stats",
@@ -90,31 +117,49 @@ def config():
         "blocklist": etc / "blocklist.txt",
         # Mirrors read at once: as many as the sync fetches at once
         "jobs": max(1, int(c["SYNC_JOBS"])) if (c.get("SYNC_JOBS") or "").isdigit() else 8,
+        "days": days_setting("STATS_HISTORY_DAYS", c, HISTORY_DAYS, MIN_HISTORY_DAYS, MAX_HISTORY_DAYS),
+        "chart_days": days_setting("STATS_CHART_DAYS", c, CHART_DAYS, MIN_CHART_DAYS, MAX_CHART_DAYS),
     }
 
 
+def days_setting(name, c, default, lo, hi):
+    """A setting that is a number of days, as a whole number within lo..hi; the default
+    when it is unset or not a number."""
+    value = (c.get(name) or "").strip()
+    if not value.isdigit():
+        if value:
+            log(f"WARN {name}={value!r} is not a whole number of days: using {default}")
+        return default
+    return min(hi, max(lo, int(value)))
+
+
 def site_cgit(url, domain):
-    """CGIT_URL as the pages link it. These pages are the same files on every domain, so
-    when CGIT_URL is this server's own cgit the link is a path, and stays on the domain the
-    visitor is on: /repos/ is cgit on a one-site install, and with several domains
-    (tools/split-domains.sh) <domain>/repos/... goes on to git.<domain>/... and
-    git.<domain>/repos/... to git.<domain>/... A cgit on another server keeps its address."""
+    """CGIT_URL as the pages link it. The pages are the same files on every domain. With
+    cgit on git.<domain> (tools/split-domains.sh) this is its address on every domain,
+    separated by spaces, the main one first: the page takes the one that goes with the
+    domain the visitor is on. With everything on one name it is a path, /repos/.
+    A cgit on another server keeps its address."""
     u = urlsplit(url)
     if not u.netloc or u.netloc.lower() != (u.hostname or "").lower():   # a path already, or a port
         return url
-    names = {domain.lower()} if domain else set()
+    domain, served = domain.lower(), []
     if Path("/etc/nginx/gitreflector-common.inc").exists():   # several domains: every name served
         try:
             conf = Path("/etc/nginx/conf.d/gitreflector.conf").read_text("utf-8", "replace")
             for m in re.finditer(r"^[ \t]*server_name[ \t]+([^;]*);", conf, re.M):
-                names.update(n.lower() for n in m.group(1).split())
+                served += [n.lower() for n in m.group(1).split()]
         except OSError:
             pass
-    if u.hostname.lower() not in names:
+    if u.hostname.lower() not in (domain, *served):
         return url
     path = u.path or "/"
     if not path.endswith("/"):
         path += "/"
+    own = [n for n in dict.fromkeys(served) if n.startswith("git.") and n[4:] in served]
+    if own:
+        own.sort(key=lambda n: n not in (domain, "git." + domain))   # the rest keep their order
+        path = path[len("/repos"):] if path.startswith("/repos/") else path
+        return " ".join(f"{u.scheme}://{n}{path}" for n in own)
     return path if path.startswith("/repos/") else "/repos" + path
 
 
@@ -144,7 +189,8 @@ def listed(path):
         return None
     out = {}
     for line in text.splitlines():
-        url = "".join(line.split("#", 1)[0].split())
+        # Without its extra sources (also=URL)
+        url = "".join(w for w in line.split("#", 1)[0].split() if not w.startswith("also="))
         if not url:
             continue
         u = url.rstrip("/")
@@ -161,10 +207,17 @@ def host_of(url):
     return (urlsplit(url).netloc.lower() if "://" in url else "") or "local"
 
 
-def block_rules(path):
-    """(host or None, owner, repo) with * wildcards for each blocklist.txt entry (fields, or an
-    older line that is only an entry), as gitreflector-admin reads them; entries it can't read
-    are left out."""
+def block_time(text):
+    """When a repo was blocked (unix), from a blocklist.txt time (to the minute, as
+    gitreflector-admin writes it, or a date or a full time), or None."""
+    m = re.match(r"(\d{4}-\d\d-\d\d)(?:[T ](\d\d:\d\d)(:\d\d)?)?", text.strip())
+    return unix(f"{m[1]}T{m[2] or '00:00'}{m[3] or ':00'}Z") if m else None
+
+
+def block_entries(path):
+    """[(rule, time or None)] for blocklist.txt. A rule is (host or None, owner, repo) with *
+    wildcards for an entry (fields, or an older line that is only an entry), as
+    gitreflector-admin reads them; entries it can't read are left out."""
     rules = []
     try:
         lines = path.read_text("utf-8", "replace").splitlines()
@@ -174,10 +227,13 @@ def block_rules(path):
         if line.lstrip().startswith("#"):
             continue
         if line.count("|") >= 2:   # site | owner | repo | address | category | time | comment
-            f = [x.strip().lower() for x in line.split("|", 3)[:3]]
+            f = [x.strip() for x in line.split("|", 6)]
+            when = block_time(f[5]) if len(f) > 5 else None
+            f = [x.lower() for x in f[:3]]
             if f[1] and f[2]:
-                rules.append((None if f[0] in ("", "*", "-") else f[0], f[1], f[2].removesuffix(".git")))
+                rules.append(((None if f[0] in ("", "*", "-") else f[0], f[1], f[2].removesuffix(".git")), when))
             continue
+        noted = re.search(r"#.*blocked (\d{4}-\d\d-\d\d)", line)
         t = line.split("#", 1)[0].strip().strip("<>\"'").lower()
         if not t:
             continue
@@ -200,8 +256,20 @@ def block_rules(path):
                 break
         parts = parts[-2:] if len(parts) > 2 else parts + ["*"] * (2 - len(parts))
         parts[1] = parts[1][:-4] if parts[1].endswith(".git") else parts[1]
-        rules.append((host, parts[0], parts[1]))
+        rules.append(((host, parts[0], parts[1]), block_time(noted[1]) if noted else None))
     return rules
+
+
+def block_kinds(rules):
+    """How many blocklist entries block a whole git host ("hosts": owner and repo are both *),
+    a whole owner ("owners": the repo is *), or single repos ("repos": everything else)."""
+    kinds = Counter()
+    for _, owner, name in rules:
+        if name.strip("*"):
+            kinds["repos"] += 1
+        else:
+            kinds["owners" if owner.strip("*") else "hosts"] += 1
+    return kinds
 
 
 def blocked(rules, repo, url=""):
@@ -272,6 +340,147 @@ def events(path):
     except OSError:
         pass
     return rows
+
+
+def new_commits(rows, after, upto):
+    """New commits the sync backed up between two times, from its "updated" events:
+    {hour (unix, start of the hour): commits}."""
+    hours = Counter()
+    for when, kind, _, title, _ in rows:
+        m = re.search(r": ([0-9]+) new commits?$", title) if kind == "updated" else None
+        t = unix(when)
+        if m and after < t <= upto:
+            hours[t - t % 3600] += int(m[1])
+    return hours
+
+
+def track_history(cfg, log_rows, now, repos, size, run):
+    """Adds this run's line to history.tsv and returns what the charts need from it.
+
+    A line: time, repos, bytes mirrored (or -), the last sync's start, how many repos it
+    checked and how many failed (or - for each), and the new commits backed up since the
+    line before. The first run has no line before it: it fills in the last cfg["days"]
+    days' commits from the sync's event log, as lines with nothing else known. Lines older
+    than cfg["days"] (and a day more, for whole days in any time zone) are dropped. The page
+    gets the last cfg["chart_days"] days of them (no more than are kept)."""
+    days = cfg["days"]
+    oldest = now - (days + 1) * 86400
+    shown = min(cfg.get("chart_days", CHART_DAYS), days)
+    since = now - (shown + 1) * 86400
+    path = cfg["work"] / "history.tsv"
+    lines = []
+    try:
+        for line in path.read_text("utf-8", "replace").splitlines():
+            p = line.split("\t")
+            if len(p) == 7 and unix(p[0]):
+                lines.append(p)
+    except OSError:
+        pass
+
+    def field(v):
+        return "-" if v is None else str(v)
+
+    if lines:
+        last = unix(lines[-1][0])
+        commits = sum(new_commits(log_rows, last, now).values())
+    else:
+        commits = 0
+        for hour, n in sorted(new_commits(log_rows, now - days * 86400, now).items()):
+            lines.append([iso(hour), "-", "-", "-", "-", "-", str(n)])
+    r = run or {}
+    lines.append([iso(now), field(repos), field(size), field(r.get("started")),
+                  field(r.get("total")), field(r.get("failed")), str(commits)])
+    # Within the cap, and at most two lines an hour (an hourly sync, and any run by hand)
+    lines = [p for p in lines if unix(p[0]) >= oldest][-(days + 1) * 48:]
+    try:
+        tmp = path.with_name(".history.tsv.tmp")
+        tmp.write_text("".join("\t".join(p) + "\n" for p in lines), "utf-8", newline="\n")
+        os.replace(tmp, path)
+    except OSError as e:
+        log(f"WARN could not save {path}: {e}")
+
+    def int_or_none(v):
+        return int(v) if v.isdigit() else None
+
+    # New commits by the hour, for the days shown (and a day more, so the page can count
+    # whole days in the visitor's own time zone)
+    hours = Counter()
+    growth, runs = {}, {}
+    for p in lines:
+        t = unix(p[0])
+        n = int_or_none(p[6])
+        if n and t >= since:
+            hours[t - t % 3600] += n
+        repos_n, bytes_n = int_or_none(p[1]), int_or_none(p[2])
+        if repos_n is not None and t >= now - shown * 86400:
+            recent = t >= now - GROWTH_HOURLY_DAYS * 86400
+            growth[t if recent else t // 86400 * 86400] = [t, repos_n, bytes_n]   # else the day's last line
+        started, total, failed = unix(p[3]), int_or_none(p[4]), int_or_none(p[5])
+        if started and total is not None and started >= now - shown * 86400:
+            runs[started] = [started, total, failed or 0]   # the run's last line
+    return {
+        "days": shown,   # how many days the charts show
+        "since": since,
+        "first": unix(lines[0][0]) if lines else now,   # the oldest line: no chart goes back before it
+        "commits": [[h, n] for h, n in sorted(hours.items())],
+        "growth": [growth[d] for d in sorted(growth)],
+        "runs": [runs[s] for s in sorted(runs)],
+    }
+
+
+def track_blocked(cfg, entries, now):
+    """Adds this run's line to blocked.tsv (time, then how many repos, owners and git hosts
+    are blocked) and returns the chart's points, [[time, repos, owners]].
+
+    The first run fills in the days before it from the times in blocklist.txt, a line for
+    each midnight since the oldest one. What was unblocked by then isn't known, so it isn't
+    counted. Kept and shown for as many days as history.tsv; a file of its own, so a
+    server put back to an older version still reads its history.tsv."""
+    path = cfg["work"] / "blocked.tsv"
+
+    def line(t):
+        kinds = block_kinds([rule for rule, when in entries if when is None or when <= t])
+        return [t, kinds["repos"], kinds["owners"], kinds["hosts"]]
+
+    lines = []
+    try:
+        for text in path.read_text("utf-8", "replace").splitlines():
+            p = text.split("\t")
+            if len(p) == 4 and unix(p[0]) and all(v.isdigit() for v in p[1:]):
+                lines.append([unix(p[0]), *map(int, p[1:])])
+    except OSError:
+        pass
+    oldest = now - (cfg["days"] + 1) * 86400
+    times = [when for _, when in entries if when is not None and when <= now]
+    if not lines and times:
+        first = -(-max(min(times), oldest) // 86400) * 86400   # the first midnight from there on
+        lines = [line(t) for t in range(first, now, 86400)]
+    kinds = block_kinds([rule for rule, _ in entries])
+    lines.append([now, kinds["repos"], kinds["owners"], kinds["hosts"]])
+    lines = [p for p in lines if p[0] >= oldest][-(cfg["days"] + 1) * 48:]
+    try:
+        tmp = path.with_name(".blocked.tsv.tmp")
+        tmp.write_text("".join("\t".join([iso(p[0]), *map(str, p[1:])]) + "\n" for p in lines), "utf-8", newline="\n")
+        os.replace(tmp, path)
+    except OSError as e:
+        log(f"WARN could not save {path}: {e}")
+    points = {}
+    for t, repos, owners, _ in lines:
+        if t >= now - min(cfg["chart_days"], cfg["days"]) * 86400:
+            recent = t >= now - GROWTH_HOURLY_DAYS * 86400
+            points[t if recent else t // 86400 * 86400] = [t, repos, owners]   # else the day's last line
+    return [points[k] for k in sorted(points)]
+
+
+def group(values, limits):
+    """How many values fall in each group: [(label, count)], a group below its upper limit."""
+    counts = [0] * len(limits)
+    for v in values:
+        for i, (_, top) in enumerate(limits):
+            if top is None or v < top:
+                counts[i] += 1
+                break
+    return [{"label": label, "repos": n} for (label, _), n in zip(limits, counts)]
 
 
 # --- The mirrors ----------------------------------------------------------------
@@ -356,7 +565,7 @@ def scan(cfg, mirrors, now):
     with ThreadPoolExecutor(max_workers=jobs) as pool:
         work = {pool.submit(read_refs, path, cache.get(repo) if isinstance(cache.get(repo), dict) else {}): repo
                 for repo, path in mirrors.items()}
-        for f in as_completed(work):
+        for f in spin.track(as_completed(work), len(work), "Reading the mirrors' refs"):
             repo = work[f]
             counts, heads, dates = f.result()
             totals.update(counts)
@@ -375,6 +584,7 @@ def scan(cfg, mirrors, now):
             if time.time() - shown >= PROGRESS_EVERY and done < len(mirrors):
                 shown = time.time()
                 log(f"refs: {done} of {len(mirrors)} mirrors read, {time.time() - start:.0f}s")
+    spin.step("Writing the stats")
     try:
         write_json(cache_file, keep)
     except OSError as e:
@@ -396,7 +606,9 @@ def build(cfg):
     now = int(time.time())
     mirrors, wikis = find_mirrors(cfg["mirrors"])
     now_list = listed(cfg["repos"])
-    rules = block_rules(cfg["blocklist"])
+    entries = block_entries(cfg["blocklist"])
+    rules = [rule for rule, _ in entries]
+    kinds = block_kinds(rules)
     changes = track_list(cfg, now_list, now)
     log_rows = events(cfg["events"])
     retired = moved(cfg["moved"])
@@ -470,8 +682,8 @@ def build(cfg):
 
     active = {k: sum(1 for t, _, _ in newest.values() if t >= now - s)
               for k, s in (("day", 86400), ("week", 7 * 86400), ("month", 30 * 86400), ("year", 365 * 86400))}
-    largest = sorted(((size_of(p), r) for r, p in mirrors.items()), key=lambda x: (-x[0], x[1].lower()))
-    largest = [{"repo": r, "bytes": b} for b, r in largest[:LIST] if b]
+    sizes = sorted(((size_of(p), r) for r, p in mirrors.items()), key=lambda x: (-x[0], x[1].lower()))
+    largest = [{"repo": r, "bytes": b} for b, r in sizes[:LIST] if b]
     hosts = Counter(host_of(u) for r, u in (now_list or {}).items())
 
     sync = read_json(cfg["torrents"] / "stats.json")
@@ -492,7 +704,11 @@ def build(cfg):
         failed, skipped = num(status, "failed") or 0, num(status, "skipped") or 0
         run = {"state": status.get("state"), "started": status.get("started"), "finished": status.get("finished"),
                "total": num(status, "total"), "ok": num(status, "ok"), "gone": num(status, "gone"),
-               "failed": max(failed - skipped, 0), "skipped": skipped}
+               "failed": max(failed - skipped, 0), "skipped": skipped,
+               "waiting": num(status, "waiting") or 0}
+    code = num(sync, "size_bytes")
+    history = track_history(cfg, log_rows, now, len(mirrors), code + rel_bytes if code is not None else None, run)
+    history["blocked"] = track_blocked(cfg, entries, now)
 
     return {
         "version": 1,
@@ -503,8 +719,12 @@ def build(cfg):
             "owners": len({r.split("/")[0] for r in mirrors}), "branches": totals["branches"], "tags": totals["tags"],
             "pulls": totals["pulls"], "kept": totals["kept"], "gone": len(lost),
             "preserved": sum(1 for d in lost if d["kept"]),
+            # Entries in blocklist.txt: all of them, and by what they block
+            "blocked": len(rules), "blocked_repos": kinds["repos"], "blocked_owners": kinds["owners"],
+            "blocked_hosts": kinds["hosts"],
+            "hosts": len(hosts),   # git hosts the listed repos come from
         },
-        "size": {"code": num(sync, "size_bytes"), "attic": num(sync, "attic_bytes"),
+        "size": {"code": code, "attic": num(sync, "attic_bytes"),
                  "releases": rel_bytes, "release_files": files},
         "sync": {"last": sync.get("last_sync"), "next": sync.get("next_sync"), "run": run},
         "torrent": {"last": schedule.get("last_snapshot"), "next": schedule.get("next_after")},
@@ -518,6 +738,10 @@ def build(cfg):
         "busiest": busiest,
         "largest": largest,
         "hosts": [{"host": h, "repos": n} for h, n in sorted(hosts.items(), key=lambda kv: (-kv[1], kv[0]))],
+        "history": history,
+        # Repos by when their newest commit was made, and by size (those the sync measured)
+        "ages": group([now - newest[r][0] for r in mirrors if r in newest], AGES),
+        "sizes": group([b for b, _ in sizes if b], SIZES),
     }
 
 
@@ -527,6 +751,9 @@ def main():
         return 0
     try:
         cfg = config()
+        if not cfg["on"]:
+            log("off (STATS=0 in config.env): the page stays as it is")
+            return 0
         if not cfg["out"].parent.is_dir():
             log(f"no {cfg['out'].parent} yet: nothing to write the stats into")
             return 0
@@ -543,4 +770,6 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    with spin.spinner("Making the stats"):
+        code = main()
+    sys.exit(code)

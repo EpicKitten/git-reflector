@@ -68,6 +68,13 @@ set +u
 # shellcheck source=/dev/null
 . "$CONFIG"
 set -u
+# TREE=0 used to turn off the timeline and contributors too: a config.env from then, with no
+# lines for them, keeps them off
+if [ "${TREE:-1}" = 0 ]; then
+    for k in TIMELINE CONTRIBUTORS; do
+        [ -n "${!k+x}" ] || { printf -v "$k" 0; echo "$k=0" >> "$RUN/env.conf"; }
+    done
+fi
 DOMAIN=${DOMAIN:-localhost} SCHEME=${SCHEME:-http}
 MIRROR_ROOT=${MIRROR_ROOT:-/srv/git/mirrors} SNAPSHOT_ROOT=${SNAPSHOT_ROOT:-/srv/snapshots}
 TORRENT_ROOT=${TORRENT_ROOT:-/srv/www/torrents} TREE_ROOT=${TREE_ROOT:-/srv/www/tree}
@@ -91,15 +98,24 @@ install -d -m 2775 "$MIRROR_ROOT" "$SNAPSHOT_ROOT" "$TORRENT_ROOT" "$STATE_DIR" 
 for f in categories.txt milestones.txt news.txt; do
     [ -e "$ETC/$f" ] || install -m 664 "$SHARE/$f" "$ETC/"
 done
+# The links above cgit's pages: a header an earlier version installed (known by its
+# checksum, as in tools/install-tree.sh) is replaced; one edited by hand stays
+case "$(sha1sum 2>/dev/null < "$ETC/cgit-header.html" | cut -d' ' -f1)" in
+    14f9af553f4da6c4bb86ec0b9119ed180b8e4df3|084357e71e7852ac670274682450c2dde3857f83)
+        install -m 664 "$SHARE/cgit/header.html" "$ETC/cgit-header.html" ;;
+esac
 [ -e "$ETC/cgit-header.html" ] || install -m 664 "$SHARE/cgit/header.html" "$ETC/cgit-header.html"
-# Lets cgit and git-http-backend read the repos whoever owns them (copied-in mirrors)
-printf '[safe]\n\tdirectory = *\n' > "$ETC/www-gitconfig"
-install -m 664 "$SHARE/archive/index.html" "$SHARE/archive/archive.js" "$ARCHIVE_ROOT/"
+# Lets cgit and git-http-backend read the repos whoever owns them (copied-in mirrors),
+# and allows partial clones (--filter=blob:none only)
+bash "$SHARE/tools/www-gitconfig.sh" "$ETC/www-gitconfig"
+bash "$SHARE/tools/install-page.sh" 664 "$ARCHIVE_ROOT" "$SHARE/archive/index.html" "$SHARE/archive/archive.js"
 # The stats page; gitreflector-stats writes its data.json next to it
 install -d -m 2775 "$TREE_ROOT/stats"
-install -m 664 "$SHARE/stats/index.html" "$SHARE/stats/stats.js" "$SHARE/stats/stats.css" "$TREE_ROOT/stats/"
+bash "$SHARE/tools/install-page.sh" 664 "$TREE_ROOT/stats" "$SHARE/stats/index.html" "$SHARE/stats/stats.js" "$SHARE/stats/stats.css"
 for d in "" graph timeline contributors; do
     [ -e "$TREE_ROOT/$d/index.html" ] && continue
+    case $d in timeline) on=${TIMELINE:-1} ;; contributors) on=${CONTRIBUTORS:-1} ;; *) on=${TREE:-1} ;; esac
+    [ "$on" != 0 ] || continue
     install -d -m 2775 "$TREE_ROOT/$d"
     install -m 664 "$SHARE/tree/building.html" "$TREE_ROOT/$d/index.html"
 done
@@ -110,7 +126,7 @@ fi
 install -d -m 2775 /srv/www/home /srv/www/home/.well-known /srv/www/home/keybase
 "$SHARE/tools/render-homepage.sh" single "$SCHEME" /srv/www/home "$DOMAIN" >/dev/null
 # The blocklist: older lines get all the fields, and its public copy is written for /blocklist.txt
-# (and the list of trimmed repos for /moved.txt)
+# (and the list of trimmed repos for /moved.txt, and the repo list for /repos.txt and /repo_sources.txt)
 /usr/local/bin/gitreflector-admin block --migrate >/dev/null 2>&1 || log "WARN could not update the blocklist (gitreflector-admin block --migrate)"
 
 # --- cgit and nginx, filled in from the settings ------------------------------------
@@ -132,6 +148,9 @@ if [ "$SCHEME" = https ] && [[ "$hsts" =~ ^[0-9]+$ ]] && [ "$hsts" -gt 0 ]; then
 else
     echo "# no HSTS (SCHEME=$SCHEME, HSTS_MAX_AGE=$hsts)" > "$RUN/nginx/gitreflector-hsts.inc"
 fi
+# Crawlers turned away (BLOCK_CRAWLERS, BLOCK_AI_CRAWLERS; both off by default), and web
+# archives' let in anyway (ALLOW_ARCHIVE_CRAWLERS)
+"$SHARE/tools/crawlers-inc.sh" "${BLOCK_CRAWLERS:-0}" "${BLOCK_AI_CRAWLERS:-0}" "${ALLOW_ARCHIVE_CRAWLERS:-0}" > "$RUN/nginx/gitreflector-crawlers.inc"
 # The image is Debian: its paths for cgit and git-http-backend. Port 80 without root
 # (Docker allows it in the container's own network); no IPv6 listener, which fails where
 # the container has no IPv6; fcgiwrap's socket in /run/gitreflector
@@ -156,7 +175,7 @@ stop() {
 trap stop TERM INT
 
 rm -f "$RUN/fcgiwrap.socket"
-fcgiwrap -c "$(( $(nproc) > 4 ? 4 : $(nproc) ))" -s "unix:$RUN/fcgiwrap.socket" &
+fcgiwrap -c "$("$SHARE/tools/fcgiwrap-workers.sh" --count "${FCGI_WORKERS:-0}")" -s "unix:$RUN/fcgiwrap.socket" &
 pids+=($!)
 nginx -g 'daemon off;' &
 pids+=($!)

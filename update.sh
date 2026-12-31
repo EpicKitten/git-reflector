@@ -9,16 +9,24 @@
 #   update.sh --refresh  update, then refresh the whole site now: cgit's page cache is
 #                        emptied and a full run starts in the background (sync, archive,
 #                        and the tree view, timeline and contributors rebuilt from scratch)
+#   update.sh --ignore-anubis  go on when Anubis (ANUBIS=1) doesn't work; without it the
+#                        update stops there. Works with --refresh too. --auto never stops
+#                        halfway: it does the rest, then fails so the problem is noticed
 set -euo pipefail
 cd "$(dirname "$0")"
 [ "$(id -u)" -eq 0 ] || { echo "run as root: sudo ./update.sh"; exit 1; }
-auto=0 refresh=0
-case "${1:-}" in
-    --auto) auto=1 ;;
-    --refresh) refresh=1 ;;
-    "") ;;
-    *) echo "usage: $0 [--auto | --refresh]"; exit 2 ;;
-esac
+auto=0 refresh=0 anubis_errors=stop
+for arg in "$@"; do
+    case "$arg" in
+        --auto) auto=1 ;;
+        --refresh) refresh=1 ;;
+        --ignore-anubis) anubis_errors=ignore ;;
+        *) echo "usage: $0 [--auto | [--refresh] [--ignore-anubis]]"; exit 2 ;;
+    esac
+done
+# Unattended, stopping halfway would leave the last steps undone: the next hour finds
+# nothing new and doesn't try again
+[ "$auto" = 0 ] || anubis_errors=later
 if [ "$auto" = 1 ]; then
     AUTO_UPDATE=$( . /etc/gitreflector/config.env 2>/dev/null; echo "${AUTO_UPDATE:-0}")
     [ "$AUTO_UPDATE" = 1 ] || exit 0
@@ -41,7 +49,18 @@ fi
 owner=$(stat -c %U .)
 as_owner() { if [ "$owner" = root ]; then "$@"; else runuser -u "$owner" -- "$@"; fi; }
 
-if ! as_owner git fetch --quiet origin; then
+# shellcheck source=tools/progress.sh
+. tools/progress.sh
+progress_start
+[ "$auto" = 1 ] || echo "==> Checking the repository for a new version"
+# In a terminal git may ask for a password, and the progress line would draw over the
+# question: so it is first tried in a way that can't ask, and then without the line
+fetched=0
+if [ -n "$PROGRESS_PID" ]; then
+    GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="ssh -o BatchMode=yes" as_owner git fetch --quiet origin 2>/dev/null && fetched=1
+    progress_stop
+fi
+if [ "$fetched" = 0 ] && ! as_owner git fetch --quiet origin; then
     echo "could not fetch from $(as_owner git remote get-url origin) (network, or credentials for a private repo?)"
     exit 1
 fi
@@ -53,14 +72,15 @@ if [ "$(as_owner git rev-parse HEAD)" = "$(as_owner git rev-parse '@{u}')" ]; th
     [ "$auto" = 1 ] && exit 0
 fi
 
-# The doctor first (DOCTOR_BEFORE_UPDATE, on unless set to 0), so the log shows how the
-# server was doing before the update. It only reports: problems don't stop the update,
-# which may be what fixes them. Unattended, only warnings and problems are shown.
+# A quick doctor first (DOCTOR_BEFORE_UPDATE, on unless set to 0), so the log shows whether
+# the basic files and folders were in place before the update. It only reports: problems
+# don't stop the update, which may be what fixes them. Unattended, only warnings and
+# problems are shown. The full check (sudo gitreflector-doctor) can take minutes.
 doctor=$( . /etc/gitreflector/config.env 2>/dev/null; echo "${DOCTOR_BEFORE_UPDATE:-1}")
-if [ "$doctor" = 1 ] && [ -x /usr/local/bin/gitreflector-doctor ]; then
-    echo "==> Doctor, before updating (DOCTOR_BEFORE_UPDATE=0 in config.env turns this off)"
+if [ "$doctor" = 1 ] && grep -qs -- '--quick)' /usr/local/bin/gitreflector-doctor; then   # (one from before --quick is skipped)
+    echo "==> Quick doctor, before updating (DOCTOR_BEFORE_UPDATE=0 in config.env turns this off)"
     rc=0   # (set -e: a non-zero exit here must not end the update)
-    if [ "$auto" = 1 ]; then /usr/local/bin/gitreflector-doctor -q || rc=$?; else /usr/local/bin/gitreflector-doctor || rc=$?; fi
+    if [ "$auto" = 1 ]; then /usr/local/bin/gitreflector-doctor --quick -q || rc=$?; else /usr/local/bin/gitreflector-doctor --quick || rc=$?; fi
     [ "$rc" -eq 0 ] || echo "    the doctor found problems (above); updating anyway"
     echo
 fi
@@ -98,4 +118,4 @@ if [ "$current" = 0 ]; then
 fi
 # The new copy of the installer does the rest; with a tree view already built it only
 # refreshes its pages (gitreflector-tree --pages) instead of building
-REFRESH=$refresh exec tools/install-tree.sh
+REFRESH=$refresh ANUBIS_ERRORS=$anubis_errors exec tools/install-tree.sh

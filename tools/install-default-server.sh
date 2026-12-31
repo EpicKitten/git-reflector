@@ -36,6 +36,9 @@ fi
 dump=$(nginx -T 2>/dev/null) || { echo "ERROR: nginx -T failed; fix the current config first (nginx -t)"; exit 1; }
 if [ -f "$CONF" ] && [ -n "$old" ]; then printf '%s\n' "$old" > "$CONF"; fi
 trap - EXIT
+# shellcheck source=tools/progress.sh
+. "$(dirname "$0")/progress.sh"
+progress_start "Default server"
 grep -Eq '^[[:space:]]*include[[:space:]]+/etc/nginx/conf\.d/\*\.conf;' <<<"$dump" ||
     { echo "ERROR: nginx doesn't read /etc/nginx/conf.d/*.conf; add the catch-all by hand"; exit 1; }
 addrs=$(python3 -c '

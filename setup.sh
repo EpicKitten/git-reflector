@@ -27,8 +27,14 @@ if command -v selinuxenabled >/dev/null && selinuxenabled; then selinux=1; fi
 
 # A release too old for git-reflector stops here, before anything is installed
 tools/check-os.sh
+# In a terminal, a line under the output says what is running and for how long
+# shellcheck source=tools/progress.sh
+. tools/progress.sh
+progress_start
 echo "==> Installing packages${PKG:+ ($PKG)}"
-want=(git nginx fcgiwrap cgit mktorrent python3 curl ca-certificates)
+# pygments and markdown: cgit's file pages in colour, READMEs formatted on the about page;
+# bash-completion: Tab completes the commands' options (completions/gitreflector)
+want=(git nginx fcgiwrap cgit mktorrent python3 pygments markdown curl ca-certificates bash-completion)
 [ "$SEED_WITH_TRANSMISSION" = 1 ] && want+=(transmission)
 [ "$selinux" = 1 ] && want+=(semanage)
 if [ "${GITREFLECTOR_SKIP_PACKAGES:-0}" = 1 ]; then
@@ -121,17 +127,27 @@ echo "==> Config and scripts"
 install -d /etc/gitreflector
 install -m 644 config.env /etc/gitreflector/config.env
 [ -e "$REPO_LIST" ] || install -m 644 repos.txt "$REPO_LIST"
-# Lets the web user (cgit/git-http-backend) read repos owned by the gitreflector user
-printf '[safe]\n\tdirectory = *\n' > /etc/gitreflector/www-gitconfig
-install -m 755 bin/gitreflector-sync bin/gitreflector-github bin/gitreflector-torrent bin/gitreflector-tree bin/gitreflector-stats bin/gitreflector-publish bin/gitreflector-doctor bin/gitreflector-add bin/gitreflector-admin /usr/local/bin/
+# Lets the web user (cgit/git-http-backend) read repos owned by the gitreflector user,
+# and allows partial clones (--filter=blob:none only)
+bash tools/www-gitconfig.sh /etc/gitreflector/www-gitconfig
+# What the commands load: the progress lines they show in a terminal, and the saved issues' files
+install -d /usr/local/lib/gitreflector
+install -m 644 tools/progress.sh tools/gitreflector_progress.py tools/gitreflector_issues.py /usr/local/lib/gitreflector/
+install -m 755 bin/gitreflector-sync bin/gitreflector-github bin/gitreflector-torrent bin/gitreflector-tree bin/gitreflector-stats bin/gitreflector-publish bin/gitreflector-backup bin/gitreflector-doctor bin/gitreflector-add bin/gitreflector-admin bin/gitreflector-links /usr/local/bin/
+# Tab completion for the commands above, with help text
+tools/install-completion.sh
+# cgit's filters: file pages in colour, READMEs on the about page (/etc/cgitrc names them)
+install -m 755 cgit/gitreflector-highlight cgit/gitreflector-about cgit/gitreflector-commit /usr/local/lib/gitreflector/
 # The repo archive's page; gitreflector-github writes the data next to it
-install -m 644 archive/index.html archive/archive.js "$ARCHIVE_ROOT/"
+bash tools/install-page.sh 644 "$ARCHIVE_ROOT" archive/index.html archive/archive.js
 # The stats page (/stats/); gitreflector-stats writes its data next to it after each sync
 install -d -o gitreflector -g gitreflector -m 2775 "$TREE_ROOT/stats"
-install -m 644 stats/index.html stats/stats.js stats/stats.css "$TREE_ROOT/stats/"
-# Tree view pages; gitreflector-tree copies them into $TREE_ROOT with the data
-install -d /usr/local/share/gitreflector/tree
+bash tools/install-page.sh 644 "$TREE_ROOT/stats" stats/index.html stats/stats.js stats/stats.css
+# Tree view, timeline and contributors pages; gitreflector-tree copies them into $TREE_ROOT with the data
+install -d /usr/local/share/gitreflector/{tree,timeline,contributors}
 install -m 644 tree/* /usr/local/share/gitreflector/tree/
+install -m 644 timeline/* /usr/local/share/gitreflector/timeline/
+install -m 644 contributors/* /usr/local/share/gitreflector/contributors/
 # The repository's settings, with their comments: gitreflector-admin config reads them
 install -m 644 config.env /usr/local/share/gitreflector/config.env
 # The homepage and its renderer, for gitreflector-admin config to put a new page up
@@ -142,6 +158,8 @@ for f in categories.txt milestones.txt news.txt; do [ -e "/etc/gitreflector/$f" 
 # Until the first build finishes, every page shows "being built" instead of a 403/404
 for d in "" graph timeline contributors; do
     [ -e "$TREE_ROOT/$d/index.html" ] && continue
+    case $d in timeline) on=${TIMELINE:-1} ;; contributors) on=${CONTRIBUTORS:-1} ;; *) on=${TREE:-1} ;; esac
+    [ "$on" != 0 ] || continue
     install -d -o gitreflector -g gitreflector -m 2775 "$TREE_ROOT/$d"
     install -m 644 -o gitreflector -g gitreflector tree/building.html "$TREE_ROOT/$d/index.html"
 done
@@ -182,8 +200,8 @@ else
     tools/render-homepage.sh single "$SCHEME" /srv/www/home "$DOMAIN"
 fi
 install -d /etc/gitreflector
-# The public copies of the blocklist and of moved.txt, at /blocklist.txt and /moved.txt
-# (gitreflector-admin block and trim keep them current)
+# The public copies of the blocklist, moved.txt and the repo list, at /blocklist.txt,
+# /moved.txt and /repos.txt (gitreflector-admin block and trim keep them current)
 /usr/local/bin/gitreflector-admin block --migrate >/dev/null 2>&1 || true
 install -m 644 cgit/header.html /etc/gitreflector/cgit-header.html
 
@@ -305,6 +323,8 @@ subst systemd/gitreflector.service | sed "s|@SYSTEMCTL@|$SYSTEMCTL|g" > /etc/sys
 # TORRENT_EVERY_HOURS, each started by it
 subst systemd/gitreflector-publish.service > /etc/systemd/system/gitreflector-publish.service
 subst systemd/gitreflector-torrent.service > /etc/systemd/system/gitreflector-torrent.service
+# The restic backup, which the sync starts only with BACKUP=1 (off by default)
+install -m 644 systemd/gitreflector-backup.service /etc/systemd/system/gitreflector-backup.service
 # Runs before every sync and updates git-reflector from this checkout's repository
 sed "s|@CHECKOUT@|$(pwd)|g" systemd/gitreflector-update.service > /etc/systemd/system/gitreflector-update.service
 install -m 644 systemd/gitreflector.timer /etc/systemd/system/gitreflector.timer
@@ -313,7 +333,7 @@ systemctl enable --now gitreflector.timer
 
 # Headers, Cloudflare (BEHIND_CLOUDFLARE), and systemd sandboxing for the hourly job and
 # for fcgiwrap (taken out again if cgit stops answering with it)
-tools/install-security.sh || echo "!!  some hardening steps failed (above); the site still works"
+ANUBIS_ERRORS=ignore tools/install-security.sh || echo "!!  some hardening steps failed (above); the site still works"
 
 echo "==> Smoke test"
 code=$(curl -s -o /dev/null -w '%{http_code}' -H "Host: $DOMAIN" http://127.0.0.1/ || true)
@@ -324,10 +344,16 @@ else
     [ "$selinux" = 1 ] && echo "    If it's SELinux, run: sudo tools/selinux-fix.sh"
 fi
 
-extra=""
+extra="" split_step=""
 n=4
 if [ "$SEED_WITH_TRANSMISSION" = 1 ]; then
     extra+=$'\n'"  $n. Seeding: open port 51413 TCP+UDP (in any firewall in front of this server)."; n=$((n + 1))
+fi
+if [ ${#multi_sites[@]} -eq 0 ] && [[ "$DOMAIN" != git.* ]]; then
+    extra+=$'\n'"  $n. cgit on git.$DOMAIN (what onboard.sh sets up): point its DNS here too, then"
+    extra+=$'\n'"        certbot certonly --nginx --cert-name $DOMAIN -d $DOMAIN -d git.$DOMAIN --deploy-hook 'systemctl reload nginx'"
+    extra+=$'\n'"        sudo tools/split-domains.sh $DOMAIN"
+    split_step=$'\n'"        For cgit on git.$DOMAIN, do step $n instead of these."; n=$((n + 1))
 fi
 if [ "$selinux" = 1 ]; then
     extra+=$'\n'"  $n. After the first sync, check SELinux is happy:  sudo tools/selinux-fix.sh --check"
@@ -340,7 +366,7 @@ Done. Next steps:
      Follow it with:                      journalctl -fu gitreflector
      Check the install any time with:     gitreflector-doctor
   3. TLS:  $(pkg_hint certbot) && certbot --nginx --redirect -d $DOMAIN
-        then: sudo tools/install-default-server.sh   (so port 443 also ignores unknown names)
+        then: sudo tools/install-default-server.sh   (so port 443 also ignores unknown names)$split_step
      Behind Cloudflare instead: sudo tools/cloudflare.sh firewall on
         (only Cloudflare reaches ports 80 and 443, and nginx sees visitors' own addresses)$extra
 

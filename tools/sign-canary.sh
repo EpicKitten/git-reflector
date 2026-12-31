@@ -49,6 +49,9 @@ next=$(date -u -d "+$days days" +%Y-%m-%d 2>/dev/null || date -u -v+"${days}"d +
 
 proof=""
 if [ "$block" = 1 ]; then
+    # shellcheck source=tools/progress.sh
+    . "$(dirname "$0")/progress.sh"
+    progress_start "Fetching the latest Bitcoin block"
     for api in https://mempool.space/api https://blockstream.info/api; do
         hash=$(curl -fsS --max-time 15 "$api/blocks/tip/hash" 2>/dev/null) || continue
         height=$(curl -fsS --max-time 15 "$api/blocks/tip/height" 2>/dev/null) || continue
@@ -56,6 +59,7 @@ if [ "$block" = 1 ]; then
         proof="Latest Bitcoin block at signing: $height $hash"
         break
     done
+    progress_stop   # gpg may ask for a passphrase
     [ -n "$proof" ] || { echo "could not fetch the latest Bitcoin block (use --no-block to sign without it)"; exit 1; }
 fi
 

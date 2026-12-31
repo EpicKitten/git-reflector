@@ -40,6 +40,11 @@ if [[ -d $DEST && $(cd "$DEST" && pwd -P) == $(cd "$SRC" && pwd -P) ]]; then
   exit 2
 fi
 
+# In a terminal, a line under the output shows how far it is
+# shellcheck source=tools/progress.sh
+. "$(dirname "$0")/progress.sh"
+progress_start "Importing"
+
 isrepo() { as git -c safe.directory="*" -C "$1" rev-parse --is-bare-repository > /dev/null 2>&1; }
 
 as() { sudo -u "$USER_" "$@"; }
@@ -53,7 +58,7 @@ umask 0002
 if systemctl list-unit-files gitreflector.timer > /dev/null 2>&1 \
    && systemctl is-active --quiet gitreflector.timer; then
   systemctl stop gitreflector.timer
-  trap 'systemctl start gitreflector.timer' EXIT
+  trap 'systemctl start gitreflector.timer; progress_stop' EXIT
   while systemctl is-active --quiet gitreflector.service; do
     echo "waiting for the running git-reflector sync to finish..."; sleep 30
   done
@@ -73,8 +78,10 @@ as mkdir -p "$DEST"
 new=0 updated=0 failed=0
 LIVE_URLS=() GONE_URLS=()
 shopt -s nullglob
-for repo in "$SRC"/*/*.git; do
+repos=("$SRC"/*/*.git)
+for repo in "${repos[@]}"; do
   rel=${repo#"$SRC"/}
+  progress_step "Importing: $((new + updated + failed)) of ${#repos[@]} done, now $rel"
   D=$DEST/$rel
   url=${URL[$rel]:-https://github.com/${rel%.git}}
   if [[ ${STATE[$rel]:-live} == gone ]]; then
@@ -173,9 +180,9 @@ if [[ -n $REPO_LIST && -f $REPO_LIST ]]; then
   for u in "${GONE_URLS[@]}"; do GONE[$(norm "$u")]=1; done
   tmp=$(mktemp); commented=0 added=0
   while IFS= read -r line || [[ -n $line ]]; do
-    u=${line%%#*}; u=${u//[[:space:]]/}
+    u=${line%%#*}; u=${u%%[[:space:]]also=*}; u=${u//[[:space:]]/}   # the main address, not also=<extra source>
     if [[ -n $u && -n ${GONE[$(norm "$u")]:-} ]]; then
-      echo "# gone upstream, archived copy kept: $u" >> "$tmp"; commented=$((commented + 1))
+      echo "# gone upstream, archived copy kept: ${line%%#*}" >> "$tmp"; commented=$((commented + 1))
     else
       [[ -n $u ]] && LISTED[$(norm "$u")]=1
       printf '%s\n' "$line" >> "$tmp"
@@ -183,9 +190,12 @@ if [[ -n $REPO_LIST && -f $REPO_LIST ]]; then
   done < "$REPO_LIST"
   for u in "${LIVE_URLS[@]}"; do
     if [[ -z ${LISTED[$(norm "$u")]:-} ]]; then
+      # Say when, like gitreflector-add; the blank line below ends the group
+      (( added )) || echo "# added $(date -u +%F) with import-mirrors.sh" >> "$tmp"
       echo "$u" >> "$tmp"; LISTED[$(norm "$u")]=1; added=$((added + 1))
     fi
   done
+  (( added )) && echo >> "$tmp"
   cat "$tmp" > "$REPO_LIST"; rm -f "$tmp"
   echo "$REPO_LIST: $added added, $commented gone ones commented out (backup: $REPO_LIST.bak)"
 else
@@ -194,6 +204,7 @@ fi
 
 # Fedora/SELinux: label the tree so nginx can read it.
 if command -v restorecon > /dev/null; then
+  progress_step "Setting SELinux labels"
   restorecon -R "$DEST"
 fi
 
@@ -203,6 +214,7 @@ fi
 # it again), so they go too. .<repo>.git.broken-* folders are repos the sync set aside
 # and may hold work: those are kept and listed.
 if [[ $KEEP_SOURCE != 1 ]]; then
+  progress_step "Clearing up $SRC"
   find "$SRC" -mindepth 2 -maxdepth 2 -type d -name '.*.git.partial' -prune -exec rm -rf {} +
   find "$SRC" -mindepth 1 -maxdepth 1 -type d -empty -delete
   left=$(find "$SRC" -mindepth 2 -maxdepth 2 | sed "s|^$SRC/||")

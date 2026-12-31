@@ -1,7 +1,8 @@
 # /etc/nginx/gitreflector-tree.inc
 # The tree view (/tree/), built hourly by gitreflector-tree, the stats page (/stats/), the repo archive
 # (/archive/, saved by gitreflector-github), /.well-known/ and the warrant canary in it,
-# and the public blocklist (/blocklist.txt) and list of trimmed repos (/moved.txt).
+# and the public repo list (/repos.txt), the pages it comes from (/repo_sources.txt), blocklist (/blocklist.txt) and list of trimmed
+# repos (/moved.txt).
 # Included in each gitreflector server block, next to the /torrents/ location.
 
 location = /tree { return 301 /tree/; }
@@ -29,6 +30,8 @@ location ^~ /timeline/ {
     alias @TREE_ROOT@/timeline/;
     index index.html;
     charset utf-8;
+    gzip on;
+    gzip_types application/javascript text/css;
     add_header Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" always;
     add_header X-Content-Type-Options nosniff always;
     include /etc/nginx/gitreflector-hsts.inc;
@@ -38,6 +41,8 @@ location ^~ /contributors/ {
     alias @TREE_ROOT@/contributors/;
     index index.html;
     charset utf-8;
+    gzip on;
+    gzip_types application/javascript text/css;
     add_header Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" always;
     add_header X-Content-Type-Options nosniff always;
     include /etc/nginx/gitreflector-hsts.inc;
@@ -163,6 +168,30 @@ location = /.well-known/keybase.txt {
 location = /keybase.txt {
     root /srv/www/home;
     try_files /keybase/$host.txt /.well-known/keybase.txt @gitreflector_rest;
+    types { }
+    default_type text/plain;
+    charset utf-8;
+    add_header Cache-Control "no-cache" always;
+    add_header X-Content-Type-Options nosniff always;
+    include /etc/nginx/gitreflector-hsts.inc;
+}
+# Every repo this mirror follows: the addresses in REPO_LIST (/etc/gitreflector/repos.txt),
+# written by gitreflector-admin every hour. Plain text, never cached.
+location = /repos.txt {
+    root /srv/www/home;
+    try_files $uri @gitreflector_rest;
+    types { }
+    default_type text/plain;
+    charset utf-8;
+    add_header Cache-Control "no-cache" always;
+    add_header X-Content-Type-Options nosniff always;
+    include /etc/nginx/gitreflector-hsts.inc;
+}
+# The pages repos come from (REPO_SOURCES, and pages repos were added from by hand),
+# written with /repos.txt. Plain text, never cached.
+location = /repo_sources.txt {
+    root /srv/www/home;
+    try_files $uri @gitreflector_rest;
     types { }
     default_type text/plain;
     charset utf-8;

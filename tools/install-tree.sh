@@ -11,6 +11,8 @@
 #   repository before every sync (AUTO_UPDATE)
 # - warns when the system is older than git-reflector supports (tools/check-os.sh)
 # - lists wikis in cgit again where a short-lived version hid them (ignore=1)
+# - allows partial clones (git clone --filter=blob:none, no other filter) in
+#   /etc/gitreflector/www-gitconfig, adding only the settings it lacks (tools/www-gitconfig.sh)
 # - adds the stats page (/stats/): its page in TREE_ROOT/stats/, its nginx location and
 #   gitreflector-stats in the hourly run, after the tree build
 # - adds the repo archive (/archive/): gitreflector-github after the sync, its page,
@@ -19,6 +21,7 @@
 #   every domain shows the page this update writes
 # - one ReadWritePaths=/srv for the service when the mirrors and snapshots share /srv,
 #   so torrent snapshots are hard links, not full copies
+# - with several domains, sends the pages on git.<domain> to <domain> (tools/git-pages.sh)
 # - serves /.well-known/ from /srv/www/home/.well-known/ (missing files still go to
 #   cgit) and moves the warrant canary there
 # - builds the tree view once (NO_BUILD=1: leave it to the next sync); if it is
@@ -26,22 +29,37 @@
 # - answers requests for names it doesn't serve (such as the bare IP address) with
 #   nothing, and keeps that up to date with the ports nginx listens on
 #   (tools/install-default-server.sh)
+# - installs gitreflector-backup and its service: the restic backup, off unless BACKUP=1
 # - security headers and HSTS on every page, Cloudflare's addresses (BEHIND_CLOUDFLARE),
 #   and systemd sandboxing for the hourly job and fcgiwrap (tools/install-security.sh)
+# - git-reflector's look for cgit (phone layout, dark mode, times, line links, copy
+#   buttons), links in commit messages, the commit graph, names without email addresses,
+#   and real types for images on /plain/ pages: the settings /etc/cgitrc lacks
+# - cgit's header links: Home, Repo archive and Stats (a header edited by hand stays)
 # Backups are made first; if nginx rejects the new config, it is restored.
 set -euo pipefail
 cd "$(dirname "$0")/.."   # repo root
 [ "$(id -u)" -eq 0 ] || { echo "run as root"; exit 1; }
-for f in systemd/gitreflector-update.service tools/install-security.sh nginx/security.inc bin/gitreflector-tree bin/gitreflector-github nginx/tree.inc nginx/download.inc tools/nginx-well-known.py tools/install-default-server.sh tools/cgit-sites.sh nginx/home.inc archive/index.html stats/index.html stats/stats.js stats/stats.css bin/gitreflector-stats bin/gitreflector-publish web/index.html tools/render-homepage.sh; do
+for f in systemd/gitreflector-update.service tools/install-security.sh tools/fcgiwrap-workers.sh tools/crawlers-inc.sh tools/install-anubis.sh tools/nginx-anubis.py nginx/security.inc bin/gitreflector-tree bin/gitreflector-github nginx/tree.inc nginx/download.inc tools/nginx-well-known.py tools/install-default-server.sh tools/cgit-sites.sh tools/git-pages.sh cgit/header.html nginx/home.inc archive/index.html stats/index.html stats/stats.js stats/stats.css contributors/index.html contributors/contributors.js contributors/contributors.css timeline/index.html timeline/timeline.js tools/install-page.sh tools/progress.sh tools/gitreflector_progress.py tools/gitreflector_issues.py bin/gitreflector-stats bin/gitreflector-publish web/index.html tools/render-homepage.sh; do
     [ -f "$f" ] || { echo "ERROR: $f missing (run from the repo)"; exit 1; }
 done
-for f in systemd/gitreflector-publish.service systemd/gitreflector-torrent.service; do
+for f in systemd/gitreflector-publish.service systemd/gitreflector-torrent.service systemd/gitreflector-backup.service bin/gitreflector-backup; do
     [ -f "$f" ] || { echo "ERROR: $f missing (run from the repo)"; exit 1; }
 done
 CONFIG=/etc/gitreflector/config.env
 UNIT=/etc/systemd/system/gitreflector.service
 [ -f "$CONFIG" ] && [ -f "$UNIT" ] || { echo "ERROR: no git-reflector install found ($CONFIG, $UNIT)"; exit 1; }
 stamp=$(date +%Y%m%d-%H%M%S)
+# What to do when Anubis doesn't work (see tools/install-security.sh). Usually from
+# update.sh; an older one doesn't say, and unattended the update must not stop halfway.
+if [ -z "${ANUBIS_ERRORS:-}" ]; then
+    if [ -t 0 ]; then ANUBIS_ERRORS=stop; else ANUBIS_ERRORS=later; fi
+fi
+export ANUBIS_ERRORS
+# In a terminal, a line under the output says what is running and for how long
+# shellcheck source=tools/progress.sh
+. tools/progress.sh
+progress_start
 
 echo "==> Settings"
 cp -p "$CONFIG" "$CONFIG.bak-$stamp"
@@ -52,15 +70,38 @@ if ! command -v python3 >/dev/null; then
     . tools/distro.sh
     pkg_install python3
 fi
+# cgit's filters colour file pages (Pygments) and format READMEs (Python-Markdown).
+# Without them both are plain text, so a failed install doesn't stop the update.
+if ! python3 -c 'import pygments, markdown' 2>/dev/null; then
+    echo "    installing Pygments and Python-Markdown (cgit's file pages and READMEs)"
+    # shellcheck source=tools/distro.sh
+    . tools/distro.sh
+    pkg_install pygments markdown ||
+        echo "!!  could not install them (above); cgit shows files and READMEs as plain text until they are: $(pkg_hint pygments markdown)"
+fi
+# TREE=0 used to turn off the timeline and contributors too. They have switches of their
+# own now: an install that had them off keeps them off.
+if [ "$( (. "$CONFIG" >/dev/null 2>&1; printf '%s' "${TREE:-1}") )" = 0 ]; then
+    for k in TIMELINE CONTRIBUTORS; do
+        grep -q "^#\{0,1\}$k=" "$CONFIG" || printf '\n%s=0\n' "$k" >> "$CONFIG"
+    done
+fi
 # Every setting the repository's config.env has and this one lacks (new since it was
 # written), with its comment and default value; values already there, even empty or
 # commented out, are never changed. Settings new to config.env reach every server this way.
+# It also lays the file out in the repository's order, under the current comments (the
+# file as it was is kept as config.env.old-<UTC time>; the 5 newest are kept).
 if ! GITREFLECTOR_CONFIG="$CONFIG" GITREFLECTOR_CONFIG_EXAMPLE="$PWD/config.env" \
         python3 bin/gitreflector-admin config --fill 2>&1 | sed 's/^/    /'; then
     echo "!!  could not add the new settings to $CONFIG; updating anyway (gitreflector-admin config lists them)"
 fi
 # shellcheck source=/dev/null
 . "$CONFIG"
+# Partial clones (--filter=blob:none) for cgit's git-http-backend: only settings the file
+# lacks are added, so any changed by hand stay as they are
+if ! bash tools/www-gitconfig.sh /etc/gitreflector/www-gitconfig; then
+    echo "!!  could not update /etc/gitreflector/www-gitconfig; clones work, but not partial ones"
+fi
 
 echo "==> Scripts and pages"
 # Too old a system (or its git and Python) only gets a warning here: the server is running
@@ -72,9 +113,23 @@ for mode in "" --tools; do
         break
     fi
 done
-install -m 755 bin/gitreflector-sync bin/gitreflector-github bin/gitreflector-torrent bin/gitreflector-tree bin/gitreflector-stats bin/gitreflector-publish bin/gitreflector-doctor bin/gitreflector-add bin/gitreflector-admin /usr/local/bin/
-install -d /usr/local/share/gitreflector/tree
+# What the commands load (the progress lines they show in a terminal, and the saved issues'
+# files): first, so they are there for the new commands
+install -d /usr/local/lib/gitreflector
+install -m 644 tools/progress.sh tools/gitreflector_progress.py tools/gitreflector_issues.py /usr/local/lib/gitreflector/
+install -m 755 bin/gitreflector-sync bin/gitreflector-github bin/gitreflector-torrent bin/gitreflector-tree bin/gitreflector-stats bin/gitreflector-publish bin/gitreflector-backup bin/gitreflector-doctor bin/gitreflector-add bin/gitreflector-admin bin/gitreflector-links /usr/local/bin/
+# Tab completion for the commands above, with help text. Nothing needs it to work, so a
+# failure doesn't stop the update.
+tools/install-completion.sh || echo "!!  could not install tab completion (above); updating anyway"
+# cgit's filters: file pages in colour, READMEs on the about page, links in commit
+# messages (/etc/cgitrc names them)
+install -m 755 cgit/gitreflector-highlight cgit/gitreflector-about cgit/gitreflector-commit /usr/local/lib/gitreflector/
+install -d /usr/local/share/gitreflector/{tree,timeline,contributors}
 install -m 644 tree/* /usr/local/share/gitreflector/tree/
+install -m 644 timeline/* /usr/local/share/gitreflector/timeline/
+# The timeline's files were in tree/ before
+rm -f /usr/local/share/gitreflector/tree/timeline.{html,js}
+install -m 644 contributors/* /usr/local/share/gitreflector/contributors/
 # The repository's settings, with their comments: gitreflector-admin config reads them
 install -m 644 config.env /usr/local/share/gitreflector/config.env
 # The homepage and its renderer, for gitreflector-admin config to put a new page up
@@ -83,13 +138,15 @@ install -m 755 tools/render-homepage.sh /usr/local/share/gitreflector/tools/
 install -m 644 web/index.html web/index-multi.html /usr/local/share/gitreflector/web/
 for f in categories.txt milestones.txt news.txt; do [ -e "/etc/gitreflector/$f" ] || install -m 644 "$f" /etc/gitreflector/; done
 install -d -o gitreflector -g gitreflector -m 2775 "$TREE_ROOT" "$ARCHIVE_ROOT"
-install -m 644 archive/index.html archive/archive.js "$ARCHIVE_ROOT/"
+bash tools/install-page.sh 644 "$ARCHIVE_ROOT" archive/index.html archive/archive.js
 # The stats page; gitreflector-stats writes its data.json next to it after each sync
 install -d -o gitreflector -g gitreflector -m 2775 "$TREE_ROOT/stats"
-install -m 644 stats/index.html stats/stats.js stats/stats.css "$TREE_ROOT/stats/"
+bash tools/install-page.sh 644 "$TREE_ROOT/stats" stats/index.html stats/stats.js stats/stats.css
 # Until the first build finishes, every page shows "being built" instead of a 403/404
 for d in "" graph timeline contributors; do
     [ -e "$TREE_ROOT/$d/index.html" ] && continue
+    case $d in timeline) on=${TIMELINE:-1} ;; contributors) on=${CONTRIBUTORS:-1} ;; *) on=${TREE:-1} ;; esac
+    [ "$on" != 0 ] || continue
     install -d -o gitreflector -g gitreflector -m 2775 "$TREE_ROOT/$d"
     install -m 644 -o gitreflector -g gitreflector tree/building.html "$TREE_ROOT/$d/index.html"
 done
@@ -174,7 +231,8 @@ done
 systemctl reload nginx
 # The blocklist: older lines (only an entry) get all the fields (site, owner, repo, address,
 # category, time, comment; the old file is kept as blocklist.txt.bak), and its public copy
-# is written for /blocklist.txt, with the list of trimmed repos for /moved.txt
+# is written for /blocklist.txt, with the list of trimmed repos for /moved.txt and the
+# repo list for /repos.txt
 if out=$(/usr/local/bin/gitreflector-admin block --migrate 2>&1); then
     [ -n "$out" ] && printf '    %s\n' "$out"
 else
@@ -193,6 +251,8 @@ if [ -f /etc/nginx/gitreflector-common.inc ] && [ -f "$MULTI_CONF" ]; then
     mapfile -t sites < <(sed -n 's/^[[:space:]]*server_name[[:space:]]\+\([^;]*\);.*/\1/p' "$MULTI_CONF" |
                          tr ' ' '\n' | grep -E '^[A-Za-z0-9.-]+$' | grep -v '^git\.' | awk '!seen[$0]++')
     tools/render-homepage.sh multi "${SCHEME:-https}" /srv/www/home "${sites[@]}"
+    # git.<domain> is cgit's alone: the tree view, stats and other pages are on <domain>
+    [ ${#sites[@]} -eq 0 ] || tools/git-pages.sh "${sites[@]}" || echo "!!  the pages stay on git.<domain> too (above); the site still works"
     if grep -q 'try_files /index.html =404;' "$MULTI_CONF"; then
         cp -p "$MULTI_CONF" "$MULTI_CONF.bak-home-$stamp"
         sed -i 's|try_files /index.html =404;|try_files /index-$host.html /index.html =404;|' "$MULTI_CONF"
@@ -250,11 +310,56 @@ if [ -f "$CGITRC" ]; then
         wikis=$((wikis + 1))
     done
     if [ "$wikis" -gt 0 ]; then changed=1; echo "    wikis: $wikis listed in cgit again"; fi
+    # File pages in colour and READMEs on the about page. Settings the operator made stay;
+    # each missing one goes before scan-path, which only sees what comes before it.
+    add=()
+    grep -q '^source-filter=' "$CGITRC" || add+=("source-filter=/usr/local/lib/gitreflector/gitreflector-highlight")
+    grep -q '^about-filter=' "$CGITRC" || add+=("about-filter=/usr/local/lib/gitreflector/gitreflector-about")
+    grep -q '^readme=' "$CGITRC" ||
+        add+=(readme=:README.md readme=:readme.md readme=:Readme.md readme=:README.markdown readme=:README readme=:README.txt readme=:README.rst)
+    [ ${#add[@]} -eq 0 ] || echo "    file pages in colour, READMEs on each repo's about page"
+    # Links in commit messages, the commit graph in the log, names without email addresses,
+    # real types for images and PDFs on /plain/ pages, and git-reflector's look (a file
+    # gitreflector-tree writes into the tree view's folder). Each only when /etc/cgitrc
+    # has no such line: one the operator set, or commented out, stays as it is.
+    more=()
+    grep -q '^#\{0,1\}commit-filter=' "$CGITRC" || more+=("commit-filter=/usr/local/lib/gitreflector/gitreflector-commit")
+    grep -q '^#\{0,1\}enable-commit-graph=' "$CGITRC" || more+=("enable-commit-graph=1")
+    grep -q '^#\{0,1\}noplainemail=' "$CGITRC" || more+=("noplainemail=1")
+    grep -q '^#\{0,1\}mimetype-file=' "$CGITRC" || more+=("mimetype-file=/etc/mime.types")
+    grep -q '^#\{0,1\}head-include=' "$CGITRC" || more+=("head-include=${TREE_ROOT:-/srv/www/tree}/.cgit-head.html")
+    if [ ${#more[@]} -gt 0 ]; then
+        add+=("${more[@]}")
+        echo "    cgit: $(printf '%s ' "${more[@]%%=*}")added (git-reflector's look shows after the tree view's pages are written)"
+    fi
+    if grep -q '^head-include=' "$CGITRC" && ! grep -qxF "head-include=${TREE_ROOT:-/srv/www/tree}/.cgit-head.html" "$CGITRC"; then
+        echo "    cgit: keeping your own head-include; git-reflector's look for cgit is in ${TREE_ROOT:-/srv/www/tree}/.cgit-head.html"
+    fi
+    if [ ${#add[@]} -gt 0 ]; then
+        printf '%s\n' "${add[@]}" > "$CGITRC.add-$stamp"
+        awk -v f="$CGITRC.add-$stamp" '
+            !done && /^scan-path=/ { while ((getline l < f) > 0) print l; done = 1 }
+            { print }
+            END { if (!done) while ((getline l < f) > 0) print l }' "$CGITRC" > "$CGITRC.new-$stamp" &&
+            cat "$CGITRC.new-$stamp" > "$CGITRC"
+        rm -f "$CGITRC.add-$stamp" "$CGITRC.new-$stamp"
+        changed=1
+    fi
     count_inc="include=${TORRENT_ROOT:-/srv/www/torrents}/.cgit-count.conf"
     if ! grep -qxF "$count_inc" "$CGITRC"; then
         if grep -q '^root-desc=' "$CGITRC"; then sed -i "/^root-desc=/a $count_inc" "$CGITRC"
         else sed -i "1i $count_inc" "$CGITRC"; fi
         changed=1; echo "    subtitle: number of repos added (after the next sync)"
+    fi
+    # The links above cgit's pages: the header an earlier version installed (known by its
+    # checksum) is replaced; one edited by hand stays
+    header=/etc/gitreflector/cgit-header.html
+    if [ -f "$header" ]; then
+        case "$(sha1sum < "$header" | cut -d' ' -f1)" in
+            14f9af553f4da6c4bb86ec0b9119ed180b8e4df3|084357e71e7852ac670274682450c2dde3857f83)
+                install -m 644 cgit/header.html "$header"
+                changed=1; echo "    header links: Home, Repo archive and Stats" ;;
+        esac
     fi
     # Several domains: each git.<domain> keeps its own title, Home link and logo link
     # (tools/cgit-sites.sh, as split-domains.sh set it up), also when something wrote the
@@ -407,10 +512,24 @@ sed "s|^ReadWritePaths=.*|ReadWritePaths=$rw|" systemd/gitreflector-publish.serv
 [ -f /etc/systemd/system/gitreflector-torrent.service ] ||
     echo "    the torrent now has a service of its own (gitreflector-torrent.service): the tree view and stats no longer wait for it"
 sed "s|^ReadWritePaths=.*|ReadWritePaths=$rw|" systemd/gitreflector-torrent.service > /etc/systemd/system/gitreflector-torrent.service
+# The restic backup, which the sync starts only with BACKUP=1 (off by default)
+install -m 644 systemd/gitreflector-backup.service /etc/systemd/system/gitreflector-backup.service
 systemctl daemon-reload
 
 # Headers on every page, HSTS, Cloudflare's addresses, and systemd sandboxing
-tools/install-security.sh || echo "!!  some hardening steps failed (above); the site still works"
+anubis_failed=0 rc=0
+tools/install-security.sh || rc=$?
+if [ "$rc" = 3 ]; then   # Anubis (ANUBIS=1) has a problem; ANUBIS_ERRORS, from update.sh
+    if [ "$ANUBIS_ERRORS" != later ]; then
+        echo
+        echo "The update stopped before its last steps. Fix Anubis and run it again, or go on without"
+        echo "fixing it: sudo ./update.sh --ignore-anubis (with --refresh too, if you used it)"
+        exit 1
+    fi
+    anubis_failed=1
+elif [ "$rc" != 0 ]; then
+    echo "!!  some hardening steps failed (above); the site still works"
+fi
 
 if [ "${REFRESH:-0}" = 1 ]; then
     # update.sh --refresh: everything shown is made again, now
@@ -452,6 +571,9 @@ elif [ -f "$TREE_ROOT/data/meta.json" ]; then
     sudo -u gitreflector /usr/local/bin/gitreflector-tree --pages || true
     echo
     echo "Done."
+elif [ "${TREE:-1}" = 0 ] && [ "${TIMELINE:-1}" = 0 ] && [ "${CONTRIBUTORS:-1}" = 0 ]; then
+    echo
+    echo "Done. The tree view, timeline and contributors are off in config.env."
 elif [ "${NO_BUILD:-0}" = 1 ]; then
     echo
     echo "Done. The tree view is built after the next sync (the pages say so until then)."
@@ -471,3 +593,8 @@ Optional: sort projects into categories in /etc/gitreflector/categories.txt, add
 dates to /etc/gitreflector/milestones.txt and news to /etc/gitreflector/news.txt;
 all are picked up at the next build.
 EOF
+if [ "$anubis_failed" = 1 ]; then
+    echo
+    echo "!!  everything else is updated, but Anubis has a problem (above)"
+    exit 1
+fi
