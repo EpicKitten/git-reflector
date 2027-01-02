@@ -413,7 +413,7 @@ _gitreflector() {
             _gr_add --pages "only refresh the pages and scripts"
             _gr_add --sections "only regroup cgit by categories.txt"
             _gr_add --news "only put news.txt on the pages"
-            _gr_add --cgit "only cgit's groups, Idle dates and extra sources"
+            _gr_add --cgit "only cgit's groups, Idle dates, extra sources, links and files"
             _gr_add --help "what it builds, and from what" ;;
         gitreflector-github)
             _gr_add --help "what it saves, and where"

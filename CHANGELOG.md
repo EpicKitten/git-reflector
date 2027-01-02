@@ -9,6 +9,17 @@ something from its operator. Settings are explained in the
 [README](README.md#settings). Every update adds the ones your `config.env` lacks, and
 never changes a value already there.
 
+## 2027-01-01
+
+### Added
+- cgit: a "links" tab on every repo, with the web addresses in its files by kind: chats, social
+  media, donations, websites, code, downloads and images.
+- cgit: a "strings" tab on every repo, with the readable text in its programs, its binary files
+  or every file: all of it or only unique text, host names, IP addresses, web addresses or
+  your own pattern.
+- **Check:** the lists these two tabs need are made after the next syncs, which take up to
+  5 minutes longer until every repo has them.
+
 ## 2026-12-31
 
 ### Added

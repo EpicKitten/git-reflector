@@ -176,6 +176,39 @@ div#cgit .gr-refs { line-height: 1.9; }
 div#cgit .gr-refs a { display: inline-block; max-width: 100%; box-sizing: border-box; overflow-wrap: anywhere; line-height: 1.45;
   margin: 0; text-decoration: none; }
 
+/* The links tab: the web addresses in a repo's files, by kind (cgit.js) */
+div#cgit .gr-links p { color: var(--dim); margin: .3em 0; max-width: 60em; }
+div#cgit .gr-links .gr-kinds { margin: .8em 0; line-height: 1.9; }
+div#cgit .gr-links .gr-kinds span { display: inline-block; margin-right: 1.2em; }
+div#cgit .gr-links summary { font-size: 15px; font-weight: bold; cursor: pointer; padding: .3em 0; }
+div#cgit .gr-links summary span { color: var(--dim); font-weight: normal; }
+div#cgit .gr-links ul { list-style: none; margin: 0 0 1em; padding: 0; }
+div#cgit .gr-links li { padding: 3px 6px; overflow-wrap: anywhere; }
+div#cgit .gr-links li:nth-child(even) { background: var(--panel); }
+div#cgit .gr-links .gr-where { color: var(--dim); font-size: 12px; margin-left: .5em; }
+div#cgit .gr-links .gr-where a { color: var(--dim); }
+
+/* The strings tab: the readable text in a repo's files (cgit-strings.js) */
+div#cgit .gr-strings p { color: var(--dim); margin: .3em 0; max-width: 60em; }
+div#cgit .gr-strings .gr-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin: .8em 0; }
+div#cgit .gr-strings .gr-row[hidden] { display: none; }
+div#cgit .gr-strings label { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; }
+div#cgit .gr-strings label[hidden] { display: none; }
+div#cgit .gr-strings select { min-width: 0; max-width: 24em; }
+div#cgit .gr-strings .gr-pattern { flex: 0 1 32em; min-width: 0; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+div#cgit .gr-strings .gr-min { width: 4.5em; }
+div#cgit .gr-strings button:not(.gr-copy) { font: inherit; font-size: 12px; color: var(--accent); background: transparent; cursor: pointer;
+  border: 1px solid var(--accent); border-radius: 6px; padding: 3px 12px; }
+div#cgit .gr-strings button:not(.gr-copy):hover { background: var(--hover); }
+div#cgit .gr-strings button:disabled { opacity: .5; cursor: default; }
+div#cgit .gr-strings .gr-status { color: var(--text); }
+div#cgit .gr-strings ol { list-style: none; margin: .5em 0 1em; padding: 0; }
+div#cgit .gr-strings li { padding: 3px 6px; overflow-wrap: anywhere; }
+div#cgit .gr-strings li:nth-child(even) { background: var(--panel); }
+div#cgit .gr-strings li code { white-space: pre-wrap; }
+div#cgit .gr-strings .gr-where, div#cgit .gr-strings .gr-where a { color: var(--dim); font-size: 12px; }
+div#cgit .gr-strings .gr-where { margin-left: .5em; }
+
 /* Phones and narrow windows: tables scroll sideways instead of making the page wider,
    and the header and tabs wrap */
 @media (max-width: 700px) {

@@ -12,9 +12,9 @@
                                # next build
   gitreflector-tree --news     # only put news.txt on the pages, over the last build's data
                                # (gitreflector-admin news import runs it)
-  gitreflector-tree --cgit     # only cgit's groups, Idle dates and extra sources: quick, run by
-                               # gitreflector.service right after each sync, so cgit is up
-                               # to date every hour however long the tree view takes
+  gitreflector-tree --cgit     # only cgit's groups, Idle dates, extra sources, links and files:
+                               # quick, run by gitreflector.service right after each sync, so
+                               # cgit is up to date every hour however long the tree view takes
 
 Writes static pages plus data files to TREE_ROOT (default /srv/www/tree). Three
 separate sites share that one build and its data (/tree/data/):
@@ -100,6 +100,7 @@ OFF = "off (TREE, TIMELINE and CONTRIBUTORS are all 0 in config.env)"
 LINKS = {"/tree": "/tree/graph/", "/contributors": "/contributors/", "/timeline": "/timeline/"}
 SITES = ("/tree/", "/timeline/", "/contributors/")
 ASSETS = ("app.js", "common.js", "static.js", "tree.js", "timeline/timeline.js", "style.css", "cgit.js", "cgit.css",
+          "cgit-strings.js", "cgit-strings-worker.js",
           "contributors/contributors.js", "contributors/contributors.css")
 # Scripts and styles only one part uses: not written while it is off, so its page stays as it was
 OWN_ASSETS = {"app.js": "tree", "tree.js": "tree", "timeline/timeline.js": "timeline",
@@ -112,6 +113,68 @@ CGIT_HEAD = ".cgit-head.html"
 CGIT_SOURCES = "cgit-sources.json"
 SOURCE_REF = re.compile(r"refs/sources/([^/]+/[^/]+/.+?)/(heads|tags|pull|archive)/(.+)")
 SOURCE_LIST = 30   # at most this many branches, and tags, of one source are listed
+# The web addresses in each repo's files, for the links tab: a file per repo in this folder
+CGIT_LINKS = "cgit-links"
+LINKS_VERSION = 1    # changes when the files gain something new, so every repo is read again
+LINK_LIST = 1000     # at most this many links of one kind are listed for a repo
+LINKS_MAX = 50_000   # and at most this many different ones are looked at
+# The files of each repo and their sizes, for the strings tab, in the same way. At most this many
+# binary files, and text files, of one repo are listed
+CGIT_FILES = "cgit-files"
+FILES_VERSION, FILE_LIST = 1, 5000
+# Built programs and libraries, which come first in that list (as in tree/cgit-strings.js)
+PROGRAM = re.compile(r"\.(exe|dll|asi|sys|scr|ocx|drv|efi|so(\.\d+)*|dylib|a|lib|o|obj|node|pyd|elf|bin|msi|jar|class|dex|apk|wasm|"
+                     r"appimage|luac|pyc)$|(^|/)[^./]+$", re.I)
+# Seconds one run reads repos for (the next run carries on with the rest), and seconds for one repo
+LINKS_FOR, LINKS_STALL = 300, 60
+# What git grep looks for: a full address, or a chat invite written without its https://. The
+# characters are those an address may have, so it ends at a quote, a bracket or a Chinese comma.
+# A { right after it means it is a template that code fills in.
+LINK_CHARS = r"[A-Za-z0-9._~:/?#@!$&()*+,;=%-]+"
+LINK_GREP = (rf"\b(https?|ircs?)://{LINK_CHARS}\{{?|"
+             rf"\b(discord\.gg|discord(app)?\.com/invite|fluxer\.gg|t\.me|matrix\.to)/{LINK_CHARS}\{{?")
+LINK_LINE = re.compile(rb"[^:\0]+:([^\0]+)\0(\d+)[:\0](.+)", re.S)
+# Lists of packages that tools write: thousands of addresses nobody put there by hand
+LOCK_FILES = ("package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lock", "Cargo.lock", "go.sum",
+              "poetry.lock", "uv.lock", "Pipfile.lock", "composer.lock", "Gemfile.lock", "flake.lock", "packages.lock.json")
+# Folders with copies of other projects' code: their links come last
+VENDORED = re.compile(r"(^|/)([\w.-]*vendor(ed)?|node_modules|third[_-]?party|externals?|deps|submodules|site-packages)/", re.I)
+# Not places to visit: names of file formats that look like addresses
+NOT_LINKS = re.compile(r"(www\.)?w3\.org/(\d{4}/|TR/(REC-)?(x?html|svg|xslt|xml))|schemas?\.[^/]+/|ns\.adobe\.com/|"
+                       r"purl\.org/|xmlns\.com/|[^/]+/DTDs?/|[^/]*(inkscape|sodipodi)[^/]*/(namespaces|DTD)", re.I)
+# Addresses on the reader's own computer or network, and ones that only stand for another
+NO_SITE = re.compile(r"(.+\.)?(example(\.(com|org|net))?|localhost|local|lan|internal|test|invalid|localdomain)|"
+                     r"(0|10|127|169\.254|192\.168|172\.(1[6-9]|2\d|3[01]))\.[\d.]+", re.I)
+# Ones that let whoever has them in: in the repo for all to see, but not to be pointed out
+SECRET_LINKS = re.compile(r"discord(app)?\.com/api/(v\d+/)?webhooks/|hooks\.slack\.com/|api\.telegram\.org/(file/)?bot\d|"
+                          r"[?&](\w*token|\w*secret|\w*password|passwd|pwd|\w*api_?key|key|sig|signature|auth)=.", re.I)
+# The kinds, in the order the page shows them. The first that fits an address is its kind:
+# sites (a name covers its subdomains), then a pattern for the whole address without https://
+LINK_KINDS = (
+    ("chat", "discord.gg discord.com discordapp.com fluxer.gg fluxer.app t.me telegram.me telegram.org matrix.to "
+             "revolt.chat rvlt.gg stt.gg stoat.chat guilded.gg signal.group signal.me chat.whatsapp.com wa.me whatsapp.com "
+             "slack.com zulipchat.com gitter.im libera.chat qm.qq.com jq.qq.com teamspeak.com", r"(?!)"),
+    ("donate", "ko-fi.com patreon.com paypal.com paypal.me buymeacoffee.com opencollective.com liberapay.com boosty.to "
+               "donationalerts.com streamlabs.com afdian.com afdian.net gofundme.com", r"github\.com/sponsors/"),
+    ("image", "shields.io badgen.net badge.fury.io imgur.com user-images.githubusercontent.com camo.githubusercontent.com "
+              "avatars.githubusercontent.com star-history.com contrib.rocks",
+     r"[^?#]*\.(png|jpe?g|gif|svg|webp|avif|ico|bmp)([?#].*)?|github\.com/user-attachments/"),
+    ("social", "x.com twitter.com youtube.com youtu.be twitch.tv reddit.com redd.it bsky.app facebook.com instagram.com "
+               "threads.net threads.com tiktok.com kick.com rumble.com odysee.com vimeo.com bilibili.com b23.tv vk.com "
+               "linkedin.com mastodon.social weibo.com tumblr.com pinterest.com douyin.com xiaohongshu.com",
+     r"[^/]+/@[\w.]+/?"),
+    ("download", "npmjs.com npmjs.org pypi.org pythonhosted.org crates.io nuget.org rubygems.org packagist.org "
+                 "hub.docker.com ghcr.io quay.io flathub.org aur.archlinux.org mega.nz mega.io mediafire.com gofile.io "
+                 "pixeldrain.com drive.google.com dropbox.com 1drv.ms catbox.moe wetransfer.com anonfiles.com "
+                 "sourceforge.net nexusmods.com moddb.com gamebanana.com files.fm buzzheavier.com workupload.com",
+     r"[^?#]*/(releases/download/|releases/latest|releases/?$|archive/refs/)|"
+     r"[^?#]*/[^?#]*\.(zip|7z|rar|exe|msi|dmg|pkg|deb|rpm|apk|appimage|jar|iso|tgz|(tar\.)?(gz|xz|bz2|zst))([?#].*)?"),
+    ("code", "github.com githubusercontent.com gitlab.com codeberg.org bitbucket.org sr.ht gitee.com gitea.com "
+             "notabug.org disroot.org sourcehut.org launchpad.net savannah.gnu.org gitflic.ru gitverse.ru radicle.xyz",
+     r"(git|gitea|forgejo|gitlab|code|cgit|gist)\.[^/]+(/|$)"),
+    ("web", "", r""),
+)
+LINK_KINDS = tuple((kind, frozenset(sites.split()), re.compile(pattern, re.I)) for kind, sites, pattern in LINK_KINDS)
 # owner/repo. Owners may have _ and . too: GitHub names cannot, but other git hosts allow them.
 REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}/[A-Za-z0-9._-]{1,100}")
 OTHER = {"key": "other", "label": "Other", "icon": "\U0001f4e6"}
@@ -700,9 +763,9 @@ def regroup(cfg):
 
 def cgit_only(cfg):
     """What cgit shows from this script, without the tree view: each repo's group (from
-    categories.txt and the last build's automatic placements), its Idle date and the list of
-    what its extra sources have. One quick
-    git call per mirror, so the sync's service runs it as soon as the mirrors are fetched;
+    categories.txt and the last build's automatic placements), its Idle date, the list of
+    what its extra sources have, the links in its files and the files themselves. One or two quick git calls per
+    mirror (and a few minutes at most to read those that changed), so the sync's service runs it as soon as the mirrors are fetched;
     the tree view, which can take hours, follows in the publish run."""
     start = time.time()
     mirrors = find_mirrors(cfg["mirrors"])
@@ -710,6 +773,7 @@ def cgit_only(cfg):
     cgit_sections(mirrors, sections, every)
     cgit_ages(mirrors)
     cgit_sources(cfg, mirrors)
+    cgit_lists(cfg, mirrors)
     log(f"cgit: groups and Idle dates of {len(mirrors)} repos up to date in {time.time() - start:.0f}s")
     return 0
 
@@ -793,6 +857,214 @@ def cgit_sources(cfg, mirrors):
     os.chmod(tmp, 0o644)
     os.replace(tmp, f)
     log(f"cgit: extra sources of {listed} {'repo' if listed == 1 else 'repos'} listed, and when each source was checked")
+
+
+def link_kind(host, rest):
+    """The kind of an address (LINK_KINDS), from its site and the address without https://."""
+    parts = host.split(".")
+    names = {".".join(parts[i:]) for i in range(len(parts))}
+    return next(kind for kind, sites, pattern in LINK_KINDS if names & sites or pattern.match(rest))
+
+
+def clean_link(raw):
+    """(address, site, address without https://, for comparing) for what git grep found, or
+    None when it isn't a link to show."""
+    if raw.endswith("{") or re.search(r"\$(\w|\(|$)|%(?![0-9A-Fa-f]{2})", raw):
+        return None   # a template: code puts the rest in
+    # What follows an address in a sentence, or in Markdown, isn't part of it
+    while True:
+        cut = raw.rstrip(".,;:!?*_~&$=")
+        if cut.endswith(")") and cut.count(")") > cut.count("("):
+            cut = cut[:-1]
+        elif cut.endswith("("):
+            cut = cut[:-1]
+        if cut == raw:
+            break
+        raw = cut
+    # ...](https://a.example)](https://b.example): a bracket closed in the middle ends it too
+    depth = 0
+    for i, c in enumerate(raw):
+        depth += (c == "(") - (c == ")")
+        if depth < 0:
+            return clean_link(raw[:i])
+    if "://" not in raw:
+        raw = "https://" + raw
+    if len(raw) > 1000:
+        return None
+    try:
+        u = urlsplit(raw)
+        host = (u.hostname or "").lower().rstrip(".")
+        u.port   # not a number: ValueError
+    except ValueError:
+        return None
+    rest = raw.split("://", 1)[1]
+    # No names or passwords (https://me:secret@host), and no email addresses anywhere
+    if not re.fullmatch(r"[a-z0-9-]+(\.[a-z0-9-]+)+", host) or u.username is not None or EMAIL.search(raw.replace("%40", "@")):
+        return None
+    if NO_SITE.fullmatch(host) or NOT_LINKS.match(rest) or SECRET_LINKS.search(rest):
+        return None
+    if not re.fullmatch(r"[\d.]+|.+\.([a-z]{2,}|xn--[a-z0-9-]+)", host):
+        return None
+    site = host[4:] if host.startswith("www.") else host
+    return raw, site, (site + rest[len(u.netloc):]).rstrip("/")
+
+
+def find_links(path, commit):
+    """The links in the text files of one commit: {kind: {"n": how many, "list": [[address,
+    file, line, in how many files]]}}, the README's first and then by site, and whether it stopped before the end."""
+    found, cut = {}, False
+    cmd = ["git", "--git-dir", str(path), "-c", "core.longpaths=true", "-c", "grep.threads=1", "grep", "-I", "-z", "-n", "-o",
+           "--no-color", "-E", "-e", LINK_GREP, commit, "--", ".", *(f":(exclude,glob)**/{f}" for f in LOCK_FILES)]
+    with subprocess.Popen(cmd, env=ENV, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as p:
+        late = threading.Event()
+        timer = threading.Timer(LINKS_STALL, lambda: (late.set(), p.kill()))
+        timer.start()
+        try:
+            seen = {}   # what a match came to: the same ones come up over and over
+            for line in p.stdout:
+                m = LINK_LINE.fullmatch(line.rstrip(b"\r\n"))
+                if not m:
+                    continue
+                raw = m[3].decode("ascii", "replace")
+                if raw not in seen:
+                    if len(seen) >= LINKS_MAX:
+                        cut = True
+                        break
+                    seen[raw] = clean_link(raw)
+                if not seen[raw]:
+                    continue
+                url, site, key = seen[raw]
+                file = m[1].decode("utf-8", "replace")
+                name = file.rsplit("/", 1)[-1].lower()
+                # Where it is shown from: the README at the top, then other documents, then code,
+                # then copies of other projects' code
+                rank = (3 if VENDORED.search(file) else
+                        0 if name.startswith("readme") and "/" not in file else
+                        1 if name.endswith((".md", ".txt", ".rst", ".adoc", ".html")) or "." not in name else 2)
+                have = found.get(key)
+                if not have:
+                    found[key] = [rank, url, site, file, int(m[2]), 1, file]
+                    continue
+                if have[6] != file:   # git goes file by file
+                    have[5] += 1
+                    have[6] = file
+                if rank < have[0]:
+                    have[0], have[1], have[3], have[4] = rank, url, file, int(m[2])
+        finally:
+            timer.cancel()
+            if cut:
+                p.kill()
+    if p.returncode not in (0, 1) and not cut and not late.is_set():   # 1: nothing found
+        raise RuntimeError(f"git grep: exit {p.returncode}")
+    kinds = {}
+    for key, have in found.items():
+        kinds.setdefault(link_kind(have[2], key), []).append((have, key))
+    out = {}
+    for kind, _, _ in LINK_KINDS:
+        rows = kinds.get(kind)
+        if rows:
+            rows.sort(key=lambda r: (r[0][0], -r[0][5], r[1].lower()))   # when there are too many, these stay
+            out[kind] = {"n": len(rows), "list": [[h[1], h[3], h[4], h[5]]
+                                                  for h, _ in sorted(rows[:LINK_LIST], key=lambda r: (r[0][0], r[1].lower()))]}
+    return out, cut or late.is_set()
+
+
+def link_list(path, commit):
+    """What the links tab shows of one commit."""
+    links, cut = find_links(path, commit)
+    return {"cut": cut, "links": links}
+
+
+def file_list(path, commit):
+    """What the strings tab can look in: {"bin": [[file, bytes], ...], "text": the same, "n": [how
+    many of each], "size": [their bytes]}. Git decides which are binary, as in a diff. Links,
+    submodules and empty files are left out."""
+    git = Git(path)
+    sizes = {}
+    for entry in git("ls-tree", "-r", "-l", "-z", commit).split("\0"):
+        info, tab, name = entry.partition("\t")
+        f = info.split()
+        if tab and len(f) == 4 and f[1] == "blob" and f[0] != "120000" and f[3].isdigit() and f[3] != "0":
+            sizes[name] = int(f[3])
+    # Names every text file: an empty pattern is in each line, and -I passes over binary files
+    p = subprocess.run(["git", "--git-dir", str(path), "-c", "core.longpaths=true", "-c", "grep.threads=1", "grep", "-I", "-l", "-z",
+                        "-e", "", commit], env=ENV, stdin=subprocess.DEVNULL, capture_output=True, timeout=LINKS_STALL)
+    if p.returncode not in (0, 1):
+        raise RuntimeError(f"git grep: exit {p.returncode}")
+    text = {n.partition(":")[2] for n in p.stdout.decode("utf-8", "replace").split("\0")}
+    both = [[n, b] for n, b in sizes.items() if n not in text], [[n, b] for n, b in sizes.items() if n in text]
+    # With too many to list, the repo's own programs and source are the last to go
+    both[0].sort(key=lambda f: (not PROGRAM.search(f[0]), bool(VENDORED.search(f[0]))))
+    both[1].sort(key=lambda f: bool(VENDORED.search(f[0])))
+    return {"bin": both[0][:FILE_LIST], "text": both[1][:FILE_LIST], "n": [len(x) for x in both],
+            "size": [sum(b for _, b in x) for x in both]}
+
+
+def cgit_lists(cfg, mirrors):
+    """Writes <owner>/<repo>.json in CGIT_LINKS and CGIT_FILES for each mirror and wiki: the web
+    addresses in the files of its default branch, by kind (the links tab), and the files
+    (the strings tab). Only repos whose default branch has moved are read, for LINKS_FOR
+    seconds at most; the next run carries on with the rest."""
+    if not cfg["out"].is_dir() or not mirrors:
+        return   # the first build makes the folder
+    start = time.time()
+    lists = ((CGIT_FILES, FILES_VERSION, file_list), (CGIT_LINKS, LINKS_VERSION, link_list))
+    repos = {}
+    for repo, folder in mirrors.items():
+        repos[repo] = folder
+        wiki = folder.parent / f"{folder.name[:-4]}.wiki.git"
+        if (wiki / "HEAD").is_file():
+            repos[f"{repo}.wiki"] = wiki
+    todo = []
+    for repo, path in repos.items():
+        commit = Git(path)("rev-parse", "--verify", "--quiet", "HEAD^{commit}", check=False).strip()
+        if not commit:
+            continue   # empty: no files, no list
+        old = []
+        known = True
+        for folder, version, reader in lists:
+            f = cfg["out"] / folder / f"{repo}.json"
+            mark = f'{{"at":"{commit}","v":{version},'   # how the file starts when it is up to date
+            try:
+                with open(f, encoding="utf-8") as had:
+                    if had.read(len(mark)) == mark:
+                        continue
+            except OSError:
+                known = False
+            old.append((f, mark, reader))
+        if old:
+            todo.append((known, repo, path, commit, old))   # never read: first
+    todo.sort(key=lambda t: t[:2])
+    done = []
+
+    def read(job):
+        _, repo, path, commit, old = job
+        if time.time() - start > LINKS_FOR:
+            return
+        for f, mark, reader in old:
+            try:
+                body = json.dumps(reader(path, commit), ensure_ascii=False, separators=(",", ":"))
+                f.parent.mkdir(parents=True, exist_ok=True)
+                tmp = f.with_name(f".{f.name}.tmp")
+                tmp.write_text(mark + body[1:] + "\n", "utf-8", newline="\n")
+                os.chmod(tmp, 0o644)
+                os.replace(tmp, f)
+            except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as e:
+                log(f"WARN {repo}: could not write {f.parent.parent.name} for its cgit tab: {e}")
+        done.append(repo)
+        spin.step(f"Listing the links and files in each repo: {len(done)} of {len(todo)}")
+
+    with ThreadPoolExecutor(cfg["jobs"]) as pool:
+        list(pool.map(read, todo))
+    # Lists of repos that are no longer here (trimmed into a copy, or deleted by the operator)
+    for folder, _, _ in lists:
+        for f in (cfg["out"] / folder).glob("*/*.json"):
+            if f"{f.parent.name}/{f.name[:-5]}" not in repos:
+                f.unlink(missing_ok=True)
+    if todo:
+        left = len(todo) - len(done)
+        log(f"cgit: links and files of {len(done)} {'repo' if len(done) == 1 else 'repos'} listed in {time.time() - start:.0f}s"
+            + (f", {left} left for the next run" if left else ""))
 
 
 def cgit_ages(mirrors):
@@ -1679,9 +1951,11 @@ def write_pages(cfg, dest):
         html = static_page(source(cfg, page).read_text("utf-8"), BASE, ver, cfg["cgit"], gone)
         files[f"{folder}/index.html" if folder else "index.html"] = html.encode("utf-8")
     off = "" if cfg["archive_on"] else " data-no-archive"   # cgit.js: no archive tab
+    # The strings tab's own scripts, which cgit.js loads when that tab is opened
+    strings = hashlib.sha1((ver["cgit-strings.js"] + ver["cgit-strings-worker.js"]).encode()).hexdigest()[:8]
     files[CGIT_HEAD] = (f'<meta name="viewport" content="width=device-width, initial-scale=1">\n'
                         f'<link rel="stylesheet" href="{BASE}cgit.css?v={ver["cgit.css"]}">\n'
-                        f'<script src="{BASE}cgit.js?v={ver["cgit.js"]}" defer{off}></script>\n').encode("utf-8")
+                        f'<script src="{BASE}cgit.js?v={ver["cgit.js"]}" data-strings="{strings}" defer{off}></script>\n').encode("utf-8")
     for name, body in files.items():
         f = dest / name
         f.parent.mkdir(parents=True, exist_ok=True)

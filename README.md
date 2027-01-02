@@ -570,7 +570,7 @@ already there, even an empty or commented-out one, and leaves `DOMAIN` and `SCHE
 | `TREE` | `1` | `0` = don't build the tree view, and leave its panel and links off the homepage and the other pages; pages already built stay as they are |
 | `TIMELINE` | `1` | the same for the timeline |
 | `CONTRIBUTORS` | `1` | the same for the contributors page. The three share their data, which is built while any of them is on |
-| `TREE_JOBS` | `2` | git processes the tree view reads new commits with at once |
+| `TREE_JOBS` | `2` | git processes that read new commits at once for the tree view, and repos' files for cgit's links tab |
 | `ARCHIVE_ROOT` | `/srv/archive` | the repo archive |
 | `STATE_DIR` | `/var/lib/gitreflector` | events, gone markers, when each source was last checked, caches, author emails (never published) |
 | **Security** | | |
@@ -700,8 +700,8 @@ sudo gitreflector-doctor --quick                           # only: are the basic
 A run is: the self-update (only with new commits upstream), `REPO_SOURCES`, the sync
 (`SYNC_JOBS` repos at once, skipping those whose refs haven't changed),
 `trim --auto` (deleting blocked repos first with `AUTO_REMOVE_BLOCKED=1`, then
-retiring copies with `AUTO_TRIM=1`), and cgit's groups and Idle dates
-(`gitreflector-tree --cgit`, a few seconds). cgit reads the mirrors directly, so it is up
+retiring copies with `AUTO_TRIM=1`), and cgit's groups, Idle dates and lists of links and files
+(`gitreflector-tree --cgit`, a few seconds, or up to about 5 minutes when many repos have changed). cgit reads the mirrors directly, so it is up
 to date when the run ends. It then starts `gitreflector-publish.service`: the
 repo archive (repos that are due), the tree view and the stats page; and, in a new
 `TORRENT_EVERY_HOURS` window, `gitreflector-torrent.service`: the snapshot and its torrent
@@ -1173,7 +1173,19 @@ histories quick; mirrors without one get it at the next sync.
   name their zone. Click a line number on a file page to link to that line; shift-click
   another to link to the lines between (`#n10-n20`). Clone addresses and commit hashes
   get a copy button. Every repo has a "sources" tab: the address it is mirrored from, and any
-  [extra sources](#several-sources). An "archive" tab opens the repo's page in the
+  [extra sources](#several-sources). A "links" tab lists the web addresses in the files of
+  its default branch by kind: chats, social media, donations, websites, code, downloads and
+  images, each with the file and line it is in. Email addresses, links with a password or key in them,
+  addresses on a local network and lock files are left out, and nobody has checked the links.
+  A "strings" tab shows the readable text inside the repo's programs, as the `strings` command
+  does (8 and 16-bit), or in all its binary files, or in every file. It can show only
+  unique text, only host names, IP addresses or web addresses, or what matches your own
+  pattern (a JavaScript regular expression). The visitor's browser does this: it gets the files from cgit's
+  `/plain/` pages, about four a second to stay under nginx's limit, up to 2,000 files and 256 MB at a time, leaving out
+  files over 64 MB. Nothing is run, and the pattern isn't sent anywhere. Packed or encrypted
+  programs hide their text, so finding nothing proves nothing.
+  `gitreflector-tree --cgit` lists each repo's links and files after each sync, only for repos whose default branch
+  has moved, and for 5 minutes at most: on a big site the first lists take a few syncs. An "archive" tab opens the repo's page in the
   [repo archive](#repo-archive); it is left out when the archive is off. Hover over
   a repo's tab to read what it shows. These are `tree/cgit.css` and `tree/cgit.js`, which
   `gitreflector-tree` puts in the tree view's folder along with
@@ -1501,7 +1513,7 @@ AGENTS.md                 how to change git-reflector safely, for AI agents and 
 bin/gitreflector-sync     hourly: fetch what changed, record events, write stats and the updates feed
 bin/gitreflector-publish  the publish run: the three steps below in order, logged as each ends
 bin/gitreflector-github   publish run: the repo archive (GitHub, Forgejo and Gitea APIs, time-limited)
-bin/gitreflector-tree     publish run: the tree view's pages and data; --cgit, after each sync: cgit's groups and Idle dates
+bin/gitreflector-tree     publish run: the tree view's pages and data; --cgit, after each sync: cgit's groups, Idle dates and lists of links and files
 bin/gitreflector-stats    publish run: the stats page's data (TREE_ROOT/stats/data.json)
 bin/gitreflector-torrent  its own service, every 24h: snapshot, torrent, magnet link, torrent feed
 bin/gitreflector-backup   its own service, with BACKUP=1: the restic backup
@@ -1518,6 +1530,7 @@ cgit/                     cgitrc template, header, and filters: gitreflector-hig
                           (files in colour), gitreflector-about (READMEs), gitreflector-commit
                           (links in commit messages), installed to /usr/local/lib/gitreflector/
 tree/cgit.css, cgit.js    git-reflector's look for cgit's pages (installed with the tree view)
+tree/cgit-strings.js      the strings tab on cgit's pages; cgit-strings-worker.js finds and filters the text
 nginx/                    site config, multi-domain include, tree view, security and homepage headers
 systemd/                  gitreflector.service + .timer (sync), gitreflector-publish.service,
                           gitreflector-torrent.service, gitreflector-backup.service, gitreflector-update.service, sandbox drop-ins, Cloudflare firewall units
