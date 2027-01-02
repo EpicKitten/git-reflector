@@ -8,8 +8,8 @@ does and how to run it; this file covers how to change it safely.
 A read-only mirror server for public git repos from any git host. There is no
 database, no build step and no package manager. The only daemon is nginx; the rest is
 an hourly systemd oneshot (`gitreflector.service`): `gitreflector-sync` (repos in parallel,
-`SYNC_JOBS`) → `gitreflector-admin trim --auto` → `gitreflector-tree --cgit` (cgit's groups and
-Idle dates, so cgit is current every hour), which then starts a second oneshot
+`SYNC_JOBS`) → `gitreflector-admin trim --auto` → `gitreflector-tree --cgit` (cgit's groups,
+Idle dates and lists of links and files, so cgit is current every hour), which then starts a second oneshot
 (`gitreflector-publish.service`, which runs `gitreflector-publish`): `gitreflector-github` → `gitreflector-tree` →
 `gitreflector-stats`, and once per `TORRENT_EVERY_HOURS` a third (`gitreflector-torrent.service`,
 `gitreflector-torrent`; in Docker it is the publish run's last step). With `BACKUP=1` (off

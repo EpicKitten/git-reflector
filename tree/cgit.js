@@ -9,12 +9,16 @@
 //   - copy buttons beside clone addresses and a commit's hash
 //   - a sources tab on every repo: where it is mirrored from, and what its extra sources
 //     have (refs/sources/), as cgit lists only the repo's own branches and tags
+//   - a links tab on every repo: the web addresses in its files, by kind
+//   - a strings tab on every repo: the readable text in its programs or in every file, to
+//     search (cgit-strings.js, loaded when the tab is opened)
 //   - an archive tab on every repo: its page in the repo archive (/archive/). Left out
 //     when the archive is off (data-no-archive on this script)
 //   - a line on each of a repo's tabs that says what is there, shown on hover
 "use strict";
 (() => {
   const here = document.currentScript?.src;   // cgit may have a cgit.js of its own on the page
+  const stringsVersion = document.currentScript?.dataset.strings || "";
   const archiveOff = document.currentScript?.hasAttribute("data-no-archive");
   const root = document.getElementById("cgit");
   if (!root) return;
@@ -151,7 +155,7 @@
   }
 
   // --- Copy buttons -----------------------------------------------------------------
-  async function copy(text, button) {
+  async function copyText(text, button) {
     let ok = false;
     try {
       await navigator.clipboard.writeText(text);
@@ -177,7 +181,7 @@
     button.className = "gr-copy";
     button.textContent = "copy";
     button.setAttribute("aria-label", label);
-    button.addEventListener("click", () => copy(text, button));
+    button.addEventListener("click", () => copyText(text, button));
     after.after(button);
   }
   for (const a of root.querySelectorAll("a[rel='vcs-git']")) addCopy(a, a.textContent.trim(), "Copy the clone address");
@@ -195,21 +199,27 @@
     const menu = root.querySelector("table#header select[name='h']");
     if (menu) menu.prepend(new Option(now.slice(SOURCES.length), now, true, true));
   }
-  // The sources tab, on every page of every repo. cgit has no page for it: it is the refs page
-  // with ?view=sources, which cgit ignores, and this puts the sources in place of the refs.
+  // The sources, links and strings tabs, on every page of every repo. cgit has no page for
+  // them: each is the refs page with ?view=sources (or links, or strings), which cgit ignores,
+  // and this puts the tab's own contents in place of the refs.
   const tabs = [...root.querySelectorAll("table.tabs a")];
   const refs = tabs.find((a) => a.textContent === "refs");
   const content = root.querySelector("div.content");
   if (refs && content) {
     const home = tabs.find((a) => a.textContent === "homepage");   // where the repo is mirrored from
-    const tab = document.createElement("a");
     const to = new URL(refs.href);
     const base = to.pathname.replace(/refs\/.*$/, "");   // .../owner/repo/
     to.pathname = `${base}refs/`;
-    to.searchParams.set("view", "sources");
-    tab.setAttribute("href", to.pathname + to.search);   // cgit.css marks a full address as another site's
-    tab.textContent = "sources";
+    const viewTab = (name) => {
+      const a = document.createElement("a");
+      to.searchParams.set("view", name);
+      a.setAttribute("href", to.pathname + to.search);   // cgit.css marks a full address as another site's
+      a.textContent = name;
+      return a;
+    };
+    const tab = viewTab("sources"), links = viewTab("links"), strings = viewTab("strings");
     if (home) home.before(tab); else tabs.at(-1).after(tab);
+    tab.after(links, strings);
     // The archive tab: the repo's releases, issues and pull requests in the repo archive.
     // A wiki has no page there: its tab opens its repo's. On git.<domain>, nginx sends
     // /archive/ to <domain>, and the browser keeps the #owner/repo.
@@ -217,20 +227,24 @@
     const archive = document.createElement("a");
     archive.setAttribute("href", `/archive/#${repo.replace(/\.wiki$/, "")}`);
     archive.textContent = "archive";
-    if (!archiveOff) tab.after(archive);
-    if (refs.classList.contains("active") && new URLSearchParams(location.search).get("view") === "sources") {
+    if (!archiveOff) strings.after(archive);
+    const shown = refs.classList.contains("active") ? new URLSearchParams(location.search).get("view") : null;
+    const views = { sources: tab, links, strings };
+    if (shown && Object.hasOwn(views, shown)) {
       refs.classList.remove("active");
-      tab.classList.add("active");
+      views[shown].classList.add("active");
       // Picking a branch in the menu stays on this tab
       const form = root.querySelector("table#header select[name='h']")?.form;
       if (form) {
         const view = document.createElement("input");
         view.type = "hidden";
         view.name = "view";
-        view.value = "sources";
+        view.value = shown;
         form.append(view);
       }
-      showSources(repo, base, home?.href);
+      if (shown === "links") showLinks(repo, base);
+      else if (shown === "strings") showStrings(repo, base);
+      else showSources(repo, base, home?.href);
     }
   }
   // What each tab shows, as its hover text. Blame and stats are only there when cgitrc
@@ -246,12 +260,20 @@
     blame: "Who last changed each line of this file, and in which commit",
     stats: "How many commits each author made over time",
     sources: "Where this mirror gets the repo from, and when it last checked",
+    links: "The web addresses in this repo's files: chats, social media, code, downloads and more",
+    strings: "The readable text inside this repo's programs and other files, to search",
     archive: "Releases, issues and pull requests saved from the git host",
     homepage: "The original repo on its git host (another site)",
   };
   for (const a of root.querySelectorAll("table.tabs a")) {
     const name = a.textContent.trim();
     if (!a.title && Object.hasOwn(TAB_HELP, name)) a.title = TAB_HELP[name];
+  }
+  function el(tag, cls, ...inside) {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    e.append(...inside);
+    return e;
   }
   async function showSources(repo, base, home) {
     content.replaceChildren();
@@ -271,12 +293,6 @@
   // list: the repo's extra sources, or null when they could not be read. times: when its main
   // one was last checked and updated, or null when that is not known
   function sourceList(list, times, base, home) {
-    const el = (tag, cls, ...inside) => {
-      const e = document.createElement(tag);
-      if (cls) e.className = cls;
-      e.append(...inside);
-      return e;
-    };
     // [checked, updated (0: not known), "gone" or "failed" when the last check didn't work]
     const timesOf = (t) => {
       const at = (sec) => {
@@ -318,6 +334,86 @@
         if (count > s[kind].length) row.append(el("span", "", `and ${count - s[kind].length} older`));
         box.append(row);
       }
+    }
+    return box;
+  }
+
+  // --- Strings ----------------------------------------------------------------------
+  function showStrings(repo, base) {
+    content.replaceChildren();
+    const script = document.createElement("script");
+    script.src = new URL(`cgit-strings.js?v=${stringsVersion}`, here);
+    script.addEventListener("load", () => window.gitreflectorStrings({ content, repo, base, here, version: stringsVersion, el, copyText }));
+    script.addEventListener("error", () => content.append(el("p", "", "This tab could not be loaded. Reload the page to try again.")));
+    document.head.append(script);
+  }
+
+  // --- Links ------------------------------------------------------------------------
+  // The web addresses in the repo's files, which gitreflector-tree lists after each sync in a
+  // file per repo beside this script. In the order they are shown:
+  const LINK_KINDS = {
+    chat: "Chat and communities",
+    social: "Social media and video",
+    donate: "Donations",
+    web: "Websites",
+    code: "Code and git hosts",
+    download: "Downloads and packages",
+    image: "Images and badges",
+  };
+  const OPEN_UP_TO = 100;   // a longer list starts closed
+  async function showLinks(repo, base) {
+    content.replaceChildren();
+    let data = null, missing = false;
+    try {
+      const r = await fetch(new URL(`cgit-links/${repo}.json`, here));
+      if (r.ok) data = await r.json(); else missing = r.status === 404;
+    } catch { /* no answer: said on the page */ }
+    content.append(linkList(data, missing, base));
+  }
+  // data: {at: the commit that was read, cut: whether that stopped before the end, links:
+  // {kind: {n: how many, list: [[address, file, line, in how many files]]}}}, or null
+  function linkList(data, missing, base) {
+    const box = el("section", "gr-links");
+    if (!data) {
+      box.append(el("p", "", missing ? "The links in this repo have not been listed yet. That happens after an hourly sync; a repo with no files has none."
+        : "The list of links could not be loaded. Reload the page to try again."));
+      return box;
+    }
+    const kinds = Object.keys(LINK_KINDS).filter((k) => data.links[k]?.list.length);
+    const commit = el("a", "", data.at.slice(0, 10));
+    commit.href = `${base}commit/?id=${data.at}`;
+    if (!kinds.length) {
+      box.append(el("p", "", "No links were found in the files of this repo's default branch, as of commit ", commit, "."));
+      return box;
+    }
+    box.append(el("p", "", "The web addresses in the files of this repo's default branch, as of commit ", commit,
+      ". They are the repo's own, not this site's, and nobody has checked them: some may be dead, out of date or harmful. Email addresses, links with passwords or keys in them and package managers' lock files are left out."));
+    if (data.cut) box.append(el("p", "", "This repo is very large, so only part of it was read. There may be more links."));
+    const jump = el("p", "gr-kinds");
+    box.append(jump);
+    for (const kind of kinds) {
+      const { n, list } = data.links[kind];
+      const part = el("details", "", el("summary", "", LINK_KINDS[kind], " ", el("span", "", n.toLocaleString("en-US"))));
+      part.id = `links-${kind}`;
+      part.open = list.length <= OPEN_UP_TO;
+      const to = el("a", "", LINK_KINDS[kind]);
+      to.href = `#${part.id}`;
+      to.addEventListener("click", () => { part.open = true; });
+      jump.append(el("span", "", to, ` ${n.toLocaleString("en-US")}`), " ");
+      if (n > list.length) part.append(el("p", "", `${list.length.toLocaleString("en-US")} of them are listed here, those in the repo's README and other documents first.`));
+      const items = el("ul");
+      for (const [url, file, line, files] of list) {
+        // Only kinds of address that open a page or a chat program; anything else stays text
+        const a = el(/^(https?|ircs?):\/\//.test(url) ? "a" : "span", "", url.replace(/^https?:\/\//, ""));
+        if (a.tagName === "A") { a.href = url; a.rel = "nofollow noopener noreferrer"; }
+        const at = el("a", "", `${file}:${line}`);
+        at.href = `${base}tree/${file.split("/").map(encodeURIComponent).join("/")}?id=${data.at}#n${line}`;
+        const where = el("span", "gr-where", "in ", at);
+        if (files > 1) where.append(` and ${(files - 1).toLocaleString("en-US")} more ${files === 2 ? "file" : "files"}`);
+        items.append(el("li", "", a, " ", where));
+      }
+      part.append(items);
+      box.append(part);
     }
     return box;
   }
